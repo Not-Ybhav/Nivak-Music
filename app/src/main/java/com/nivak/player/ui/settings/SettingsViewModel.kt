@@ -1,0 +1,472 @@
+package com.nivak.player.ui.settings
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.nivak.player.data.preferences.SettingsDataStore
+import com.nivak.player.data.repository.LyricsRepository
+import com.nivak.player.data.repository.MusicRepository
+import com.nivak.player.data.streaming.TdLibAuthState
+import com.nivak.player.data.streaming.TdLibAuthStep
+import com.nivak.player.data.streaming.TdLibChatItem
+import com.nivak.player.data.streaming.TdLibManager
+import com.nivak.player.data.streaming.TelegramAudioTrack
+import com.nivak.player.data.streaming.TelegramPlaylistStore
+import com.nivak.player.data.streaming.TelegramResult
+import com.nivak.player.data.streaming.TelegramValidation
+import com.nivak.player.domain.model.AppSettings
+import com.nivak.player.domain.model.AppThemeMode
+import com.nivak.player.domain.model.AutoMixStyle
+import com.nivak.player.domain.model.ColorProfile
+import com.nivak.player.domain.model.EqualizerInfo
+import com.nivak.player.domain.model.FolderItem
+import com.nivak.player.domain.model.LyricsStyleMode
+import com.nivak.player.domain.model.MusicChangeTransition
+import com.nivak.player.domain.model.PlayerThemeStyle
+import com.nivak.player.domain.model.ScanProgress
+import com.nivak.player.player.PlaybackController
+import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import javax.inject.Inject
+
+data class TelegramStreamUiState(
+    val authState: TdLibAuthState = TdLibAuthState(),
+    val isBusy: Boolean = false,
+    val statusText: String = "",
+    val isError: Boolean = false,
+    val chats: List<TdLibChatItem> = emptyList(),
+    val selectedChat: TdLibChatItem? = null,
+    val tracks: List<TelegramAudioTrack> = emptyList()
+)
+
+@HiltViewModel
+class SettingsViewModel @Inject constructor(
+    private val settingsDataStore: SettingsDataStore,
+    private val musicRepository: MusicRepository,
+    private val lyricsRepository: LyricsRepository,
+    private val playbackController: PlaybackController,
+    private val tdLibManager: TdLibManager,
+    private val telegramPlaylistStore: TelegramPlaylistStore
+) : ViewModel() {
+
+    private val _telegramUiState = MutableStateFlow(TelegramStreamUiState())
+    val telegramUiState: StateFlow<TelegramStreamUiState> = _telegramUiState.asStateFlow()
+
+    val settings: StateFlow<AppSettings> = settingsDataStore.settings
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppSettings())
+
+    val folders: StateFlow<List<FolderItem>> = musicRepository.allFolders
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val scanProgress: StateFlow<ScanProgress> = musicRepository.scanProgress
+
+    private val _eqInfo = MutableStateFlow(playbackController.getEqualizerInfo())
+    val eqInfo: StateFlow<EqualizerInfo> = _eqInfo.asStateFlow()
+
+    private var autoReconnectAttempted = false
+
+    init {
+        viewModelScope.launch {
+            tdLibManager.authState.collect { auth ->
+                _telegramUiState.value = _telegramUiState.value.copy(
+                    authState = auth,
+                    statusText = auth.statusText,
+                    isError = auth.isError
+                )
+                if (auth.step == TdLibAuthStep.READY && _telegramUiState.value.chats.isEmpty()) {
+                    loadTelegramChats()
+                }
+                if (auth.step == TdLibAuthStep.IDLE) {
+                    _telegramUiState.value = _telegramUiState.value.copy(chats = emptyList(), selectedChat = null, tracks = emptyList())
+                }
+            }
+        }
+        viewModelScope.launch {
+            tdLibManager.thumbnailUpdates.collect { (fileId, thumbUri) ->
+                val curTracks = _telegramUiState.value.tracks
+                if (curTracks.any { it.tdlibFileId == fileId && it.thumbnailUri != thumbUri }) {
+                    _telegramUiState.value = _telegramUiState.value.copy(
+                        tracks = curTracks.map { if (it.tdlibFileId == fileId) it.copy(thumbnailUri = thumbUri) else it }
+                    )
+                }
+                telegramPlaylistStore.updateThumbnailForFile(fileId, thumbUri)
+            }
+        }
+        viewModelScope.launch {
+            settingsDataStore.settings.collect { st ->
+                if (!autoReconnectAttempted && st.telegramEnabled &&
+                    st.telegramApiId.isNotBlank() && st.telegramApiHash.isNotBlank()
+                ) {
+                    autoReconnectAttempted = true
+                    tdLibManager.startOrReconnect(st.telegramApiId, st.telegramApiHash)
+                }
+            }
+        }
+    }
+
+    fun refreshEqualizer() { _eqInfo.value = playbackController.getEqualizerInfo() }
+
+    fun updateUserName(name: String) {
+        viewModelScope.launch {
+            settingsDataStore.setUserName(name)
+            playbackController.showStatusMessage("Name updated")
+        }
+    }
+
+    fun rescanLibrary() {
+        viewModelScope.launch {
+            val count = musicRepository.scanLibrary(forceFullRescan = true)
+            playbackController.showStatusMessage("Library refreshed • $count tracks")
+        }
+    }
+
+    fun toggleFolderExclusion(folderPath: String, exclude: Boolean) {
+        viewModelScope.launch { settingsDataStore.toggleExcludedFolder(folderPath, exclude) }
+    }
+
+    fun setThemeMode(mode: AppThemeMode) {
+        viewModelScope.launch { settingsDataStore.setThemeMode(mode) }
+    }
+
+    fun setColorProfile(profile: ColorProfile) {
+        viewModelScope.launch {
+            settingsDataStore.setColorProfile(profile)
+            playbackController.showStatusMessage("${profile.displayName} applied")
+        }
+    }
+
+    fun setPlayerTheme(style: PlayerThemeStyle) {
+        viewModelScope.launch {
+            settingsDataStore.setPlayerTheme(style)
+            playbackController.showStatusMessage("Player: ${style.displayName}")
+        }
+    }
+
+    fun setLyricsStyle(mode: LyricsStyleMode) {
+        viewModelScope.launch {
+            settingsDataStore.setLyricsStyle(mode)
+            playbackController.showStatusMessage("Lyrics: ${mode.displayName}")
+        }
+    }
+
+    fun setLyricsBackgroundMode(mode: com.nivak.player.domain.model.LyricsBackgroundMode) {
+        viewModelScope.launch {
+            settingsDataStore.setLyricsBackgroundMode(mode)
+            playbackController.showStatusMessage("Background: ${mode.displayName}")
+        }
+    }
+
+    fun setProgressBarStyle(style: com.nivak.player.domain.model.ProgressBarStyle) {
+        viewModelScope.launch {
+            settingsDataStore.setProgressBarStyle(style)
+            playbackController.showStatusMessage("Seekbar: ${style.displayName}")
+        }
+    }
+
+    fun setAnimatedArtworkEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsDataStore.setAnimatedArtworkEnabled(enabled)
+            playbackController.showStatusMessage(if (enabled) "Animated artwork on" else "Animated artwork off")
+        }
+    }
+
+    fun setMusicChangeTransition(transition: MusicChangeTransition) {
+        viewModelScope.launch {
+            settingsDataStore.setMusicChangeTransition(transition)
+            playbackController.showStatusMessage("Transition: ${transition.displayName}")
+        }
+    }
+
+    fun setDynamicColor(enabled: Boolean) {
+        viewModelScope.launch { settingsDataStore.setDynamicColor(enabled) }
+    }
+
+    fun setReducedEffects(enabled: Boolean) {
+        viewModelScope.launch { settingsDataStore.setReducedEffects(enabled) }
+    }
+
+    fun setLinearProgressBar(enabled: Boolean) {
+        viewModelScope.launch { settingsDataStore.setLinearProgressBar(enabled) }
+    }
+
+    fun setLiveBackground(enabled: Boolean) {
+        viewModelScope.launch { settingsDataStore.setLiveBackground(enabled) }
+    }
+
+    fun setBlurUnfocusedLyrics(enabled: Boolean) {
+        viewModelScope.launch { settingsDataStore.setBlurUnfocusedLyrics(enabled) }
+    }
+
+    fun saveLyricsSources(enabled: Set<String>, order: List<String>, prioritizeWordSync: Boolean) {
+        viewModelScope.launch {
+            settingsDataStore.setLyricsSources(enabled, order, prioritizeWordSync)
+            playbackController.showStatusMessage("Lyrics sources updated")
+        }
+    }
+
+    fun setGaplessPlayback(enabled: Boolean) {
+        viewModelScope.launch { settingsDataStore.setGaplessPlayback(enabled) }
+    }
+
+    fun setAutoMixEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsDataStore.setAutoMixEnabled(enabled)
+            playbackController.showStatusMessage(if (enabled) "AutoMix enabled" else "AutoMix off")
+        }
+    }
+
+    fun setAutoMixStyle(style: AutoMixStyle) {
+        viewModelScope.launch { settingsDataStore.setAutoMixStyle(style) }
+    }
+
+    fun setCrossfadeSeconds(seconds: Int) {
+        viewModelScope.launch { settingsDataStore.setCrossfadeSeconds(seconds) }
+    }
+
+    fun setEqualizerEnabled(enabled: Boolean) {
+        playbackController.applyEqualizerEnabled(enabled)
+        viewModelScope.launch { settingsDataStore.setEqualizerEnabled(enabled) }
+        refreshEqualizer()
+    }
+
+    fun selectEqualizerPreset(index: Int) {
+        val bands = playbackController.applyEqualizerPreset(index)
+        viewModelScope.launch { settingsDataStore.setEqualizerPreset(index, bands) }
+        refreshEqualizer()
+    }
+
+    fun setEqualizerBand(bandIndex: Int, levelMb: Int) {
+        playbackController.applyEqualizerBand(bandIndex, levelMb)
+        val current = _eqInfo.value.currentBandLevelsMb.toMutableList()
+        if (bandIndex in current.indices) {
+            current[bandIndex] = levelMb
+            _eqInfo.value = _eqInfo.value.copy(currentBandLevelsMb = current)
+            viewModelScope.launch { settingsDataStore.setEqualizerBands(current) }
+        }
+    }
+
+    fun setBassBoost(strength: Int) {
+        playbackController.applyBassBoost(settings.value.equalizerEnabled, strength)
+        viewModelScope.launch { settingsDataStore.setBassBoostStrength(strength) }
+    }
+
+    fun setVirtualizer(strength: Int) {
+        playbackController.applyVirtualizer(settings.value.equalizerEnabled, strength)
+        viewModelScope.launch { settingsDataStore.setVirtualizerStrength(strength) }
+    }
+
+    fun setLrclibEnabled(enabled: Boolean) {
+        viewModelScope.launch { settingsDataStore.setLrclibEnabled(enabled) }
+    }
+
+    fun setWordSyncedLyrics(enabled: Boolean) {
+        viewModelScope.launch { settingsDataStore.setWordSyncedLyrics(enabled) }
+    }
+
+    fun setHapticsEnabled(enabled: Boolean) {
+        viewModelScope.launch { settingsDataStore.setHapticsEnabled(enabled) }
+    }
+
+    fun setForceMaxRefreshRate(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsDataStore.setForceMaxRefreshRate(enabled)
+            playbackController.showStatusMessage(
+                if (enabled) "Locked to highest display refresh rate" else "Using adaptive system refresh rate"
+            )
+        }
+    }
+
+    fun clearLyricsCache() {
+        viewModelScope.launch {
+            val count = lyricsRepository.clearLyricsCache()
+            playbackController.showStatusMessage("Cleared $count cached lyric files")
+        }
+    }
+
+    fun setTelegramEnabled(enabled: Boolean) {
+        viewModelScope.launch { settingsDataStore.setTelegramEnabled(enabled) }
+    }
+
+    fun setTelegramQualityPrefs(preferLossless: Boolean, detectFakeLossless: Boolean) {
+        viewModelScope.launch {
+            settingsDataStore.setTelegramQualityPrefs(preferLossless, detectFakeLossless)
+        }
+    }
+
+    fun saveTelegramConfigOnly(
+        apiId: String,
+        apiHash: String,
+        phoneNumber: String
+    ) {
+        if (apiId.isNotBlank() || apiHash.isNotBlank()) {
+            val validationError = TelegramValidation.validateApiCredentials(apiId, apiHash)
+            if (validationError != null) {
+                _telegramUiState.value = _telegramUiState.value.copy(statusText = validationError, isError = true)
+                playbackController.showStatusMessage(validationError)
+                return
+            }
+        }
+        viewModelScope.launch {
+            settingsDataStore.saveTelegramCredentials(apiId, apiHash, phoneNumber, "", "")
+            _telegramUiState.value = _telegramUiState.value.copy(
+                statusText = "Streaming configuration saved locally.",
+                isError = false
+            )
+            playbackController.showStatusMessage("Streaming config saved")
+        }
+    }
+
+    fun saveAndConnectTelegram(apiId: String, apiHash: String, phoneNumber: String = "") {
+        val validationError = TelegramValidation.validateApiCredentials(apiId, apiHash)
+        if (validationError != null) {
+            _telegramUiState.value = _telegramUiState.value.copy(statusText = validationError, isError = true)
+            playbackController.showStatusMessage(validationError)
+            return
+        }
+        viewModelScope.launch {
+            settingsDataStore.setTelegramEnabled(true)
+            settingsDataStore.saveTelegramCredentials(apiId, apiHash, phoneNumber, "", "")
+            val ok = tdLibManager.startOrReconnect(apiId, apiHash)
+            if (ok) {
+                playbackController.showStatusMessage("Connecting TDLib…")
+            }
+        }
+    }
+
+    fun submitTelegramPhone(phone: String) {
+        viewModelScope.launch {
+            settingsDataStore.saveTelegramCredentials(
+                settings.value.telegramApiId,
+                settings.value.telegramApiHash,
+                phone,
+                "",
+                ""
+            )
+            _telegramUiState.value = _telegramUiState.value.copy(isBusy = true, statusText = "Requesting login code…", isError = false)
+            when (val res = tdLibManager.submitPhone(phone)) {
+                is TelegramResult.Success -> _telegramUiState.value = _telegramUiState.value.copy(isBusy = false)
+                is TelegramResult.Error -> _telegramUiState.value = _telegramUiState.value.copy(isBusy = false, statusText = res.message, isError = true)
+            }
+        }
+    }
+
+    fun submitTelegramCode(code: String) {
+        viewModelScope.launch {
+            _telegramUiState.value = _telegramUiState.value.copy(isBusy = true, statusText = "Verifying code…", isError = false)
+            when (val res = tdLibManager.submitCode(code)) {
+                is TelegramResult.Success -> _telegramUiState.value = _telegramUiState.value.copy(isBusy = false)
+                is TelegramResult.Error -> _telegramUiState.value = _telegramUiState.value.copy(isBusy = false, statusText = res.message, isError = true)
+            }
+        }
+    }
+
+    fun submitTelegramPassword(password: String) {
+        viewModelScope.launch {
+            _telegramUiState.value = _telegramUiState.value.copy(isBusy = true, statusText = "Unlocking 2FA…", isError = false)
+            when (val res = tdLibManager.submitPassword(password)) {
+                is TelegramResult.Success -> _telegramUiState.value = _telegramUiState.value.copy(isBusy = false)
+                is TelegramResult.Error -> _telegramUiState.value = _telegramUiState.value.copy(isBusy = false, statusText = res.message, isError = true)
+            }
+        }
+    }
+
+    fun loadTelegramChats() {
+        viewModelScope.launch {
+            _telegramUiState.value = _telegramUiState.value.copy(isBusy = true, statusText = "Loading your chats & channels…", isError = false)
+            when (val res = tdLibManager.loadChats()) {
+                is TelegramResult.Success -> {
+                    _telegramUiState.value = _telegramUiState.value.copy(
+                        isBusy = false,
+                        chats = res.data,
+                        statusText = if (res.data.isEmpty()) "No chats found yet." else "Select a channel or Saved Messages to scan FLACs."
+                    )
+                }
+                is TelegramResult.Error -> {
+                    _telegramUiState.value = _telegramUiState.value.copy(isBusy = false, statusText = res.message, isError = true)
+                }
+            }
+        }
+    }
+
+    fun openPublicTelegramChannel(username: String) {
+        viewModelScope.launch {
+            _telegramUiState.value = _telegramUiState.value.copy(isBusy = true, statusText = "Searching @$username…", isError = false)
+            when (val res = tdLibManager.resolvePublicChat(username)) {
+                is TelegramResult.Success -> {
+                    val chat = res.data
+                    val merged = (_telegramUiState.value.chats + chat).distinctBy { it.id }
+                    _telegramUiState.value = _telegramUiState.value.copy(isBusy = false, chats = merged)
+                    scanTelegramChat(chat)
+                }
+                is TelegramResult.Error -> {
+                    _telegramUiState.value = _telegramUiState.value.copy(isBusy = false, statusText = res.message, isError = true)
+                }
+            }
+        }
+    }
+
+    fun scanTelegramChat(chat: TdLibChatItem) {
+        val st = settings.value
+        viewModelScope.launch {
+            _telegramUiState.value = _telegramUiState.value.copy(
+                isBusy = true,
+                selectedChat = chat,
+                statusText = "Scanning audio in ${chat.title}…",
+                isError = false
+            )
+            when (val res = tdLibManager.scanChatAudio(
+                chatId = chat.id,
+                chatTitle = chat.title,
+                preferLossless = st.telegramPreferLossless,
+                detectFakeLossless = st.telegramDetectFakeLossless
+            )) {
+                is TelegramResult.Success -> {
+                    if (res.data.isNotEmpty()) {
+                        telegramPlaylistStore.upsertChannelPlaylist(chat.id, chat.title, res.data)
+                    }
+                    val msg = if (res.data.isEmpty()) {
+                        "No audio/FLAC files found in ${chat.title}."
+                    } else {
+                        "Found ${res.data.size} track${if (res.data.size == 1) "" else "s"} • Saved \"${chat.title}\" playlist to Library."
+                    }
+                    _telegramUiState.value = _telegramUiState.value.copy(
+                        isBusy = false,
+                        tracks = res.data,
+                        statusText = msg,
+                        isError = false
+                    )
+                }
+                is TelegramResult.Error -> {
+                    _telegramUiState.value = _telegramUiState.value.copy(isBusy = false, statusText = res.message, isError = true)
+                }
+            }
+        }
+    }
+
+    fun playTelegramTrack(track: TelegramAudioTrack) {
+        val list = _telegramUiState.value.tracks.ifEmpty { listOf(track) }
+        val songs = list.map { it.toSong(it.tdlibStreamUri()) }
+        val picked = songs.firstOrNull { it.contentUri == track.tdlibStreamUri() } ?: track.toSong(track.tdlibStreamUri())
+        playbackController.playSong(picked, songs)
+        playbackController.showStatusMessage("Streaming ${picked.title} (${picked.codec})")
+    }
+
+    fun clearTelegramCache() {
+        tdLibManager.clearLocalCache()
+        playbackController.showStatusMessage("Cleared TDLib stream cache")
+    }
+
+    fun logOutTelegram() {
+        viewModelScope.launch {
+            tdLibManager.logOut()
+            telegramPlaylistStore.clearAll()
+            settingsDataStore.clearTelegramCredentials()
+            _telegramUiState.value = TelegramStreamUiState(statusText = "Signed out and credentials cleared.")
+            playbackController.showStatusMessage("Signed out of Telegram")
+        }
+    }
+}
