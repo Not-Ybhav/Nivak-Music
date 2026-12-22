@@ -102,6 +102,7 @@ import com.nivak.player.ui.components.AlbumArt
 import com.nivak.player.ui.components.AnimatedArtworkOverlay
 import com.nivak.player.ui.components.AudioQualityBadge
 import com.nivak.player.ui.components.TransitioningArtworkStage
+import com.nivak.player.ui.components.scrubbableSeekGesture
 import com.nivak.player.ui.theme.AnimatedPlayPauseGlyph
 import com.nivak.player.ui.theme.NivakThemeTokens
 import com.nivak.player.ui.theme.pressableScale
@@ -534,29 +535,12 @@ private fun RetroTickRulerScrubber(
     modifier: Modifier = Modifier
 ) {
     Canvas(
-        modifier = modifier
-            .pointerInput(Unit) {
-                detectTapGestures { offset ->
-                    val frac = (offset.x / size.width.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
-                    onSeekChange(frac)
-                    onSeekFinish()
-                }
-            }
-            .pointerInput(Unit) {
-                detectHorizontalDragGestures(
-                    onDragStart = { offset ->
-                        val frac = (offset.x / size.width.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
-                        onSeekChange(frac)
-                    },
-                    onHorizontalDrag = { change, _ ->
-                        change.consume()
-                        val frac = (change.position.x / size.width.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
-                        onSeekChange(frac)
-                    },
-                    onDragEnd = onSeekFinish,
-                    onDragCancel = onSeekFinish
-                )
-            }
+        modifier = modifier.scrubbableSeekGesture(
+            onStart = onSeekChange,
+            onMove = onSeekChange,
+            onEnd = onSeekFinish,
+            onCancel = onSeekFinish
+        )
     ) {
         val w = size.width
         val h = size.height
@@ -1859,26 +1843,12 @@ private fun HeadsUpDottedWaveformScrubber(
     }
 
     Canvas(
-        modifier = modifier
-            .pointerInput(Unit) {
-                detectTapGestures { offset ->
-                    onSeekChange((offset.x / size.width.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f))
-                    onSeekFinish()
-                }
-            }
-            .pointerInput(Unit) {
-                detectHorizontalDragGestures(
-                    onDragStart = { offset ->
-                        onSeekChange((offset.x / size.width.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f))
-                    },
-                    onHorizontalDrag = { change, _ ->
-                        change.consume()
-                        onSeekChange((change.position.x / size.width.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f))
-                    },
-                    onDragEnd = onSeekFinish,
-                    onDragCancel = onSeekFinish
-                )
-            }
+        modifier = modifier.scrubbableSeekGesture(
+            onStart = onSeekChange,
+            onMove = onSeekChange,
+            onEnd = onSeekFinish,
+            onCancel = onSeekFinish
+        )
     ) {
         val w = size.width
         val h = size.height
@@ -2919,26 +2889,12 @@ private fun OldSkoolMetallicSlider(
     modifier: Modifier = Modifier
 ) {
     Canvas(
-        modifier = modifier
-            .pointerInput(Unit) {
-                detectTapGestures { offset ->
-                    onChange((offset.x / size.width.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f))
-                    onFinish()
-                }
-            }
-            .pointerInput(Unit) {
-                detectHorizontalDragGestures(
-                    onDragStart = { offset ->
-                        onChange((offset.x / size.width.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f))
-                    },
-                    onHorizontalDrag = { change, _ ->
-                        change.consume()
-                        onChange((change.position.x / size.width.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f))
-                    },
-                    onDragEnd = onFinish,
-                    onDragCancel = onFinish
-                )
-            }
+        modifier = modifier.scrubbableSeekGesture(
+            onStart = onChange,
+            onMove = onChange,
+            onEnd = onFinish,
+            onCancel = onFinish
+        )
     ) {
         val w = size.width
         val h = size.height

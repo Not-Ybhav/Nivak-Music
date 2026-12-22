@@ -22,8 +22,15 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
+import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.LibraryMusic
+import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
@@ -57,8 +64,10 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.nivak.player.ui.components.AddToPlaylistBottomSheet
+import com.nivak.player.ui.components.ContextMenuAction
 import com.nivak.player.ui.components.FluidBottomNavBar
 import com.nivak.player.ui.components.NavTabItem
+import com.nivak.player.ui.components.NivakContextMenu
 import com.nivak.player.ui.components.SongInfoDialog
 import com.nivak.player.ui.home.HomeScreen
 import com.nivak.player.ui.home.HomeViewModel
@@ -104,6 +113,7 @@ fun NivakApp(
     val lyrics by mainViewModel.lyrics.collectAsState()
     val songForPlaylist by mainViewModel.songForPlaylistSheet.collectAsState()
     val songForInfo by mainViewModel.songForInfoDialog.collectAsState()
+    val songForOptionsMenu by mainViewModel.songForOptionsMenu.collectAsState()
 
     // Auto-dismiss floating glass popup pill after 2.4s
     LaunchedEffect(playbackState.statusMessage) {
@@ -319,6 +329,7 @@ fun NivakApp(
                                 onPlaySong = { song, queue ->
                                     mainViewModel.playSong(song, queue)
                                 },
+                                onSongMore = mainViewModel::openSongOptionsMenu,
                                 onTogglePin = mainViewModel::togglePin,
                                 onDiceClick = { mainViewModel.playRandomSong() },
                                 onOpenArtist = { artist -> navController.navigate("artist/${Uri.encode(artist)}") },
@@ -353,7 +364,7 @@ fun NivakApp(
                                 onOpenArtist = { artist -> navController.navigate("artist/${Uri.encode(artist.name)}") },
                                 onOpenAlbum = { album -> navController.navigate("album/${Uri.encode(album.key)}") },
                                 onOpenPlaylist = { playlist -> navController.navigate("playlist/${playlist.id}/${Uri.encode(playlist.name)}") },
-                                onSongMore = mainViewModel::openAddToPlaylistSheet
+                                onSongMore = mainViewModel::openSongOptionsMenu
                             )
                         }
 
@@ -441,6 +452,7 @@ fun NivakApp(
                                 onClearLyricsCache = settingsViewModel::clearLyricsCache,
                                 onHapticsChange = settingsViewModel::setHapticsEnabled,
                                 onForceMaxRefreshRateChange = settingsViewModel::setForceMaxRefreshRate,
+                                onDefaultLibraryTabChange = settingsViewModel::setDefaultLibraryTab,
                                 telegramUiState = tgState,
                                 onTelegramEnabledChange = settingsViewModel::setTelegramEnabled,
                                 onTelegramQualityChange = settingsViewModel::setTelegramQualityPrefs,
@@ -471,7 +483,7 @@ fun NivakApp(
                                 onShufflePlay = { list -> val sh = list.shuffled(); mainViewModel.playSong(sh.first(), sh) },
                                 onPlaySong = { s, q -> mainViewModel.playSong(s, q) },
                                 onToggleLike = mainViewModel::toggleLike,
-                                onSongMore = mainViewModel::openAddToPlaylistSheet
+                                onSongMore = mainViewModel::openSongOptionsMenu
                             )
                         }
 
@@ -488,7 +500,7 @@ fun NivakApp(
                                 onShufflePlay = { list -> val sh = list.shuffled(); mainViewModel.playSong(sh.first(), sh) },
                                 onPlaySong = { s, q -> mainViewModel.playSong(s, q) },
                                 onToggleLike = mainViewModel::toggleLike,
-                                onSongMore = mainViewModel::openAddToPlaylistSheet
+                                onSongMore = mainViewModel::openSongOptionsMenu
                             )
                         }
 
@@ -516,7 +528,7 @@ fun NivakApp(
                                 onShufflePlay = { list -> val sh = list.shuffled(); mainViewModel.playSong(sh.first(), sh) },
                                 onPlaySong = { s, q -> mainViewModel.playSong(s, q) },
                                 onToggleLike = mainViewModel::toggleLike,
-                                onSongMore = mainViewModel::openAddToPlaylistSheet,
+                                onSongMore = mainViewModel::openSongOptionsMenu,
                                 onChangeCover = if (id >= 0L) { uri -> mainViewModel.updatePlaylistCover(id, uri.toString()) } else null
                             )
                         }
@@ -526,14 +538,16 @@ fun NivakApp(
                             arguments = listOf(navArgument("key") { type = NavType.StringType })
                         ) { entry ->
                             val key = Uri.decode(entry.arguments?.getString("key").orEmpty())
+                            val allAlbums by libraryViewModel.albums.collectAsState()
+                            val albumObj = remember(allAlbums, key) { allAlbums.firstOrNull { it.key == key } }
                             val songs by remember(key) { libraryViewModel.songsForAlbum(key) }
                                 .collectAsState(initial = emptyList())
-                            val title = key.substringBefore("||").ifBlank { "Album" }
-                            val artist = key.substringAfter("||", "")
+                            val title = albumObj?.title ?: key.substringBefore("||").ifBlank { "Album" }
+                            val artist = albumObj?.artist ?: songs.firstOrNull()?.albumArtist?.ifBlank { songs.first().artist } ?: key.substringAfter("||", "")
                             SongCollectionScreen(
                                 title = title,
-                                subtitle = "$artist • ${songs.size} tracks",
-                                artworkUri = songs.firstOrNull { it.artworkUri != null }?.artworkUri,
+                                subtitle = "$artist • ${songs.size} ${if (songs.size == 1) "track" else "tracks"}",
+                                artworkUri = albumObj?.artworkUri ?: songs.firstOrNull { it.artworkUri != null }?.artworkUri,
                                 songs = songs,
                                 currentSongId = playbackState.currentSong?.id,
                                 onBack = { navController.popBackStack() },
@@ -541,7 +555,7 @@ fun NivakApp(
                                 onShufflePlay = { list -> val sh = list.shuffled(); mainViewModel.playSong(sh.first(), sh) },
                                 onPlaySong = { s, q -> mainViewModel.playSong(s, q) },
                                 onToggleLike = mainViewModel::toggleLike,
-                                onSongMore = mainViewModel::openAddToPlaylistSheet
+                                onSongMore = mainViewModel::openSongOptionsMenu
                             )
                         }
 
@@ -563,7 +577,7 @@ fun NivakApp(
                                 onShufflePlay = { list -> val sh = list.shuffled(); mainViewModel.playSong(sh.first(), sh) },
                                 onPlaySong = { s, q -> mainViewModel.playSong(s, q) },
                                 onToggleLike = mainViewModel::toggleLike,
-                                onSongMore = mainViewModel::openAddToPlaylistSheet
+                                onSongMore = mainViewModel::openSongOptionsMenu
                             )
                         }
 
@@ -589,7 +603,7 @@ fun NivakApp(
                                 onShufflePlay = { list -> val sh = list.shuffled(); mainViewModel.playSong(sh.first(), sh) },
                                 onPlaySong = { s, q -> mainViewModel.playSong(s, q) },
                                 onToggleLike = mainViewModel::toggleLike,
-                                onSongMore = mainViewModel::openAddToPlaylistSheet
+                                onSongMore = mainViewModel::openSongOptionsMenu
                             )
                         }
 
@@ -616,7 +630,7 @@ fun NivakApp(
                                 onShufflePlay = { list -> val sh = list.shuffled(); mainViewModel.playSong(sh.first(), sh) },
                                 onPlaySong = { s, q -> mainViewModel.playSong(s, q) },
                                 onToggleLike = mainViewModel::toggleLike,
-                                onSongMore = mainViewModel::openAddToPlaylistSheet
+                                onSongMore = mainViewModel::openSongOptionsMenu
                             )
                         }
                     }
@@ -671,6 +685,7 @@ fun NivakApp(
                             onGoToAlbum = { key -> navController.navigate("album/${Uri.encode(key)}") },
                             onMoveQueueItem = mainViewModel::moveQueueItem,
                             onRemoveQueueItem = mainViewModel::removeQueueItem,
+                            onClearQueue = mainViewModel::clearQueueExceptCurrent,
                             onTapQueueIndex = mainViewModel::playAtIndex,
                             onStartSleepTimerMinutes = mainViewModel::startSleepTimerMinutes,
                             onSetSleepTimerEndOfTrack = mainViewModel::setSleepTimerEndOfTrack,
@@ -699,6 +714,51 @@ fun NivakApp(
                         .statusBarsPadding()
                         .padding(top = 6.dp)
                 )
+
+                songForOptionsMenu?.let { song ->
+                    val optionsActions = remember(song) {
+                        listOf(
+                            ContextMenuAction(
+                                label = "Play next",
+                                icon = Icons.AutoMirrored.Rounded.PlaylistPlay,
+                                onClick = { mainViewModel.playNext(song) }
+                            ),
+                            ContextMenuAction(
+                                label = "Add to queue",
+                                icon = Icons.AutoMirrored.Rounded.QueueMusic,
+                                onClick = { mainViewModel.addToQueue(song) }
+                            ),
+                            ContextMenuAction(
+                                label = "Add to playlist",
+                                icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                                dividerBefore = true,
+                                onClick = { mainViewModel.openAddToPlaylistSheet(song) }
+                            ),
+                            ContextMenuAction(
+                                label = if (song.isLiked) "Remove from Liked" else "Like song",
+                                icon = if (song.isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                onClick = { mainViewModel.toggleLike(song.id) }
+                            ),
+                            ContextMenuAction(
+                                label = if (song.isPinned) "Unpin from Speed Dial" else "Pin to Speed Dial",
+                                icon = Icons.Rounded.PushPin,
+                                onClick = { mainViewModel.togglePin(song.id) }
+                            ),
+                            ContextMenuAction(
+                                label = "Song info",
+                                icon = Icons.Rounded.Info,
+                                dividerBefore = true,
+                                onClick = { mainViewModel.openSongInfo(song) }
+                            )
+                        )
+                    }
+                    NivakContextMenu(
+                        expanded = true,
+                        onDismiss = mainViewModel::dismissSongOptionsMenu,
+                        actions = optionsActions,
+                        title = song.title
+                    )
+                }
 
                 songForPlaylist?.let { song ->
                     AddToPlaylistBottomSheet(

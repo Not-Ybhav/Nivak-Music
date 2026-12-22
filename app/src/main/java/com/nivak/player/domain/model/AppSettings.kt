@@ -175,6 +175,7 @@ data class AppSettings(
     val wordSyncedLyrics: Boolean = true,
     val hapticsEnabled: Boolean = true,
     val forceMaxRefreshRate: Boolean = false,
+    val defaultLibraryTab: LibraryFilter = LibraryFilter.PLAYLISTS,
     val excludedFolders: Set<String> = emptySet(),
     val telegramEnabled: Boolean = false,
     val telegramApiId: String = "",

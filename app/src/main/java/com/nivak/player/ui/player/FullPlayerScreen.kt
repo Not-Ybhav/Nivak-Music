@@ -147,6 +147,7 @@ import com.nivak.player.ui.components.TransitioningArtworkStage
 import com.nivak.player.ui.components.WaveformProgressBar
 import com.nivak.player.ui.components.fallbackGradientColors
 import com.nivak.player.ui.components.rememberPaletteColor
+import com.nivak.player.ui.components.scrubbableSeekGesture
 import com.nivak.player.ui.theme.AnimatedFluidArtworkBackdrop
 import com.nivak.player.ui.theme.AnimatedPlayPauseGlyph
 import com.nivak.player.ui.theme.NivakMotion
@@ -306,6 +307,7 @@ fun FullPlayerScreen(
                     onTapSong = actions.onTapQueueIndex,
                     onMoveItem = actions.onMoveQueueItem,
                     onRemoveItem = actions.onRemoveQueueItem,
+                    onClearQueue = actions.onClearQueue,
                     onCycleRepeatMode = actions.onCycleRepeat,
                     onSetRepeatMode = actions.onSetRepeatMode,
                     onToggleShuffle = actions.onToggleShuffle,
@@ -2499,43 +2501,28 @@ private fun StandardGlowProgressBar(
         modifier = Modifier
             .fillMaxWidth()
             .height(28.dp)
-            .pointerInput(Unit) {
-                detectTapGestures { offset ->
-                    if (size.width <= 0) return@detectTapGestures
-                    val frac = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
+            .scrubbableSeekGesture(
+                onStart = { frac ->
+                    dragging = true
                     haptics.tick()
                     dragFrac = frac
-                    tapSeq++
                     onSeekChange(frac)
+                },
+                onMove = { frac ->
+                    dragFrac = frac
+                    onSeekChange(frac)
+                },
+                onEnd = {
+                    dragging = false
+                    tapSeq++
+                    haptics.tick()
+                    onSeekFinish()
+                },
+                onCancel = {
+                    dragging = false
                     onSeekFinish()
                 }
-            }
-            .pointerInput(Unit) {
-                detectHorizontalDragGestures(
-                    onDragStart = { offset ->
-                        if (size.width <= 0) return@detectHorizontalDragGestures
-                        dragging = true
-                        haptics.tick()
-                        val frac = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
-                        dragFrac = frac
-                        onSeekChange(frac)
-                    },
-                    onDragEnd = {
-                        dragging = false
-                        tapSeq++
-                        haptics.tick()
-                        onSeekFinish()
-                    },
-                    onDragCancel = { dragging = false },
-                    onHorizontalDrag = { change, _ ->
-                        if (size.width <= 0) return@detectHorizontalDragGestures
-                        change.consume()
-                        val frac = (change.position.x / size.width.toFloat()).coerceIn(0f, 1f)
-                        dragFrac = frac
-                        onSeekChange(frac)
-                    }
-                )
-            },
+            ),
         contentAlignment = Alignment.Center
     ) {
         Canvas(modifier = Modifier.fillMaxWidth().height(28.dp)) {
@@ -2608,43 +2595,28 @@ private fun MinimalLinearProgressBar(
         modifier = Modifier
             .fillMaxWidth()
             .height(26.dp)
-            .pointerInput(Unit) {
-                detectTapGestures { offset ->
-                    if (size.width <= 0) return@detectTapGestures
-                    val frac = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
+            .scrubbableSeekGesture(
+                onStart = { frac ->
+                    dragging = true
                     haptics.tick()
                     dragFrac = frac
-                    tapSeq++
                     onSeekChange(frac)
+                },
+                onMove = { frac ->
+                    dragFrac = frac
+                    onSeekChange(frac)
+                },
+                onEnd = {
+                    dragging = false
+                    tapSeq++
+                    haptics.tick()
+                    onSeekFinish()
+                },
+                onCancel = {
+                    dragging = false
                     onSeekFinish()
                 }
-            }
-            .pointerInput(Unit) {
-                detectHorizontalDragGestures(
-                    onDragStart = { offset ->
-                        if (size.width <= 0) return@detectHorizontalDragGestures
-                        dragging = true
-                        haptics.tick()
-                        val frac = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
-                        dragFrac = frac
-                        onSeekChange(frac)
-                    },
-                    onDragEnd = {
-                        dragging = false
-                        tapSeq++
-                        haptics.tick()
-                        onSeekFinish()
-                    },
-                    onDragCancel = { dragging = false },
-                    onHorizontalDrag = { change, _ ->
-                        if (size.width <= 0) return@detectHorizontalDragGestures
-                        change.consume()
-                        val frac = (change.position.x / size.width.toFloat()).coerceIn(0f, 1f)
-                        dragFrac = frac
-                        onSeekChange(frac)
-                    }
-                )
-            },
+            ),
         contentAlignment = Alignment.Center
     ) {
         Canvas(modifier = Modifier.fillMaxWidth().height(26.dp)) {

@@ -447,6 +447,27 @@ class PlaybackController @Inject constructor(
         persistState(mc, force = true)
     }
 
+    fun clearQueueExceptCurrent() {
+        val mc = controller ?: return
+        val count = mc.mediaItemCount
+        if (count <= 1) return
+        val currentIdx = mc.currentMediaItemIndex
+        if (currentIdx !in 0 until count) {
+            mc.clearMediaItems()
+        } else {
+            // Remove items after current first so currentIdx stays valid, then remove items before current
+            if (currentIdx + 1 < count) {
+                mc.removeMediaItems(currentIdx + 1, count)
+            }
+            if (currentIdx > 0) {
+                mc.removeMediaItems(0, currentIdx)
+            }
+        }
+        _uiState.update { it.copy(statusMessage = "Cleared queue") }
+        syncFromController(mc)
+        persistState(mc, force = true)
+    }
+
     fun togglePlayPause() {
         val mc = controller ?: return
         if (mc.isPlaying) {

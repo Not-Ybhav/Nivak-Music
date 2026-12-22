@@ -96,6 +96,7 @@ fun HomeScreen(
     scanProgress: ScanProgress,
     listState: LazyListState,
     onPlaySong: (Song, List<Song>) -> Unit,
+    onSongMore: ((Song) -> Unit)? = null,
     onTogglePin: (Long) -> Unit,
     onDiceClick: () -> Unit,
     onOpenArtist: (String) -> Unit,
@@ -442,7 +443,8 @@ fun HomeScreen(
             items(filteredQuickPicks, key = { "qp_${selectedFilter.name}_${it.id}" }) { song ->
                 QuickPickRow(
                     song = song,
-                    onClick = { onPlaySong(song, filteredQuickPicks) }
+                    onClick = { onPlaySong(song, filteredQuickPicks) },
+                    onLongClick = onSongMore?.let { handler -> { haptics.tick(); handler(song) } }
                 )
             }
         }
@@ -465,7 +467,8 @@ fun HomeScreen(
                         items(recentlyPlayed, key = { "rp_${it.id}" }) { song ->
                             EditorialSongCard(
                                 song = song,
-                                onClick = { onPlaySong(song, recentlyPlayed) }
+                                onClick = { onPlaySong(song, recentlyPlayed) },
+                                onLongClick = onSongMore?.let { handler -> { haptics.tick(); handler(song) } }
                             )
                         }
                     }
@@ -554,7 +557,8 @@ fun HomeScreen(
                         items(recentlyAdded, key = { "ra_${it.id}" }) { song ->
                             EditorialSongCard(
                                 song = song,
-                                onClick = { onPlaySong(song, recentlyAdded) }
+                                onClick = { onPlaySong(song, recentlyAdded) },
+                                onLongClick = onSongMore?.let { handler -> { haptics.tick(); handler(song) } }
                             )
                         }
                     }
@@ -713,17 +717,22 @@ private fun RandomSpeedDialTile(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun QuickPickRow(
     song: Song,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null
 ) {
     val tokens = NivakThemeTokens.colors
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .pressableScale(pressedScale = 0.97f)
-            .clickable(onClick = onClick)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
             .padding(horizontal = 20.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -768,20 +777,23 @@ private fun QuickPickRow(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun EditorialSongCard(
     song: Song,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null
 ) {
     val tokens = NivakThemeTokens.colors
     Column(
         modifier = Modifier
             .width(132.dp)
             .pressableScale(pressedScale = 0.94f)
-            .clickable(
+            .combinedClickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
-                onClick = onClick
+                onClick = onClick,
+                onLongClick = onLongClick
             )
     ) {
         AlbumArt(

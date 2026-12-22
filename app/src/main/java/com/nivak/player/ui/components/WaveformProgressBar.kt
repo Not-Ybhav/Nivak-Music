@@ -3,8 +3,6 @@ package com.nivak.player.ui.components
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
@@ -24,7 +22,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
 import com.nivak.player.ui.theme.rememberNivakHaptics
 import kotlinx.coroutines.delay
@@ -112,43 +109,28 @@ fun WaveformProgressBar(
             .fillMaxWidth()
             .height(38.dp)
             .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-            .pointerInput(Unit) {
-                detectTapGestures { offset ->
-                    if (size.width <= 0) return@detectTapGestures
-                    val frac = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
+            .scrubbableSeekGesture(
+                onStart = { frac ->
+                    isDragging = true
                     haptics.tick()
                     dragProgress = frac
-                    tapSeq++
                     currentOnChange(frac)
+                },
+                onMove = { frac ->
+                    dragProgress = frac
+                    currentOnChange(frac)
+                },
+                onEnd = {
+                    isDragging = false
+                    tapSeq++
+                    haptics.tick()
+                    currentOnFinish()
+                },
+                onCancel = {
+                    isDragging = false
                     currentOnFinish()
                 }
-            }
-            .pointerInput(Unit) {
-                detectDragGestures(
-                    onDragStart = { offset ->
-                        if (size.width <= 0) return@detectDragGestures
-                        isDragging = true
-                        haptics.tick()
-                        val frac = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
-                        dragProgress = frac
-                        currentOnChange(frac)
-                    },
-                    onDragEnd = {
-                        isDragging = false
-                        tapSeq++
-                        haptics.tick()
-                        currentOnFinish()
-                    },
-                    onDragCancel = { isDragging = false },
-                    onDrag = { change, _ ->
-                        if (size.width <= 0) return@detectDragGestures
-                        change.consume()
-                        val frac = (change.position.x / size.width.toFloat()).coerceIn(0f, 1f)
-                        dragProgress = frac
-                        currentOnChange(frac)
-                    }
-                )
-            }
+            )
     ) {
         val w = size.width
         val h = size.height

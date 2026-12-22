@@ -64,6 +64,7 @@ data class PlayerActions(
     val onGoToAlbum: (String) -> Unit,
     val onMoveQueueItem: (Int, Int) -> Unit,
     val onRemoveQueueItem: (Int) -> Unit,
+    val onClearQueue: () -> Unit = {},
     val onTapQueueIndex: (Int) -> Unit,
     val onStartSleepTimerMinutes: (Int) -> Unit,
     val onSetSleepTimerEndOfTrack: () -> Unit,

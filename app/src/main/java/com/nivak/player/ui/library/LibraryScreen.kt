@@ -231,7 +231,7 @@ fun LibraryScreen(
                             item(key = "sq_liked") {
                                 RoundedSquareActionCard(
                                     title = "Liked Music",
-                                    subtitle = "${likedSongs.size} songs",
+                                    subtitle = if (likedSongs.size == 1) "1 song" else "${likedSongs.size} songs",
                                     icon = Icons.Rounded.Favorite,
                                     gradientColors = listOf(Color(0xFFC084FC), Color(0xFF7C3AED)),
                                     iconTint = Color.White,
@@ -241,7 +241,7 @@ fun LibraryScreen(
                             item(key = "sq_favorites") {
                                 RoundedSquareActionCard(
                                     title = "Favorites",
-                                    subtitle = "${favoriteSongs.size} top tracks",
+                                    subtitle = if (favoriteSongs.size == 1) "1 top track" else "${favoriteSongs.size} top tracks",
                                     icon = Icons.Rounded.Star,
                                     gradientColors = listOf(Color(0xFFF59E0B), Color(0xFFB45309)),
                                     iconTint = Color.White,
@@ -294,7 +294,7 @@ fun LibraryScreen(
                                         )
                                         Spacer(modifier = Modifier.height(7.dp))
                                         Text(artist.name, style = MaterialTheme.typography.titleSmall, color = tokens.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        Text("${artist.songCount} songs", style = MaterialTheme.typography.bodySmall, color = tokens.textMuted)
+                                        Text(if (artist.songCount == 1) "1 song" else "${artist.songCount} songs", style = MaterialTheme.typography.bodySmall, color = tokens.textMuted)
                                     }
                                 }
                             }
@@ -368,7 +368,7 @@ fun LibraryScreen(
                                             )
                                             Spacer(modifier = Modifier.height(7.dp))
                                             Text(album.title, style = MaterialTheme.typography.titleSmall, color = tokens.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                            Text("${album.artist} • ${album.songCount}", style = MaterialTheme.typography.bodySmall, color = tokens.textMuted, maxLines = 1)
+                                            Text("${album.artist} • ${album.songCount} ${if (album.songCount == 1) "song" else "songs"}", style = MaterialTheme.typography.bodySmall, color = tokens.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         }
                                     }
                                     if (pair.size == 1) Spacer(modifier = Modifier.weight(1f))
@@ -407,7 +407,7 @@ fun LibraryScreen(
                                             )
                                             Spacer(modifier = Modifier.height(7.dp))
                                             Text(artist.name, style = MaterialTheme.typography.titleSmall, color = tokens.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                            Text("${artist.songCount} songs • ${artist.albumCount} albums", style = MaterialTheme.typography.bodySmall, color = tokens.textMuted, maxLines = 1)
+                                            Text("${artist.songCount} ${if (artist.songCount == 1) "song" else "songs"} • ${artist.albumCount} ${if (artist.albumCount == 1) "album" else "albums"}", style = MaterialTheme.typography.bodySmall, color = tokens.textMuted, maxLines = 1)
                                         }
                                     }
                                     if (pair.size == 1) Spacer(modifier = Modifier.weight(1f))
@@ -587,7 +587,7 @@ private fun PlaylistSquareCard(
         }
         Spacer(modifier = Modifier.height(7.dp))
         Text(playlist.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = tokens.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text("${playlist.songCount} songs", style = MaterialTheme.typography.bodySmall, color = tokens.textMuted, maxLines = 1)
+        Text(if (playlist.songCount == 1) "1 song" else "${playlist.songCount} songs", style = MaterialTheme.typography.bodySmall, color = tokens.textMuted, maxLines = 1)
     }
 }
 

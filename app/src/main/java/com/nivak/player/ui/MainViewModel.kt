@@ -62,6 +62,9 @@ class MainViewModel @Inject constructor(
     private val _songForInfoDialog = MutableStateFlow<Song?>(null)
     val songForInfoDialog: StateFlow<Song?> = _songForInfoDialog.asStateFlow()
 
+    private val _songForOptionsMenu = MutableStateFlow<Song?>(null)
+    val songForOptionsMenu: StateFlow<Song?> = _songForOptionsMenu.asStateFlow()
+
     private var lastLoadedLyricsSongId: Long = -1L
     private var lyricsLoadJob: Job? = null
 
@@ -202,6 +205,7 @@ class MainViewModel @Inject constructor(
     fun addToQueue(song: Song) = playbackController.addToQueue(song)
     fun moveQueueItem(from: Int, to: Int) = playbackController.moveQueueItem(from, to)
     fun removeQueueItem(index: Int) = playbackController.removeQueueItem(index)
+    fun clearQueueExceptCurrent() = playbackController.clearQueueExceptCurrent()
 
     fun startSleepTimerMinutes(minutes: Int) = playbackController.startSleepTimerMinutes(minutes)
     fun startSleepTimerMillis(ms: Long) = playbackController.startSleepTimerMillis(ms)
@@ -240,6 +244,14 @@ class MainViewModel @Inject constructor(
             if (songId != null) playlistRepository.addSongToPlaylist(id, songId)
             playbackController.showStatusMessage("Created \"$name\"")
         }
+    }
+
+    fun openSongOptionsMenu(song: Song) {
+        _songForOptionsMenu.value = song
+    }
+
+    fun dismissSongOptionsMenu() {
+        _songForOptionsMenu.value = null
     }
 
     fun openSongInfo(song: Song) {

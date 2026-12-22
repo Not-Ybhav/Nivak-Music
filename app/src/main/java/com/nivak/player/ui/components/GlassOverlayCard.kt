@@ -70,6 +70,7 @@ fun GlassOverlayCard(
     subtitle: String? = null,
     centeredHeader: Boolean = false,
     showCloseButton: Boolean = true,
+    headerExtraAction: (@Composable () -> Unit)? = null,
     maxHeight: Dp = 560.dp,
     anchorInRoot: Offset? = null,
     onDismiss: () -> Unit,
@@ -207,18 +208,26 @@ fun GlassOverlayCard(
                                 )
                             }
                         }
-                        if (showCloseButton) {
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.CenterEnd)
-                                    .size(32.dp)
-                                    .clip(CircleShape)
-                                    .background(closeBtnBg)
-                                    .pressableScale(pressedScale = 0.88f)
-                                    .clickable(onClick = dismissAnimated),
-                                contentAlignment = Alignment.Center
+                        if (headerExtraAction != null || showCloseButton) {
+                            Row(
+                                modifier = Modifier.align(Alignment.CenterEnd),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(Icons.Rounded.Close, contentDescription = "Close", tint = fgPrimary, modifier = Modifier.size(16.dp))
+                                headerExtraAction?.invoke()
+                                if (showCloseButton) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(32.dp)
+                                            .clip(CircleShape)
+                                            .background(closeBtnBg)
+                                            .pressableScale(pressedScale = 0.88f)
+                                            .clickable(onClick = dismissAnimated),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(Icons.Rounded.Close, contentDescription = "Close", tint = fgPrimary, modifier = Modifier.size(16.dp))
+                                    }
+                                }
                             }
                         }
                     }
@@ -243,18 +252,26 @@ fun GlassOverlayCard(
                                 )
                             }
                         }
-                        if (showCloseButton) {
+                        if (headerExtraAction != null || showCloseButton) {
                             Spacer(modifier = Modifier.width(8.dp))
-                            Box(
-                                modifier = Modifier
-                                    .size(32.dp)
-                                    .clip(CircleShape)
-                                    .background(closeBtnBg)
-                                    .pressableScale(pressedScale = 0.88f)
-                                    .clickable(onClick = dismissAnimated),
-                                contentAlignment = Alignment.Center
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(Icons.Rounded.Close, contentDescription = "Close", tint = fgPrimary, modifier = Modifier.size(16.dp))
+                                headerExtraAction?.invoke()
+                                if (showCloseButton) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(32.dp)
+                                            .clip(CircleShape)
+                                            .background(closeBtnBg)
+                                            .pressableScale(pressedScale = 0.88f)
+                                            .clickable(onClick = dismissAnimated),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(Icons.Rounded.Close, contentDescription = "Close", tint = fgPrimary, modifier = Modifier.size(16.dp))
+                                    }
+                                }
                             }
                         }
                     }

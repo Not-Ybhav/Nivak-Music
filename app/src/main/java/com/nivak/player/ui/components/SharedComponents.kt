@@ -6,8 +6,10 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -58,8 +60,10 @@ import com.nivak.player.domain.model.Playlist
 import com.nivak.player.domain.model.Song
 import com.nivak.player.ui.theme.NivakMotion
 import com.nivak.player.ui.theme.pressableScale
+import com.nivak.player.ui.theme.rememberNivakHaptics
 import com.nivak.player.util.FormatUtils
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun SongRow(
     song: Song,
@@ -67,10 +71,13 @@ fun SongRow(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     onMoreClick: (() -> Unit)? = null,
+    onLongClick: (() -> Unit)? = null,
     onLikeClick: (() -> Unit)? = null,
     showQualityTag: Boolean = false
 ) {
+    val haptics = rememberNivakHaptics()
     val rowBg = if (isPlaying) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else Color.Transparent
+    val resolvedLongClick = onLongClick ?: onMoreClick
 
     Row(
         modifier = modifier
@@ -78,7 +85,15 @@ fun SongRow(
             .clip(RoundedCornerShape(16.dp))
             .background(rowBg)
             .pressableScale(pressedScale = 0.97f)
-            .clickable(onClick = onClick)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = resolvedLongClick?.let { handler ->
+                    {
+                        haptics.tick()
+                        handler()
+                    }
+                }
+            )
             .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {

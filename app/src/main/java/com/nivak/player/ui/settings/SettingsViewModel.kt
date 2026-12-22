@@ -132,6 +132,19 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch { settingsDataStore.setThemeMode(mode) }
     }
 
+    fun setDefaultLibraryTab(tab: com.nivak.player.domain.model.LibraryFilter) {
+        viewModelScope.launch {
+            settingsDataStore.setDefaultLibraryTab(tab)
+            val label = when (tab) {
+                com.nivak.player.domain.model.LibraryFilter.PLAYLISTS -> "Playlists"
+                com.nivak.player.domain.model.LibraryFilter.ALBUMS -> "Albums"
+                com.nivak.player.domain.model.LibraryFilter.ARTISTS -> "Artists"
+                com.nivak.player.domain.model.LibraryFilter.FOLDERS -> "Folders"
+            }
+            playbackController.showStatusMessage("Default Library tab: $label")
+        }
+    }
+
     fun setColorProfile(profile: ColorProfile) {
         viewModelScope.launch {
             settingsDataStore.setColorProfile(profile)

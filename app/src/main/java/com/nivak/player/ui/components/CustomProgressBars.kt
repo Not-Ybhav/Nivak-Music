@@ -3,8 +3,8 @@ package com.nivak.player.ui.components
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
@@ -14,6 +14,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Modifier
@@ -33,6 +34,57 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.sin
+
+/**
+ * Unified zero-slop seek gesture supporting instant tap, press-and-hold, and continuous
+ * horizontal scrubbing without letting parent vertical swipe-to-dismiss steal the touch.
+ */
+@Composable
+fun Modifier.scrubbableSeekGesture(
+    onStart: (Float) -> Unit,
+    onMove: (Float) -> Unit,
+    onEnd: () -> Unit,
+    onCancel: () -> Unit = onEnd
+): Modifier {
+    val currentOnStart by rememberUpdatedState(onStart)
+    val currentOnMove by rememberUpdatedState(onMove)
+    val currentOnEnd by rememberUpdatedState(onEnd)
+    val currentOnCancel by rememberUpdatedState(onCancel)
+
+    return this.pointerInput(Unit) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            if (size.width <= 0) return@awaitEachGesture
+            down.consume()
+            val widthF = size.width.toFloat().coerceAtLeast(1f)
+            var lastFrac = (down.position.x / widthF).coerceIn(0f, 1f)
+            var completed = false
+            try {
+                currentOnStart(lastFrac)
+                while (true) {
+                    val event = awaitPointerEvent()
+                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                    if (!change.pressed) {
+                        change.consume()
+                        completed = true
+                        currentOnEnd()
+                        break
+                    }
+                    change.consume()
+                    val frac = (change.position.x / widthF).coerceIn(0f, 1f)
+                    if (frac != lastFrac) {
+                        lastFrac = frac
+                        currentOnMove(frac)
+                    }
+                }
+            } finally {
+                if (!completed) {
+                    currentOnCancel()
+                }
+            }
+        }
+    }
+}
 
 @Composable
 private fun rememberLoopingPhase(isPlaying: Boolean, speedRadPerSec: Float = 3.2f): Float {
@@ -100,41 +152,28 @@ fun EqualizerProgressBar(
         modifier = modifier
             .fillMaxWidth()
             .height(48.dp)
-            .pointerInput(Unit) {
-                detectTapGestures { offset ->
-                    val frac = (offset.x / size.width.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
+            .scrubbableSeekGesture(
+                onStart = { frac ->
+                    dragging = true
                     dragFrac = frac
-                    tapSeq++
                     haptics.tick()
                     onSeekChange(frac)
+                },
+                onMove = { frac ->
+                    dragFrac = frac
+                    onSeekChange(frac)
+                },
+                onEnd = {
+                    dragging = false
+                    tapSeq++
+                    haptics.tick()
+                    onSeekFinish()
+                },
+                onCancel = {
+                    dragging = false
                     onSeekFinish()
                 }
-            }
-            .pointerInput(Unit) {
-                detectHorizontalDragGestures(
-                    onDragStart = { offset ->
-                        dragging = true
-                        val frac = (offset.x / size.width.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
-                        dragFrac = frac
-                        haptics.tick()
-                        onSeekChange(frac)
-                    },
-                    onHorizontalDrag = { change, _ ->
-                        change.consume()
-                        val frac = (change.position.x / size.width.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
-                        dragFrac = frac
-                        onSeekChange(frac)
-                    },
-                    onDragEnd = {
-                        dragging = false
-                        onSeekFinish()
-                    },
-                    onDragCancel = {
-                        dragging = false
-                        onSeekFinish()
-                    }
-                )
-            }
+            )
     ) {
         val w = size.width
         val h = size.height
@@ -267,40 +306,27 @@ fun HeartbeatProgressBar(
         modifier = modifier
             .fillMaxWidth()
             .height(44.dp)
-            .pointerInput(Unit) {
-                detectTapGestures { offset ->
-                    val frac = (offset.x / size.width.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
+            .scrubbableSeekGesture(
+                onStart = { frac ->
+                    dragging = true
                     dragFrac = frac
                     haptics.tick()
                     onSeekChange(frac)
+                },
+                onMove = { frac ->
+                    dragFrac = frac
+                    onSeekChange(frac)
+                },
+                onEnd = {
+                    dragging = false
+                    haptics.tick()
+                    onSeekFinish()
+                },
+                onCancel = {
+                    dragging = false
                     onSeekFinish()
                 }
-            }
-            .pointerInput(Unit) {
-                detectHorizontalDragGestures(
-                    onDragStart = { offset ->
-                        dragging = true
-                        val frac = (offset.x / size.width.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
-                        dragFrac = frac
-                        haptics.tick()
-                        onSeekChange(frac)
-                    },
-                    onHorizontalDrag = { change, _ ->
-                        change.consume()
-                        val frac = (change.position.x / size.width.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
-                        dragFrac = frac
-                        onSeekChange(frac)
-                    },
-                    onDragEnd = {
-                        dragging = false
-                        onSeekFinish()
-                    },
-                    onDragCancel = {
-                        dragging = false
-                        onSeekFinish()
-                    }
-                )
-            }
+            )
     ) {
         val w = size.width
         val h = size.height
@@ -385,40 +411,27 @@ fun OscilloscopeProgressBar(
         modifier = modifier
             .fillMaxWidth()
             .height(42.dp)
-            .pointerInput(Unit) {
-                detectTapGestures { offset ->
-                    val frac = (offset.x / size.width.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
+            .scrubbableSeekGesture(
+                onStart = { frac ->
+                    dragging = true
                     dragFrac = frac
                     haptics.tick()
                     onSeekChange(frac)
+                },
+                onMove = { frac ->
+                    dragFrac = frac
+                    onSeekChange(frac)
+                },
+                onEnd = {
+                    dragging = false
+                    haptics.tick()
+                    onSeekFinish()
+                },
+                onCancel = {
+                    dragging = false
                     onSeekFinish()
                 }
-            }
-            .pointerInput(Unit) {
-                detectHorizontalDragGestures(
-                    onDragStart = { offset ->
-                        dragging = true
-                        val frac = (offset.x / size.width.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
-                        dragFrac = frac
-                        haptics.tick()
-                        onSeekChange(frac)
-                    },
-                    onHorizontalDrag = { change, _ ->
-                        change.consume()
-                        val frac = (change.position.x / size.width.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
-                        dragFrac = frac
-                        onSeekChange(frac)
-                    },
-                    onDragEnd = {
-                        dragging = false
-                        onSeekFinish()
-                    },
-                    onDragCancel = {
-                        dragging = false
-                        onSeekFinish()
-                    }
-                )
-            }
+            )
     ) {
         val w = size.width
         val h = size.height

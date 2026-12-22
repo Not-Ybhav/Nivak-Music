@@ -19,10 +19,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AllInclusive
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.DragHandle
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RepeatOne
@@ -90,6 +92,7 @@ fun QueueBottomSheet(
     onTapSong: (Int) -> Unit,
     onMoveItem: (from: Int, to: Int) -> Unit,
     onRemoveItem: (Int) -> Unit,
+    onClearQueue: (() -> Unit)? = null,
     onCycleRepeatMode: () -> Unit,
     onSetRepeatMode: ((RepeatModeState) -> Unit)? = null,
     onToggleShuffle: () -> Unit = {},
@@ -167,11 +170,37 @@ fun QueueBottomSheet(
         }
     }
 
+    val canClearQueue = onClearQueue != null && queue.size > 1
+    val actionBtnBg = if (tokens.isDark) Color.White.copy(alpha = 0.18f) else Color.Black.copy(alpha = 0.07f)
+
     GlassOverlayCard(
         title = "Queue",
         subtitle = queueSubtitle,
         centeredHeader = false,
         showCloseButton = true,
+        headerExtraAction = if (onClearQueue != null) {
+            {
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .background(actionBtnBg.copy(alpha = actionBtnBg.alpha * if (canClearQueue) 1f else 0.45f))
+                        .pressableScale(pressedScale = 0.88f)
+                        .clickable(enabled = canClearQueue) {
+                            haptics.tick()
+                            onClearQueue()
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.DeleteSweep,
+                        contentDescription = "Clear queue except current song",
+                        tint = fgPrimary.copy(alpha = if (canClearQueue) 0.92f else 0.35f),
+                        modifier = Modifier.size(17.dp)
+                    )
+                }
+            }
+        } else null,
         maxHeight = 560.dp,
         anchorInRoot = anchorInRoot,
         onDismiss = onDismiss

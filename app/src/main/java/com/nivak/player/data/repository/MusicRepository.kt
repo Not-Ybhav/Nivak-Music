@@ -66,28 +66,21 @@ class MusicRepository @Inject constructor(
     }
 
     val albums: Flow<List<Album>> = allSongs.map { songs ->
-        songs.groupBy { "${it.album}||${it.albumArtist}" }.map { (key, tracks) ->
-            Album(
-                key = key,
-                title = tracks.first().album,
-                artist = tracks.first().albumArtist,
-                artworkUri = tracks.firstOrNull { it.artworkUri != null }?.artworkUri,
-                songCount = tracks.size,
-                totalDurationMs = tracks.sumOf { it.durationMs },
-                year = tracks.maxOfOrNull { it.year } ?: 0,
-                totalPlays = tracks.sumOf { it.playCount },
-                latestAddedSec = tracks.maxOfOrNull { it.dateAddedSec } ?: 0L
-            )
-        }
+        ArtistGrouping.groupSongsByAlbum(songs)
     }
 
     val artists: Flow<List<Artist>> = allSongs.map { songs ->
         ArtistGrouping.groupSongsByArtist(songs).map { (artistName, tracks) ->
+            val normName = ArtistGrouping.normalizeKey(artistName)
+            val bestArtwork = tracks
+                .firstOrNull { it.artworkUri != null && ArtistGrouping.normalizeKey(ArtistGrouping.stripFeaturedCredits(it.artist)) == normName }
+                ?.artworkUri
+                ?: tracks.firstOrNull { it.artworkUri != null }?.artworkUri
             Artist(
                 name = artistName,
                 songCount = tracks.size,
-                albumCount = tracks.map { it.album }.distinct().size,
-                artworkUri = tracks.firstOrNull { it.artworkUri != null }?.artworkUri,
+                albumCount = tracks.map { ArtistGrouping.normalizeKey(it.album) }.distinct().size,
+                artworkUri = bestArtwork,
                 totalPlays = tracks.sumOf { it.playCount },
                 latestAddedSec = tracks.maxOfOrNull { it.dateAddedSec } ?: 0L
             )

@@ -47,6 +47,7 @@ import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.LinearScale
 import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Speed
@@ -166,6 +167,7 @@ fun SettingsScreen(
     onClearLyricsCache: () -> Unit,
     onHapticsChange: (Boolean) -> Unit,
     onForceMaxRefreshRateChange: (Boolean) -> Unit = {},
+    onDefaultLibraryTabChange: (com.nivak.player.domain.model.LibraryFilter) -> Unit = {},
     telegramUiState: TelegramStreamUiState = TelegramStreamUiState(),
     onTelegramEnabledChange: (Boolean) -> Unit = {},
     onTelegramQualityChange: (preferLossless: Boolean, detectFakeLossless: Boolean) -> Unit = { _, _ -> },
@@ -195,6 +197,7 @@ fun SettingsScreen(
     var showTransitionDialog by remember { mutableStateOf(false) }
     var showAutoMixDialog by remember { mutableStateOf(false) }
     var showThemeModeDialog by remember { mutableStateOf(false) }
+    var showDefaultLibraryTabDialog by remember { mutableStateOf(false) }
     var showAboutDialog by remember { mutableStateOf(false) }
 
     BackHandler(enabled = page != SettingsPage.MAIN) {
@@ -465,6 +468,19 @@ fun SettingsScreen(
                                 },
                                 checked = settings.forceMaxRefreshRate,
                                 onCheckedChange = onForceMaxRefreshRateChange
+                            )
+                        }
+                        item {
+                            IconValueRow(
+                                icon = Icons.Rounded.LibraryMusic,
+                                title = "Default Library Tab",
+                                value = when (settings.defaultLibraryTab) {
+                                    com.nivak.player.domain.model.LibraryFilter.PLAYLISTS -> "Playlists"
+                                    com.nivak.player.domain.model.LibraryFilter.ALBUMS -> "Albums"
+                                    com.nivak.player.domain.model.LibraryFilter.ARTISTS -> "Artists"
+                                    com.nivak.player.domain.model.LibraryFilter.FOLDERS -> "Folders"
+                                },
+                                onClick = { showDefaultLibraryTabDialog = true }
                             )
                         }
                         item {
@@ -824,6 +840,21 @@ fun SettingsScreen(
             selected = settings.themeMode,
             onSelect = { onThemeModeChange(it); showThemeModeDialog = false },
             onDismiss = { showThemeModeDialog = false }
+        )
+    }
+
+    if (showDefaultLibraryTabDialog) {
+        ObsidianOptionDialog(
+            title = "Default Library Tab",
+            options = listOf(
+                com.nivak.player.domain.model.LibraryFilter.PLAYLISTS to "Playlists",
+                com.nivak.player.domain.model.LibraryFilter.ALBUMS to "Albums",
+                com.nivak.player.domain.model.LibraryFilter.ARTISTS to "Artists",
+                com.nivak.player.domain.model.LibraryFilter.FOLDERS to "Folders"
+            ),
+            selected = settings.defaultLibraryTab,
+            onSelect = { onDefaultLibraryTabChange(it); showDefaultLibraryTabDialog = false },
+            onDismiss = { showDefaultLibraryTabDialog = false }
         )
     }
 

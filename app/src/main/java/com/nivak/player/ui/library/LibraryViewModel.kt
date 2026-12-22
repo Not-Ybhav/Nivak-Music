@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -37,6 +38,17 @@ class LibraryViewModel @Inject constructor(
     private val _selectedFilter = MutableStateFlow(LibraryFilter.PLAYLISTS)
     val selectedFilter: StateFlow<LibraryFilter> = _selectedFilter.asStateFlow()
 
+    init {
+        viewModelScope.launch {
+            settingsDataStore.settings
+                .map { it.defaultLibraryTab }
+                .distinctUntilChanged()
+                .collect { defaultTab ->
+                    _selectedFilter.value = defaultTab
+                }
+        }
+    }
+
     private val _selectedSort = MutableStateFlow(LibrarySort.RECENT)
     val selectedSort: StateFlow<LibrarySort> = _selectedSort.asStateFlow()
 
@@ -51,7 +63,7 @@ class LibraryViewModel @Inject constructor(
         telegramPlaylistStore.playlistsFlow,
         _selectedSort
     ) { localList, tgList, sort ->
-        val merged = localList + tgList
+        val merged = (localList + tgList).distinctBy { it.id }
         when (sort) {
             LibrarySort.RECENT -> merged.sortedByDescending { it.createdAt }
             LibrarySort.ALPHABETICAL -> merged.sortedBy { it.name.lowercase() }
@@ -175,7 +187,7 @@ class LibraryViewModel @Inject constructor(
     }
 
     fun songsForAlbum(albumKey: String): Flow<List<Song>> = musicRepository.allSongs.map { list ->
-        list.filter { "${it.album}||${it.albumArtist}" == albumKey }.sortedBy { it.trackNumber }
+        ArtistGrouping.songsForAlbum(list, albumKey).sortedBy { it.trackNumber }
     }
     fun songsForArtist(artistName: String): Flow<List<Song>> = musicRepository.allSongs.map { list ->
         ArtistGrouping.songsForArtist(list, artistName).sortedByDescending { it.playCount }

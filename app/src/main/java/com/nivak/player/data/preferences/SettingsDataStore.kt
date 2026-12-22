@@ -13,6 +13,7 @@ import com.nivak.player.domain.model.AppSettings
 import com.nivak.player.domain.model.AppThemeMode
 import com.nivak.player.domain.model.AutoMixStyle
 import com.nivak.player.domain.model.ColorProfile
+import com.nivak.player.domain.model.LibraryFilter
 import com.nivak.player.domain.model.LyricsBackgroundMode
 import com.nivak.player.domain.model.LyricsProvider
 import com.nivak.player.domain.model.LyricsStyleMode
@@ -64,6 +65,7 @@ class SettingsDataStore @Inject constructor(
         val WORD_SYNCED_LYRICS = booleanPreferencesKey("word_synced_lyrics")
         val HAPTICS_ENABLED = booleanPreferencesKey("haptics_enabled")
         val FORCE_MAX_REFRESH_RATE = booleanPreferencesKey("force_max_refresh_rate")
+        val DEFAULT_LIBRARY_TAB = stringPreferencesKey("default_library_tab")
         val EXCLUDED_FOLDERS = stringSetPreferencesKey("excluded_folders")
         val TG_ENABLED = booleanPreferencesKey("tg_enabled")
         val TG_API_ID = stringPreferencesKey("tg_api_id")
@@ -101,6 +103,10 @@ class SettingsDataStore @Inject constructor(
         val autoMixStyle = prefs[Keys.AUTOMIX_STYLE]?.let {
             runCatching { AutoMixStyle.valueOf(it) }.getOrDefault(AutoMixStyle.SMOOTH_BLEND)
         } ?: AutoMixStyle.SMOOTH_BLEND
+
+        val defaultLibraryTab = prefs[Keys.DEFAULT_LIBRARY_TAB]?.let {
+            runCatching { LibraryFilter.valueOf(it) }.getOrDefault(LibraryFilter.PLAYLISTS)
+        } ?: LibraryFilter.PLAYLISTS
 
         val providerOrder = prefs[Keys.LYRICS_PROVIDER_ORDER]
             ?.split(",")
@@ -147,6 +153,7 @@ class SettingsDataStore @Inject constructor(
             wordSyncedLyrics = prefs[Keys.WORD_SYNCED_LYRICS] ?: true,
             hapticsEnabled = prefs[Keys.HAPTICS_ENABLED] ?: true,
             forceMaxRefreshRate = prefs[Keys.FORCE_MAX_REFRESH_RATE] ?: false,
+            defaultLibraryTab = defaultLibraryTab,
             excludedFolders = prefs[Keys.EXCLUDED_FOLDERS] ?: emptySet(),
             telegramEnabled = prefs[Keys.TG_ENABLED] ?: false,
             telegramApiId = prefs[Keys.TG_API_ID] ?: "",
@@ -304,6 +311,10 @@ class SettingsDataStore @Inject constructor(
 
     suspend fun setForceMaxRefreshRate(enabled: Boolean) {
         context.settingsDataStore.edit { prefs -> prefs[Keys.FORCE_MAX_REFRESH_RATE] = enabled }
+    }
+
+    suspend fun setDefaultLibraryTab(tab: LibraryFilter) {
+        context.settingsDataStore.edit { prefs -> prefs[Keys.DEFAULT_LIBRARY_TAB] = tab.name }
     }
 
     suspend fun toggleExcludedFolder(folderPath: String, exclude: Boolean) {
