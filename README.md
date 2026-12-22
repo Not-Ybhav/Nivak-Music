@@ -25,6 +25,19 @@
 
 ---
 
+## Screenshots
+
+<p align="center">
+  <a href="https://ibb.co/V0wRbyhD"><img src="https://i.ibb.co/Q7DLhBqn/Screenshot-20261222-230802-Nivak-2.jpg" alt="NivakPlayer Screenshot 1" width="220" /></a>
+  <a href="https://ibb.co/5XkRmm99"><img src="https://i.ibb.co/bjFKTT33/Screenshot-20261222-230809-Nivak-2.jpg" alt="NivakPlayer Screenshot 2" width="220" /></a>
+  <a href="https://ibb.co/cSJBqzsw"><img src="https://i.ibb.co/5gT0ZqJk/Screenshot-20261222-230822-Nivak-2.jpg" alt="NivakPlayer Screenshot 3" width="220" /></a>
+  <a href="https://ibb.co/Pvvtkb8M"><img src="https://i.ibb.co/zTTNdLwF/Screenshot-20261222-230827-Nivak-2.jpg" alt="NivakPlayer Screenshot 4" width="220" /></a>
+  <a href="https://ibb.co/chK8dZCx"><img src="https://i.ibb.co/TMD057br/Screenshot-20261222-230833-Nivak-2.jpg" alt="NivakPlayer Screenshot 5" width="220" /></a>
+  <a href="https://ibb.co/xtnhdRMq"><img src="https://i.ibb.co/RkX2dVCT/Screenshot-20261222-230849-Nivak-2.jpg" alt="NivakPlayer Screenshot 6" width="220" /></a>
+</p>
+
+---
+
 ## Features
 
 ### Local & Hi-Res Playback
