@@ -133,6 +133,9 @@ dependencies {
     // Telegram TDLib (on-device MTProto streaming for large FLAC files, no 20 MB Bot API limit)
     implementation("io.github.tdlib-android:core:0.1.6")
 
+    // Embedded QuickJS engine for running SpotiFLAC/Mornye .sflx JS extensions directly on Android
+    implementation("io.github.dokar3:quickjs-kt-android:1.0.0-alpha13")
+
     // Unit Testing
     testImplementation(libs.junit)
     testImplementation(libs.truth)

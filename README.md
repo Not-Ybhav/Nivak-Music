@@ -21,7 +21,27 @@
     <img src="https://img.shields.io/badge/Media3-ExoPlayer_1.5.1-FF6D00?style=flat-square" alt="Media3" />
     <img src="https://img.shields.io/badge/TDLib-MTProto_Streaming-26A5E4?style=flat-square&logo=telegram&logoColor=white" alt="TDLib" />
   </p>
+
+  <p>
+    <a href="https://github.com/Not-Ybhav/Nivak-Music/releases">
+      <img src="https://img.shields.io/badge/Download_APK-Latest_Release-2563EB?style=for-the-badge&logo=github&logoColor=white" alt="Download APK" />
+    </a>
+  </p>
 </div>
+
+---
+
+## Screenshots
+
+<p align="center">
+  <a href="https://ibb.co/V0wRbyhD"><img src="https://i.ibb.co/Q7DLhBqn/Screenshot-20261222-230802-Nivak-2.jpg" alt="NivakPlayer Screenshot 1" width="220" /></a>
+  <a href="https://ibb.co/5XkRmm99"><img src="https://i.ibb.co/bjFKTT33/Screenshot-20261222-230809-Nivak-2.jpg" alt="NivakPlayer Screenshot 2" width="220" /></a>
+  <a href="https://ibb.co/cSJBqzsw"><img src="https://i.ibb.co/5gT0ZqJk/Screenshot-20261222-230822-Nivak-2.jpg" alt="NivakPlayer Screenshot 3" width="220" /></a>
+  <a href="https://ibb.co/Pvvtkb8M"><img src="https://i.ibb.co/zTTNdLwF/Screenshot-20261222-230827-Nivak-2.jpg" alt="NivakPlayer Screenshot 4" width="220" /></a>
+  <a href="https://ibb.co/chK8dZCx"><img src="https://i.ibb.co/TMD057br/Screenshot-20261222-230833-Nivak-2.jpg" alt="NivakPlayer Screenshot 5" width="220" /></a>
+  <a href="https://ibb.co/xtnhdRMq"><img src="https://i.ibb.co/RkX2dVCT/Screenshot-20261222-230849-Nivak-2.jpg" alt="NivakPlayer Screenshot 6" width="220" /></a>
+  <a href="https://ibb.co/pvcQkzjG"><img src="https://i.ibb.co/JRVqS7j0/Screenshot-20261222-230901-Nivak-2.jpg" alt="NivakPlayer Screenshot 7" width="220" /></a>
+</p>
 
 ---
 

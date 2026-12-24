@@ -184,7 +184,9 @@ data class AppSettings(
     val telegramChannelIds: String = "",
     val telegramBotToken: String = "",
     val telegramPreferLossless: Boolean = true,
-    val telegramDetectFakeLossless: Boolean = true
+    val telegramDetectFakeLossless: Boolean = true,
+    val addonDownloadDirUri: String = "",
+    val addonDownloadDirLabel: String = ""
 )
 
 data class SleepTimerState(

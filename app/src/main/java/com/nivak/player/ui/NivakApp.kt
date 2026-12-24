@@ -63,6 +63,10 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.nivak.player.ui.addons.AddonFormatPickerSheet
+import com.nivak.player.ui.addons.AddonOnlineAlbumSheet
+import com.nivak.player.ui.addons.AddonViewModel
+import com.nivak.player.ui.addons.AddonsSettingsScreen
 import com.nivak.player.ui.components.AddToPlaylistBottomSheet
 import com.nivak.player.ui.components.ContextMenuAction
 import com.nivak.player.ui.components.FluidBottomNavBar
@@ -200,6 +204,9 @@ fun NivakApp(
         val searchViewModel: SearchViewModel = hiltViewModel()
         val libraryViewModel: LibraryViewModel = hiltViewModel()
         val settingsViewModel: SettingsViewModel = hiltViewModel()
+        val addonViewModel: AddonViewModel = hiltViewModel()
+        val formatPickerTarget by addonViewModel.formatPickerTarget.collectAsState()
+        val albumModalState by addonViewModel.albumModalState.collectAsState()
 
         val allSongs by mainViewModel.allSongs.collectAsState()
 
@@ -345,6 +352,9 @@ fun NivakApp(
                             val isSearching by searchViewModel.isSearching.collectAsState()
                             val recent by searchViewModel.recentSearches.collectAsState()
                             val recommended by searchViewModel.recommendedQueries.collectAsState()
+                            val onlineMode by addonViewModel.onlineSearchMode.collectAsState()
+                            val onlineResults by addonViewModel.onlineResults.collectAsState()
+                            val isSearchingOnline by addonViewModel.isSearchingOnline.collectAsState()
 
                             SearchScreen(
                                 query = query,
@@ -364,7 +374,16 @@ fun NivakApp(
                                 onOpenArtist = { artist -> navController.navigate("artist/${Uri.encode(artist.name)}") },
                                 onOpenAlbum = { album -> navController.navigate("album/${Uri.encode(album.key)}") },
                                 onOpenPlaylist = { playlist -> navController.navigate("playlist/${playlist.id}/${Uri.encode(playlist.name)}") },
-                                onSongMore = mainViewModel::openSongOptionsMenu
+                                onSongMore = mainViewModel::openSongOptionsMenu,
+                                onlineMode = onlineMode,
+                                onOnlineModeChange = addonViewModel::setOnlineSearchMode,
+                                onlineResults = onlineResults,
+                                isSearchingOnline = isSearchingOnline,
+                                onSearchOnline = addonViewModel::searchOnline,
+                                onSelectOnlineTrack = addonViewModel::openTrackFormatPicker,
+                                onOpenOnlineAlbum = addonViewModel::openOnlineAlbum,
+                                onDownloadOnlineAlbum = addonViewModel::downloadAlbumDirectly,
+                                onOpenAddonsSettings = { navController.navigate("settings") }
                             )
                         }
 
@@ -466,7 +485,49 @@ fun NivakApp(
                                 onScanTelegramChat = settingsViewModel::scanTelegramChat,
                                 onPlayTelegramTrack = settingsViewModel::playTelegramTrack,
                                 onClearTelegramCache = settingsViewModel::clearTelegramCache,
-                                onLogOutTelegram = settingsViewModel::logOutTelegram
+                                onLogOutTelegram = settingsViewModel::logOutTelegram,
+                                addonsPageContent = { onAddonsBack ->
+                                    val registries by addonViewModel.registries.collectAsState()
+                                    val installed by addonViewModel.installedAddons.collectAsState()
+                                    val dlTasks by addonViewModel.downloadTasks.collectAsState()
+                                    val dlLabel by addonViewModel.downloadDirLabel.collectAsState()
+                                    val busy by addonViewModel.isBusy.collectAsState()
+                                    val instId by addonViewModel.installingId.collectAsState()
+                                    val msg by addonViewModel.statusMessage.collectAsState()
+                                    AddonsSettingsScreen(
+                                        registries = registries,
+                                        installedAddons = installed,
+                                        downloadTasks = dlTasks,
+                                        downloadDirLabel = dlLabel,
+                                        isBusy = busy,
+                                        installingId = instId,
+                                        statusMessage = msg,
+                                        onBack = onAddonsBack,
+                                        onOpenOnlineSearch = {
+                                            addonViewModel.setOnlineSearchMode(true)
+                                            navController.navigate("search") {
+                                                popUpTo("home") { saveState = true }
+                                                launchSingleTop = true
+                                                restoreState = true
+                                            }
+                                        },
+                                        onAddSourceUrl = addonViewModel::addSourceUrl,
+                                        onAddSpotiFlacPreset = addonViewModel::addSpotiFlacPreset,
+                                        onRefreshRegistry = addonViewModel::refreshRegistry,
+                                        onRemoveRegistry = addonViewModel::removeRegistry,
+                                        onInstallEntry = addonViewModel::installRegistryEntry,
+                                        onToggleAddonEnabled = addonViewModel::toggleAddonEnabled,
+                                        onSaveAddonConfig = addonViewModel::saveAddonConfig,
+                                        onRunAddonAction = addonViewModel::runAddonAction,
+                                        onUninstallAddon = addonViewModel::uninstallAddon,
+                                        onPickDownloadFolder = addonViewModel::setCustomDownloadFolder,
+                                        onResetDownloadFolder = addonViewModel::resetDownloadFolder,
+                                        onCancelDownload = addonViewModel::cancelDownload,
+                                        onRetryDownload = addonViewModel::retryDownload,
+                                        onClearFinishedDownloads = addonViewModel::clearFinishedDownloads,
+                                        onDismissStatus = addonViewModel::clearStatusMessage
+                                    )
+                                }
                             )
                         }
 
@@ -767,6 +828,27 @@ fun NivakApp(
                         onDismiss = mainViewModel::dismissAddToPlaylistSheet,
                         onAddToPlaylist = { playlistId -> mainViewModel.addSongToPlaylist(playlistId, song.id) },
                         onCreateNewPlaylist = { name, coverUri -> mainViewModel.createPlaylistAndAddSong(name, coverUri, song.id) }
+                    )
+                }
+
+                albumModalState?.let { state ->
+                    AddonOnlineAlbumSheet(
+                        state = state,
+                        onDownloadWholeAlbum = {
+                            state.details?.let { details ->
+                                addonViewModel.openAlbumFormatPicker(state.addon, details)
+                            }
+                        },
+                        onSelectTrack = addonViewModel::openTrackFormatPicker,
+                        onDismiss = addonViewModel::dismissAlbumModal
+                    )
+                }
+
+                formatPickerTarget?.let { target ->
+                    AddonFormatPickerSheet(
+                        target = target,
+                        onSelectFormat = addonViewModel::confirmFormatAndDownload,
+                        onDismiss = addonViewModel::dismissFormatPicker
                     )
                 }
         }

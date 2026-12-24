@@ -17,3 +17,8 @@
 -keep class org.drinkless.tdlib.** { *; }
 -keepclassmembers class org.drinkless.tdlib.** { *; }
 -dontwarn org.drinkless.tdlib.**
+
+# QuickJS-KT (on-device .sflx extension runtime)
+-keep class com.dokar.quickjs.** { *; }
+-keepclassmembers class com.dokar.quickjs.** { *; }
+-dontwarn com.dokar.quickjs.**

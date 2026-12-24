@@ -1,4 +1,4 @@
-﻿package com.nivak.player.ui.settings
+package com.nivak.player.ui.settings
 
 import android.os.Build
 import androidx.activity.compose.BackHandler
@@ -122,7 +122,7 @@ import com.nivak.player.ui.theme.NivakSwitch
 import com.nivak.player.ui.theme.NivakThemeTokens
 import com.nivak.player.ui.theme.pressableScale
 
-private enum class SettingsPage { MAIN, PLAYBACK, APPEARANCE, STREAMING, EQUALIZER }
+private enum class SettingsPage { MAIN, PLAYBACK, APPEARANCE, STREAMING, ADDONS, EQUALIZER }
 
 /**
  * Fully theme-aware Obsidian-style Settings Hub & Sub-screens.
@@ -182,6 +182,7 @@ fun SettingsScreen(
     onPlayTelegramTrack: (TelegramAudioTrack) -> Unit = {},
     onClearTelegramCache: () -> Unit = {},
     onLogOutTelegram: () -> Unit = {},
+    addonsPageContent: (@Composable (onBack: () -> Unit) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val tokens = NivakThemeTokens.colors
@@ -315,6 +316,10 @@ fun SettingsScreen(
                         item { FlatNavRow("Appearance") { page = SettingsPage.APPEARANCE } }
                         item { SubtleDivider() }
                         item { FlatNavRow("Streaming") { page = SettingsPage.STREAMING } }
+                        if (addonsPageContent != null) {
+                            item { SubtleDivider() }
+                            item { FlatNavRow("Addons") { page = SettingsPage.ADDONS } }
+                        }
                         item { SubtleDivider() }
                         item { FlatNavRow("Equalizer & DSP") { page = SettingsPage.EQUALIZER } }
                         item { SubtleDivider() }
@@ -752,6 +757,10 @@ fun SettingsScreen(
                         onClearCache = onClearTelegramCache,
                         onLogOut = onLogOutTelegram
                     )
+                }
+
+                SettingsPage.ADDONS -> {
+                    addonsPageContent?.invoke { page = SettingsPage.MAIN }
                 }
             }
         }

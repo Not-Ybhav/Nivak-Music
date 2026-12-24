@@ -75,6 +75,8 @@ class SettingsDataStore @Inject constructor(
         val TG_BOT_TOKEN = stringPreferencesKey("tg_bot_token")
         val TG_PREFER_LOSSLESS = booleanPreferencesKey("tg_prefer_lossless")
         val TG_DETECT_FAKE_LOSSLESS = booleanPreferencesKey("tg_detect_fake_lossless")
+        val ADDON_DOWNLOAD_URI = stringPreferencesKey("addon_download_uri")
+        val ADDON_DOWNLOAD_LABEL = stringPreferencesKey("addon_download_label")
     }
 
     val settings: Flow<AppSettings> = context.settingsDataStore.data.map { prefs ->
@@ -162,7 +164,9 @@ class SettingsDataStore @Inject constructor(
             telegramChannelIds = prefs[Keys.TG_CHANNELS] ?: "",
             telegramBotToken = prefs[Keys.TG_BOT_TOKEN] ?: "",
             telegramPreferLossless = prefs[Keys.TG_PREFER_LOSSLESS] ?: true,
-            telegramDetectFakeLossless = prefs[Keys.TG_DETECT_FAKE_LOSSLESS] ?: true
+            telegramDetectFakeLossless = prefs[Keys.TG_DETECT_FAKE_LOSSLESS] ?: true,
+            addonDownloadDirUri = prefs[Keys.ADDON_DOWNLOAD_URI] ?: "",
+            addonDownloadDirLabel = prefs[Keys.ADDON_DOWNLOAD_LABEL] ?: ""
         )
     }
 
@@ -359,6 +363,13 @@ class SettingsDataStore @Inject constructor(
             prefs[Keys.TG_PHONE] = ""
             prefs[Keys.TG_CHANNELS] = ""
             prefs[Keys.TG_BOT_TOKEN] = ""
+        }
+    }
+
+    suspend fun setAddonDownloadDir(uri: String, label: String) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.ADDON_DOWNLOAD_URI] = uri
+            prefs[Keys.ADDON_DOWNLOAD_LABEL] = label
         }
     }
 }

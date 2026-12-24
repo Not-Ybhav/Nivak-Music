@@ -30,6 +30,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.TrendingUp
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Icon
@@ -53,6 +54,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.nivak.player.data.addons.AddonSearchAlbum
+import com.nivak.player.data.addons.AddonSearchResults
+import com.nivak.player.data.addons.AddonSearchTrack
 import com.nivak.player.domain.model.Album
 import com.nivak.player.domain.model.Artist
 import com.nivak.player.domain.model.Playlist
@@ -62,6 +66,7 @@ import com.nivak.player.ui.components.AlbumArt
 import com.nivak.player.ui.components.SongRow
 import com.nivak.player.ui.theme.NivakThemeTokens
 import com.nivak.player.ui.theme.pressableScale
+import com.nivak.player.util.FormatUtils
 
 private enum class SearchTab(val label: String) {
     ALL("All"), SONGS("Songs"), ARTISTS("Artists"), ALBUMS("Albums"), PLAYLISTS("Playlists")
@@ -86,7 +91,16 @@ fun SearchScreen(
     onOpenAlbum: (Album) -> Unit,
     onOpenPlaylist: (Playlist) -> Unit,
     onSongMore: (Song) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onlineMode: Boolean = false,
+    onOnlineModeChange: (Boolean) -> Unit = {},
+    onlineResults: AddonSearchResults = AddonSearchResults(),
+    isSearchingOnline: Boolean = false,
+    onSearchOnline: (String) -> Unit = {},
+    onSelectOnlineTrack: (AddonSearchTrack) -> Unit = {},
+    onOpenOnlineAlbum: (AddonSearchAlbum) -> Unit = {},
+    onDownloadOnlineAlbum: (AddonSearchAlbum) -> Unit = {},
+    onOpenAddonsSettings: () -> Unit = {}
 ) {
     val tokens = NivakThemeTokens.colors
     var selectedTab by remember { mutableStateOf(SearchTab.ALL) }
@@ -96,21 +110,65 @@ fun SearchScreen(
             .fillMaxSize()
             .background(tokens.background)
     ) {
-        Text(
-            text = "Search",
-            style = MaterialTheme.typography.displaySmall,
-            color = tokens.textPrimary,
-            modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 12.dp)
-        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 12.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Search",
+                style = MaterialTheme.typography.displaySmall,
+                color = tokens.textPrimary
+            )
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(tokens.surfaceElevated)
+                    .border(0.75.dp, tokens.divider, RoundedCornerShape(999.dp))
+                    .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                listOf(false to "Local", true to "Addons").forEach { (isOnline, label) ->
+                    val active = onlineMode == isOnline
+                    val bg by animateColorAsState(if (active) tokens.chipActiveBg else Color.Transparent, tween(160), label = "sm_bg")
+                    val fg by animateColorAsState(if (active) tokens.chipActiveFg else tokens.textMuted, tween(160), label = "sm_fg")
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(bg)
+                            .clickable {
+                                onOnlineModeChange(isOnline)
+                                if (isOnline && query.isNotBlank()) onSearchOnline(query)
+                            }
+                            .padding(horizontal = 12.dp, vertical = 5.dp)
+                    ) {
+                        Text(label, style = MaterialTheme.typography.labelMedium, color = fg)
+                    }
+                }
+            }
+        }
 
         OutlinedTextField(
             value = query,
-            onValueChange = onQueryChange,
-            placeholder = { Text("Songs, artists, albums…", color = tokens.textMuted) },
+            onValueChange = {
+                onQueryChange(it)
+                if (onlineMode) onSearchOnline(it)
+            },
+            placeholder = {
+                Text(
+                    if (onlineMode) "Search online via addons…" else "Songs, artists, albums…",
+                    color = tokens.textMuted
+                )
+            },
             leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = tokens.textMuted) },
             trailingIcon = {
                 if (query.isNotEmpty()) {
-                    IconButton(onClick = { onQueryChange("") }) {
+                    IconButton(onClick = {
+                        onQueryChange("")
+                        if (onlineMode) onSearchOnline("")
+                    }) {
                         Icon(Icons.Rounded.Close, contentDescription = "Clear search", tint = tokens.textSecondary)
                     }
                 }
@@ -127,13 +185,16 @@ fun SearchScreen(
                 cursorColor = tokens.accent
             ),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            keyboardActions = KeyboardActions(onSearch = { onSubmitQuery(query) }),
+            keyboardActions = KeyboardActions(onSearch = {
+                onSubmitQuery(query)
+                if (onlineMode) onSearchOnline(query)
+            }),
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp)
         )
 
-        if (isSearching) {
+        if (isSearching || isSearchingOnline) {
             LinearProgressIndicator(
                 color = tokens.accent,
                 trackColor = tokens.surfaceHighest,
@@ -143,6 +204,153 @@ fun SearchScreen(
                     .height(2.dp)
                     .clip(CircleShape)
             )
+        }
+
+        if (onlineMode) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(top = 10.dp, bottom = 156.dp)
+            ) {
+                if (query.isBlank()) {
+                    item(key = "addon_hint") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 24.dp, vertical = 32.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text("Search your installed addons", style = MaterialTheme.typography.titleMedium, color = tokens.textPrimary)
+                            Text(
+                                "Tap any song to pick a download format, or download an entire album in one tap.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = tokens.textMuted
+                            )
+                            TextButton(onClick = onOpenAddonsSettings) {
+                                Text("Manage Addons & Folder", color = tokens.accent)
+                            }
+                        }
+                    }
+                } else {
+                    onlineResults.errors.forEachIndexed { idx, err ->
+                        item(key = "onl_err_$idx") {
+                            Text(
+                                text = err,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color(0xFFFF6B6B),
+                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                    if (onlineResults.albums.isNotEmpty()) {
+                        item(key = "onl_h_albums") {
+                            Text(
+                                "Albums",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = tokens.textPrimary,
+                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
+                            )
+                        }
+                        items(onlineResults.albums, key = { "onl_al_${it.addonId}_${it.albumId}" }) { album ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onOpenOnlineAlbum(album) }
+                                    .padding(horizontal = 20.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                AlbumArt(
+                                    artworkUri = album.artworkUrl,
+                                    seed = album.title,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.size(50.dp)
+                                )
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(album.title, style = MaterialTheme.typography.titleSmall, color = tokens.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    val meta = buildString {
+                                        append(album.artist)
+                                        if (album.year > 0) append(" • ${album.year}")
+                                        if (album.trackCount > 0) append(" • ${album.trackCount} tracks")
+                                        append(" • ${album.addonName}")
+                                    }
+                                    Text(meta, style = MaterialTheme.typography.bodySmall, color = tokens.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                IconButton(onClick = { onDownloadOnlineAlbum(album) }) {
+                                    Icon(Icons.Rounded.Download, contentDescription = "Download album", tint = tokens.accent)
+                                }
+                            }
+                        }
+                    }
+                    if (onlineResults.tracks.isNotEmpty()) {
+                        item(key = "onl_h_tracks") {
+                            Text(
+                                "Songs",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = tokens.textPrimary,
+                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
+                            )
+                        }
+                        items(onlineResults.tracks, key = { "onl_tr_${it.addonId}_${it.trackId}" }) { track ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onSelectOnlineTrack(track) }
+                                    .padding(horizontal = 20.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                AlbumArt(
+                                    artworkUri = track.artworkUrl,
+                                    seed = track.title,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.size(50.dp)
+                                )
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(track.title, style = MaterialTheme.typography.titleSmall, color = tokens.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    val meta = buildString {
+                                        append(track.artist)
+                                        if (track.durationMs > 0L) append(" • ${FormatUtils.formatDuration(track.durationMs)}")
+                                        append(" • ${track.addonName}")
+                                    }
+                                    Text(meta, style = MaterialTheme.typography.bodySmall, color = tokens.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                if (track.isLossless) {
+                                    Text(
+                                        text = "LOSSLESS",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = tokens.accent,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(tokens.accent.copy(alpha = 0.14f))
+                                            .padding(horizontal = 5.dp, vertical = 2.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                }
+                                Icon(Icons.Rounded.Download, contentDescription = "Select format", tint = tokens.textSecondary, modifier = Modifier.size(19.dp))
+                            }
+                        }
+                    }
+                    if (!isSearchingOnline && onlineResults.tracks.isEmpty() && onlineResults.albums.isEmpty() && onlineResults.errors.isEmpty()) {
+                        item(key = "onl_empty") {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(36.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Text("No online matches for \"$query\"", style = MaterialTheme.typography.titleMedium, color = tokens.textPrimary)
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text("Try a different query or check your addon settings.", style = MaterialTheme.typography.bodySmall, color = tokens.textMuted)
+                            }
+                        }
+                    }
+                }
+            }
+            return@Column
         }
 
         if (query.isNotBlank()) {
