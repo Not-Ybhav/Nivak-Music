@@ -206,7 +206,13 @@ class FuzzySearchEngine<T>(
                     if (tokenMatch > bestForToken) bestForToken = tokenMatch
                 }
 
-                // Phonetic match fallback (handles "Wekend" -> "Weeknd", "Beethovn" -> "Beethoven", etc.)
+                // Phonetic & collapsed-vowel match fallback ("Wekend" -> "Weeknd", "lalu" -> "laalu")
+                val qtCollapsed = collapseRepeats(qt)
+                for (dt in entry.tokens) {
+                    if (dt.length >= 2 && collapseRepeats(dt) == qtCollapsed) {
+                        bestForToken = max(bestForToken, 0.92)
+                    }
+                }
                 if (qtPhonetic.isNotEmpty() && qtPhonetic in entry.phoneticTokens) {
                     bestForToken = max(bestForToken, 0.78)
                 }
@@ -251,8 +257,72 @@ class FuzzySearchEngine<T>(
     companion object {
         private const val MIN_SCORE_THRESHOLD = 22.0
         private val DIACRITICS_REGEX = Regex("\\p{InCombiningDiacriticalMarks}+")
-        private val NON_ALNUM_REGEX = Regex("[^a-z0-9\\s]")
+        private val NON_ALNUM_REGEX = Regex("[^\\p{L}\\p{N}\\s]")
         private val MULTI_SPACE_REGEX = Regex("\\s+")
+
+        /** Collapses repeated consecutive characters so "laalu" == "lalu" and "weeknd" == "weknd". */
+        fun collapseRepeats(word: String): String {
+            if (word.length <= 1) return word
+            val sb = StringBuilder(word.length)
+            var prev = '\u0000'
+            for (ch in word) {
+                if (ch != prev) {
+                    sb.append(ch)
+                    prev = ch
+                }
+            }
+            return sb.toString()
+        }
+
+        /** Scores a candidate title/subtitle against [rawQuery] for smart ranking & Top Result selection. */
+        fun scoreTextPair(rawQuery: String, title: String, subtitle: String = ""): Double {
+            val q = normalize(rawQuery)
+            if (q.isBlank()) return 0.0
+            val t = normalize(title)
+            val s = normalize(subtitle)
+            val qCollapsed = collapseRepeats(q)
+            val tCollapsed = collapseRepeats(t)
+            var score = when {
+                t == q -> 120.0
+                tCollapsed == qCollapsed -> 106.0
+                t.startsWith(q) -> 92.0
+                tCollapsed.startsWith(qCollapsed) -> 84.0
+                t.contains(q) -> 72.0
+                s == q -> 68.0
+                s.contains(q) -> 48.0
+                else -> 0.0
+            }
+            val qTokens = q.split(' ').filter { it.isNotBlank() }
+            val cTokens = "$t $s".trim().split(' ').filter { it.isNotBlank() }
+            if (qTokens.isNotEmpty() && cTokens.isNotEmpty()) {
+                var matched = 0.0
+                for (qt in qTokens) {
+                    val qtCol = collapseRepeats(qt)
+                    val qtPho = phoneticKey(qt)
+                    var best = 0.0
+                    for (ct in cTokens) {
+                        val ctCol = collapseRepeats(ct)
+                        val m = when {
+                            ct == qt -> 1.0
+                            ctCol == qtCol -> 0.94
+                            ct.startsWith(qt) || ctCol.startsWith(qtCol) -> 0.85
+                            else -> {
+                                val maxD = if (qt.length <= 4) 1 else 2
+                                val d = boundedLevenshtein(qtCol, ctCol, maxD)
+                                if (d <= maxD) (1.0 - d.toDouble() / max(qtCol.length, ctCol.length)) * 0.82 else 0.0
+                            }
+                        }
+                        if (m > best) best = m
+                    }
+                    if (best < 0.72 && qtPho.isNotEmpty() && cTokens.any { phoneticKey(it) == qtPho }) {
+                        best = 0.74
+                    }
+                    matched += best
+                }
+                score += (matched / qTokens.size) * 52.0
+            }
+            return score
+        }
 
         /**
          * Normalizes case, Unicode accents/diacritics, and punctuation.

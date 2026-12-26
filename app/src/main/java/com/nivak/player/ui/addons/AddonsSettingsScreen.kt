@@ -15,41 +15,37 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Code
-import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -61,59 +57,70 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import coil.compose.AsyncImage
+import com.nivak.player.data.addons.AddonConnectionResult
 import com.nivak.player.data.addons.AddonDownloadStatus
 import com.nivak.player.data.addons.AddonDownloadTask
-import com.nivak.player.data.addons.AddonRegistry
-import com.nivak.player.data.addons.AddonRegistryEntry
-import com.nivak.player.data.addons.AddonTemplate
-import com.nivak.player.data.addons.InstalledAddon
+import com.nivak.player.data.addons.AddonHealthStatus
+import com.nivak.player.data.addons.BitChordAddon
+import com.nivak.player.data.ytmusic.YtMusicSession
+import com.nivak.player.ui.components.AlbumArt
 import com.nivak.player.ui.theme.NivakThemeTokens
 import com.nivak.player.ui.theme.obsidianGlass
 import com.nivak.player.ui.theme.pressableScale
 import com.nivak.player.util.FormatUtils
-import java.io.File
 
+/**
+ * BitChord-inspired **Sources / Addons** settings screen featuring:
+ *  - Default to Addon Search toggle
+ *  - Ordered multi-addon list (`SOURCES, TRIED IN THIS ORDER`) with live health status,
+ *    quality tier label, downloads-allowed caption, up/down reorder arrows, and enable toggle
+ *  - `+ Add an addon` row & top `+` button with live **Test Connection** dialog
+ *  - SAF custom download folder picker & live downloads queue
+ *  - **Track length tolerance** slider (`1 s – 20 s`, default `5 s`)
+ */
 @Composable
 fun AddonsSettingsScreen(
-    registries: List<AddonRegistry>,
-    installedAddons: List<InstalledAddon>,
+    addons: List<BitChordAddon>,
     downloadTasks: List<AddonDownloadTask>,
     downloadDirLabel: String,
+    defaultToAddonSearch: Boolean,
+    trackLengthToleranceSec: Int,
+    builtInYtMusicEnabled: Boolean = true,
     isBusy: Boolean,
-    installingId: String?,
+    isTestingConnection: Boolean,
+    connectionTestResult: AddonConnectionResult?,
     statusMessage: String?,
     onBack: () -> Unit,
     onOpenOnlineSearch: () -> Unit,
-    onAddSourceUrl: (String) -> Unit,
-    onAddSpotiFlacPreset: () -> Unit,
-    onRefreshRegistry: (String) -> Unit,
-    onRemoveRegistry: (String) -> Unit,
-    onInstallEntry: (AddonRegistryEntry) -> Unit,
+    onTestConnection: (String) -> Unit,
+    onClearConnectionTest: () -> Unit,
+    onAddOrUpdateAddon: (url: String, customName: String, existingId: String?) -> Unit,
+    onRefreshAllHealth: () -> Unit,
     onToggleAddonEnabled: (String, Boolean) -> Unit,
-    onSaveAddonConfig: (addonId: String, values: Map<String, String>, bridgeUrl: String) -> Unit,
-    onRunAddonAction: (InstalledAddon, action: String, values: Map<String, String>, bridgeUrl: String) -> Unit,
-    onUninstallAddon: (String) -> Unit,
+    onUpdateAddonQuality: (String, String) -> Unit,
+    onMoveAddon: (String, Int) -> Unit,
+    onRemoveAddon: (String) -> Unit,
+    onToggleBuiltInYtMusic: (Boolean) -> Unit = {},
+    onToggleDefaultToAddonSearch: (Boolean) -> Unit,
+    onChangeTrackLengthTolerance: (Int) -> Unit,
     onPickDownloadFolder: (Uri) -> Unit,
     onResetDownloadFolder: () -> Unit,
     onCancelDownload: (String) -> Unit,
     onRetryDownload: (String) -> Unit,
     onClearFinishedDownloads: () -> Unit,
     onDismissStatus: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    ytSession: YtMusicSession = YtMusicSession(),
+    onOpenYtLogin: () -> Unit = {},
+    onRefreshYtFeed: () -> Unit = {},
+    onSignOutYt: () -> Unit = {}
 ) {
     val tokens = NivakThemeTokens.colors
-    val clipboard = LocalClipboardManager.current
     var showAddDialog by remember { mutableStateOf(false) }
-    var showDeveloperGuide by remember { mutableStateOf(false) }
-    var configuringAddon by remember { mutableStateOf<InstalledAddon?>(null) }
+    var editingAddon by remember { mutableStateOf<BitChordAddon?>(null) }
 
     val folderPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree()
@@ -126,7 +133,7 @@ fun AddonsSettingsScreen(
             .fillMaxSize()
             .background(tokens.background)
     ) {
-        // Header with Search & Plus (+) buttons
+        // Header matching BitChord Sources screen
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -146,11 +153,16 @@ fun AddonsSettingsScreen(
             }
             Spacer(modifier = Modifier.width(12.dp))
             Text(
-                text = "Addons",
+                text = "Sources",
                 style = MaterialTheme.typography.headlineMedium,
+                fontWeight = FontWeight.Bold,
                 color = tokens.textPrimary,
                 modifier = Modifier.weight(1f)
             )
+            IconButton(onClick = onRefreshAllHealth, enabled = !isBusy && addons.isNotEmpty(), modifier = Modifier.size(38.dp)) {
+                Icon(Icons.Rounded.Refresh, contentDescription = "Check all addons", tint = tokens.textSecondary, modifier = Modifier.size(20.dp))
+            }
+            Spacer(modifier = Modifier.width(4.dp))
             Box(
                 modifier = Modifier
                     .size(38.dp)
@@ -168,10 +180,13 @@ fun AddonsSettingsScreen(
                     .clip(CircleShape)
                     .background(tokens.primaryButtonBg)
                     .pressableScale(pressedScale = 0.88f)
-                    .clickable { showAddDialog = true },
+                    .clickable {
+                        onClearConnectionTest()
+                        showAddDialog = true
+                    },
                 contentAlignment = Alignment.Center
             ) {
-                Icon(Icons.Rounded.Add, contentDescription = "Add addon or repo", tint = tokens.primaryButtonFg, modifier = Modifier.size(21.dp))
+                Icon(Icons.Rounded.Add, contentDescription = "Add addon", tint = tokens.primaryButtonFg, modifier = Modifier.size(21.dp))
             }
         }
 
@@ -203,12 +218,343 @@ fun AddonsSettingsScreen(
             contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 8.dp, bottom = 156.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            // ── Default to Addon Search Toggle ──
+            item(key = "default_search_toggle") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .obsidianGlass(
+                            RoundedCornerShape(20.dp),
+                            tintColor = tokens.surfaceElevated,
+                            alpha = if (tokens.isDark) 0.72f else 0.92f,
+                            borderAlpha = 0.14f
+                        )
+                        .clickable { onToggleDefaultToAddonSearch(!defaultToAddonSearch) }
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Default to Addon Search",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = tokens.textPrimary
+                        )
+                        Text(
+                            text = "Open Search directly in Addons mode to stream & download Hi-Res tracks",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = tokens.textMuted
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Switch(
+                        checked = defaultToAddonSearch,
+                        onCheckedChange = onToggleDefaultToAddonSearch,
+                        colors = SwitchDefaults.colors(
+                            checkedTrackColor = Color(0xFF34C759),
+                            checkedThumbColor = Color.White
+                        )
+                    )
+                }
+            }
+
+            // ── Optional Google / YouTube Music Account Card ──
+            item(key = "yt_account_card") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .obsidianGlass(
+                            RoundedCornerShape(20.dp),
+                            tintColor = tokens.surfaceElevated,
+                            alpha = if (tokens.isDark) 0.72f else 0.92f,
+                            borderAlpha = 0.14f
+                        )
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (ytSession.isSignedIn && !ytSession.accountAvatarUrl.isNullOrBlank()) {
+                            AlbumArt(
+                                artworkUri = ytSession.accountAvatarUrl,
+                                seed = ytSession.accountName.ifBlank { "YT" },
+                                shape = CircleShape,
+                                modifier = Modifier.size(40.dp)
+                            )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFFFF0033).copy(alpha = 0.18f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("YT", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = Color(0xFFFF3355))
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (ytSession.isSignedIn) ytSession.accountName.ifBlank { "YouTube Music Connected" } else "YouTube Music Account (Optional)",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = tokens.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = if (ytSession.isSignedIn) {
+                                    ytSession.accountHandle.ifBlank { "Syncing Liked Songs, Playlists & Home feed" }
+                                } else {
+                                    "Sign in to sync your Liked Songs, Playlists & personalized Home mixes"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = tokens.textMuted,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (ytSession.isSignedIn) {
+                            Button(
+                                onClick = onRefreshYtFeed,
+                                shape = RoundedCornerShape(999.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = tokens.primaryButtonBg, contentColor = tokens.primaryButtonFg),
+                                modifier = Modifier.weight(1f)
+                            ) { Text("Refresh Feed") }
+                            OutlinedButton(onClick = onSignOutYt, shape = RoundedCornerShape(999.dp)) {
+                                Text("Sign Out", color = Color(0xFFFF6B6B))
+                            }
+                        } else {
+                            Button(
+                                onClick = onOpenYtLogin,
+                                shape = RoundedCornerShape(999.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = tokens.primaryButtonBg, contentColor = tokens.primaryButtonFg),
+                                modifier = Modifier.fillMaxWidth()
+                            ) { Text("Sign in with Google") }
+                        }
+                    }
+                }
+            }
+
+            // ── Ordered Sources List (BitChord Screenshot Layout) ──
+            item(key = "sources_header") {
+                Text(
+                    text = "SOURCES, TRIED IN THIS ORDER",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = tokens.textMuted,
+                    modifier = Modifier.padding(start = 4.dp, top = 4.dp)
+                )
+            }
+
+            item(key = "sources_card") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .obsidianGlass(
+                            RoundedCornerShape(22.dp),
+                            tintColor = tokens.surfaceElevated,
+                            alpha = if (tokens.isDark) 0.72f else 0.94f,
+                            borderAlpha = 0.14f
+                        )
+                        .padding(vertical = 4.dp)
+                ) {
+                    addons.forEachIndexed { index, addon ->
+                        SourceAddonRow(
+                            orderNumber = index + 1,
+                            addon = addon,
+                            canMoveUp = index > 0,
+                            canMoveDown = index < addons.lastIndex,
+                            onMoveUp = { onMoveAddon(addon.id, -1) },
+                            onMoveDown = { onMoveAddon(addon.id, 1) },
+                            onToggleEnabled = { onToggleAddonEnabled(addon.id, it) },
+                            onClick = {
+                                onClearConnectionTest()
+                                editingAddon = addon
+                            }
+                        )
+                        HorizontalDivider(
+                            color = tokens.divider,
+                            modifier = Modifier.padding(horizontal = 16.dp)
+                        )
+                    }
+
+                    // Built-in YouTube Music source (ON by default & locked so base playback always works)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 14.dp, end = 10.dp, top = 12.dp, bottom = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(Color(0xFFFF0033).copy(alpha = 0.14f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "YT",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFFFF3355).copy(alpha = 0.85f)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "YouTube Music",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = tokens.textPrimary
+                            )
+                            Text(
+                                text = "Built-in • Always enabled (search & base streaming)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = tokens.textMuted,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Switch(
+                            checked = true,
+                            onCheckedChange = null,
+                            enabled = false,
+                            colors = SwitchDefaults.colors(
+                                disabledCheckedTrackColor = Color(0xFF34C759).copy(alpha = 0.42f),
+                                disabledCheckedThumbColor = Color.White.copy(alpha = 0.72f)
+                            )
+                        )
+                    }
+                    HorizontalDivider(
+                        color = tokens.divider,
+                        modifier = Modifier.padding(horizontal = 16.dp)
+                    )
+
+                    // Bottom "+ Add an addon" row matching screenshot
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                onClearConnectionTest()
+                                showAddDialog = true
+                            }
+                            .padding(horizontal = 18.dp, vertical = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            Icons.Rounded.Add,
+                            contentDescription = null,
+                            tint = tokens.textPrimary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Spacer(modifier = Modifier.width(14.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Add an addon",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = tokens.textPrimary
+                            )
+                            Text(
+                                text = "Point Nivak at an addon server you host or were given a link to",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = tokens.textMuted
+                            )
+                        }
+                    }
+                }
+            }
+
+            item(key = "sources_footer") {
+                Text(
+                    text = "If a source does not have a track or cannot be reached, Nivak tries the next one in order. Tap any row to test connection, pick quality, or edit.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = tokens.textMuted,
+                    modifier = Modifier.padding(horizontal = 6.dp)
+                )
+            }
+
+            // ── Source Matching Slider (Track Length Tolerance) ──
+            item(key = "matching_hdr") {
+                Text(
+                    text = "SOURCE MATCHING",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = tokens.textMuted,
+                    modifier = Modifier.padding(start = 4.dp, top = 6.dp)
+                )
+            }
+            item(key = "matching_card") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .obsidianGlass(
+                            RoundedCornerShape(20.dp),
+                            tintColor = tokens.surfaceElevated,
+                            alpha = if (tokens.isDark) 0.72f else 0.92f,
+                            borderAlpha = 0.14f
+                        )
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            Icons.Rounded.Tune,
+                            contentDescription = null,
+                            tint = tokens.textSecondary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Track length tolerance",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = tokens.textPrimary
+                            )
+                            Text(
+                                text = "Maximum duration difference allowed for a fallback stream",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = tokens.textMuted
+                            )
+                        }
+                        Text(
+                            text = "${trackLengthToleranceSec} s",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = tokens.textPrimary
+                        )
+                    }
+                    Slider(
+                        value = trackLengthToleranceSec.toFloat(),
+                        onValueChange = { onChangeTrackLengthTolerance(it.toInt().coerceIn(1, 20)) },
+                        valueRange = 1f..20f,
+                        steps = 18,
+                        colors = SliderDefaults.colors(
+                            thumbColor = Color.White,
+                            activeTrackColor = tokens.textPrimary,
+                            inactiveTrackColor = tokens.surfaceHighest
+                        )
+                    )
+                    Text(
+                        text = "A larger tolerance accepts more source matches; a smaller tolerance is stricter. Default is 5 seconds.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = tokens.textMuted
+                    )
+                }
+            }
+
             // ── Download Folder (SAF Custom Path) ──
             item(key = "download_folder") {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .obsidianGlass(RoundedCornerShape(20.dp), tintColor = tokens.surfaceElevated, alpha = if (tokens.isDark) 0.72f else 0.92f, borderAlpha = 0.14f)
+                        .obsidianGlass(
+                            RoundedCornerShape(20.dp),
+                            tintColor = tokens.surfaceElevated,
+                            alpha = if (tokens.isDark) 0.72f else 0.92f,
+                            borderAlpha = 0.14f
+                        )
                         .padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
@@ -269,7 +615,7 @@ fun AddonsSettingsScreen(
                         }
                     }
                 }
-                items(downloadTasks.take(12), key = { "dl_${it.id}" }) { task ->
+                items(downloadTasks.take(15), key = { "dl_${it.id}" }) { task ->
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -281,23 +627,27 @@ fun AddonsSettingsScreen(
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(task.track.title, style = MaterialTheme.typography.titleSmall, color = tokens.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(task.title, style = MaterialTheme.typography.titleSmall, color = tokens.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 val sub = when (task.status) {
-                                    AddonDownloadStatus.QUEUED -> "Queued • ${task.format.label}"
+                                    AddonDownloadStatus.QUEUED -> "Queued • ${task.formatLabel}"
                                     AddonDownloadStatus.DOWNLOADING -> {
-                                        val done = FormatUtils.formatFileSize(task.bytesDownloaded)
-                                        val tot = if (task.totalBytes > 0L) " / ${FormatUtils.formatFileSize(task.totalBytes)}" else ""
-                                        "${task.format.label} • $done$tot"
+                                        if (task.statusNote.isNotBlank() && !task.statusNote.startsWith("Downloading")) {
+                                            "${task.statusNote} • ${task.formatLabel}"
+                                        } else {
+                                            val done = FormatUtils.formatFileSize(task.bytesDownloaded)
+                                            val tot = if (task.totalBytes > 0L) " / ${FormatUtils.formatFileSize(task.totalBytes)}" else ""
+                                            "${task.addonName} • ${task.formatLabel} • $done$tot"
+                                        }
                                     }
-                                    AddonDownloadStatus.COMPLETED -> "Saved • ${task.format.label}"
-                                    AddonDownloadStatus.FAILED -> task.errorMessage ?: "Failed"
+                                    AddonDownloadStatus.COMPLETED -> "Saved • ${task.addonName} • ${task.formatLabel}"
+                                    AddonDownloadStatus.FAILED -> task.errorMessage?.takeIf { it.isNotBlank() } ?: "Failed"
                                     AddonDownloadStatus.CANCELLED -> "Cancelled"
                                 }
                                 Text(
                                     text = sub,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = if (task.status == AddonDownloadStatus.FAILED) Color(0xFFFF6B6B) else tokens.textMuted,
-                                    maxLines = 1,
+                                    maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
@@ -334,355 +684,167 @@ fun AddonsSettingsScreen(
                     }
                 }
             }
-
-            // ── Installed Addons ──
-            item(key = "installed_hdr") {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("INSTALLED ADDONS (${installedAddons.size})", style = MaterialTheme.typography.labelMedium, color = tokens.textMuted)
-                    if (installedAddons.any { it.isRunnable && it.enabled }) {
-                        Text(
-                            text = "Search Online →",
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = tokens.accent,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable(onClick = onOpenOnlineSearch)
-                                .padding(horizontal = 6.dp, vertical = 2.dp)
-                        )
-                    }
-                }
-            }
-
-            if (installedAddons.isEmpty()) {
-                item(key = "installed_empty") {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(tokens.surfaceElevated)
-                            .border(0.75.dp, tokens.divider, RoundedCornerShape(18.dp))
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text("No addons installed yet", style = MaterialTheme.typography.titleSmall, color = tokens.textPrimary)
-                        Text(
-                            "Tap + above to paste a registry JSON, custom addon JSON, or GitHub repo link.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = tokens.textMuted
-                        )
-                        OutlinedButton(
-                            onClick = onAddSpotiFlacPreset,
-                            enabled = !isBusy,
-                            shape = RoundedCornerShape(999.dp)
-                        ) {
-                            Text("Load SpotiFLAC-Extension Registry", color = tokens.textPrimary)
-                        }
-                    }
-                }
-            } else {
-                items(installedAddons, key = { "inst_${it.id}" }) { addon ->
-                    InstalledAddonCard(
-                        addon = addon,
-                        onToggleEnabled = { onToggleAddonEnabled(addon.id, it) },
-                        onConfigure = { configuringAddon = addon }
-                    )
-                }
-            }
-
-            // ── Repositories / Catalog ──
-            item(key = "repos_hdr") {
-                Text("REPOSITORIES (${registries.size})", style = MaterialTheme.typography.labelMedium, color = tokens.textMuted)
-            }
-
-            registries.forEach { reg ->
-                item(key = "reg_${reg.url}") {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .obsidianGlass(RoundedCornerShape(18.dp), tintColor = tokens.surfaceElevated, alpha = if (tokens.isDark) 0.65f else 0.9f, borderAlpha = 0.12f)
-                            .padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(reg.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = tokens.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text("${reg.entries.size} extensions", style = MaterialTheme.typography.labelSmall, color = tokens.textMuted)
-                            }
-                            IconButton(onClick = { onRefreshRegistry(reg.url) }, enabled = !isBusy, modifier = Modifier.size(32.dp)) {
-                                Icon(Icons.Rounded.Refresh, contentDescription = "Refresh", tint = tokens.textSecondary, modifier = Modifier.size(18.dp))
-                            }
-                            IconButton(onClick = { onRemoveRegistry(reg.url) }, modifier = Modifier.size(32.dp)) {
-                                Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remove", tint = tokens.textMuted, modifier = Modifier.size(18.dp))
-                            }
-                        }
-
-                        if (!reg.lastError.isNullOrBlank()) {
-                            Text(reg.lastError, style = MaterialTheme.typography.labelSmall, color = Color(0xFFFF6B6B))
-                        }
-
-                        HorizontalDivider(color = tokens.divider)
-
-                        reg.entries.forEach { entry ->
-                            val isInstalled = installedAddons.any { it.id == entry.id }
-                            val isInstalling = installingId == entry.id
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                AddonIconBox(localPath = null, remoteUrl = entry.iconUrl, modifier = Modifier.size(36.dp))
-                                Spacer(modifier = Modifier.width(10.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        Text(entry.displayName, style = MaterialTheme.typography.titleSmall, color = tokens.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        Text(
-                                            text = if (entry.downloadUrl.endsWith(".sflx", true) || entry.downloadUrl.endsWith(".spotiflac-ext", true)) "On-Device" else "Native",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = if (entry.isNativelySupported) tokens.accent else tokens.textMuted,
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(6.dp))
-                                                .background(if (entry.isNativelySupported) tokens.accent.copy(alpha = 0.16f) else tokens.surfaceHighest)
-                                                .padding(horizontal = 5.dp, vertical = 1.dp)
-                                        )
-                                    }
-                                    if (entry.description.isNotBlank()) {
-                                        Text(entry.description, style = MaterialTheme.typography.labelSmall, color = tokens.textMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                    }
-                                }
-                                Spacer(modifier = Modifier.width(8.dp))
-                                if (isInstalling) {
-                                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = tokens.accent)
-                                } else {
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(999.dp))
-                                            .background(if (isInstalled) tokens.surfaceHighest else tokens.primaryButtonBg)
-                                            .clickable(enabled = !isBusy) { onInstallEntry(entry) }
-                                            .padding(horizontal = 12.dp, vertical = 6.dp)
-                                    ) {
-                                        Text(
-                                            text = if (isInstalled) "Update" else "Install",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = if (isInstalled) tokens.textSecondary else tokens.primaryButtonFg
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // ── Create Your Own Addon Card ──
-            item(key = "dev_guide") {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(tokens.surfaceElevated)
-                        .border(0.75.dp, tokens.divider, RoundedCornerShape(18.dp))
-                        .clickable { showDeveloperGuide = true }
-                        .padding(14.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(RoundedCornerShape(11.dp))
-                            .background(tokens.iconCircleBg),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(Icons.Rounded.Code, contentDescription = null, tint = tokens.accent, modifier = Modifier.size(20.dp))
-                    }
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Create Your Own Addon", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = tokens.textPrimary)
-                        Text("Copy the open addon.json REST spec to build & host custom sources", style = MaterialTheme.typography.bodySmall, color = tokens.textMuted)
-                    }
-                }
-            }
         }
     }
 
     if (showAddDialog) {
-        var urlDraft by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { showAddDialog = false },
-            containerColor = tokens.dialogBg,
-            title = { Text("Add Addon or Repository", color = tokens.textPrimary) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        "Paste a registry.json URL, custom addon.json manifest, .sflx package URL, or a GitHub repo link.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = tokens.textSecondary
-                    )
-                    OutlinedTextField(
-                        value = urlDraft,
-                        onValueChange = { urlDraft = it },
-                        placeholder = { Text("https://raw.githubusercontent.com/.../registry.json") },
-                        singleLine = false,
-                        maxLines = 3,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    TextButton(
-                        onClick = { urlDraft = AddonTemplate.SPOTIFLAC_REGISTRY_URL }
-                    ) {
-                        Text("Use SpotiFLAC-Extension registry", color = tokens.accent)
-                    }
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        onAddSourceUrl(urlDraft)
-                        showAddDialog = false
-                    },
-                    enabled = urlDraft.isNotBlank() && !isBusy
-                ) { Text("Add") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showAddDialog = false }) { Text("Cancel") }
-            }
-        )
-    }
-
-    if (showDeveloperGuide) {
-        AlertDialog(
-            onDismissRequest = { showDeveloperGuide = false },
-            containerColor = tokens.dialogBg,
-            title = { Text("Build Your Own Addon", color = tokens.textPrimary) },
-            text = {
-                Column(
-                    modifier = Modifier
-                        .heightIn(max = 380.dp)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        "Host an addon.json file (e.g. on GitHub) pointing to your REST endpoints:\n" +
-                            "• search: returns { tracks: [], albums: [] }\n" +
-                            "• album: returns { tracks: [], formats: [] }\n" +
-                            "• formats (optional): returns per-track formats[]\n" +
-                            "• resolve: returns { url, ext, mimeType, headers? }",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = tokens.textSecondary
-                    )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(tokens.surfaceElevated)
-                            .padding(10.dp)
-                    ) {
-                        Text(
-                            text = AddonTemplate.CUSTOM_ADDON_JSON,
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 10.5.sp,
-                            lineHeight = 14.sp,
-                            color = tokens.textPrimary
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                Button(onClick = {
-                    clipboard.setText(AnnotatedString(AddonTemplate.CUSTOM_ADDON_JSON))
-                    showDeveloperGuide = false
-                }) {
-                    Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Copy JSON")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showDeveloperGuide = false }) { Text("Close") }
-            }
-        )
-    }
-
-    configuringAddon?.let { addon ->
-        AddonConfigDialog(
-            addon = addon,
+        BitChordAddonEditorDialog(
+            existingAddon = null,
             isBusy = isBusy,
-            onSave = { values, bridge -> onSaveAddonConfig(addon.id, values, bridge) },
-            onRunAction = { action, values, bridge -> onRunAddonAction(addon, action, values, bridge) },
-            onUninstall = { onUninstallAddon(addon.id) },
-            onDismiss = { configuringAddon = null }
+            isTesting = isTestingConnection,
+            testResult = connectionTestResult,
+            onTestConnection = onTestConnection,
+            onSave = { url, name, existingId -> onAddOrUpdateAddon(url, name, existingId) },
+            onDismiss = {
+                onClearConnectionTest()
+                showAddDialog = false
+            }
+        )
+    }
+
+    editingAddon?.let { addon ->
+        val liveAddon = addons.firstOrNull { it.id == addon.id } ?: addon
+        BitChordAddonEditorDialog(
+            existingAddon = liveAddon,
+            isBusy = isBusy,
+            isTesting = isTestingConnection,
+            testResult = connectionTestResult,
+            onTestConnection = onTestConnection,
+            onSave = { url, name, existingId -> onAddOrUpdateAddon(url, name, existingId) },
+            onSelectQuality = onUpdateAddonQuality,
+            onRemove = onRemoveAddon,
+            onDismiss = {
+                onClearConnectionTest()
+                editingAddon = null
+            }
         )
     }
 }
 
 @Composable
-private fun InstalledAddonCard(
-    addon: InstalledAddon,
+private fun SourceAddonRow(
+    orderNumber: Int,
+    addon: BitChordAddon,
+    canMoveUp: Boolean,
+    canMoveDown: Boolean,
+    onMoveUp: () -> Unit,
+    onMoveDown: () -> Unit,
     onToggleEnabled: (Boolean) -> Unit,
-    onConfigure: () -> Unit
+    onClick: () -> Unit
 ) {
     val tokens = NivakThemeTokens.colors
+    val healthColor = when (addon.healthStatus) {
+        AddonHealthStatus.ONLINE -> tokens.textMuted
+        AddonHealthStatus.AUTH_REQUIRED -> Color(0xFFFFB74D)
+        AddonHealthStatus.ERROR, AddonHealthStatus.UNREACHABLE -> Color(0xFFFF6B6B)
+        AddonHealthStatus.UNKNOWN -> tokens.textMuted
+    }
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .obsidianGlass(RoundedCornerShape(18.dp), tintColor = tokens.surfaceElevated, alpha = if (tokens.isDark) 0.72f else 0.92f, borderAlpha = 0.14f)
-            .clickable(onClick = onConfigure)
-            .padding(12.dp),
+            .clickable(onClick = onClick)
+            .padding(start = 14.dp, end = 10.dp, top = 12.dp, bottom = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        AddonIconBox(localPath = addon.localIconPath, remoteUrl = addon.iconUrl, modifier = Modifier.size(44.dp))
-        Spacer(modifier = Modifier.width(12.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(addon.displayName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = tokens.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(
-                    text = addon.runtimeBadge,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (addon.isRunnable) tokens.accent else tokens.textMuted,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(if (addon.isRunnable) tokens.accent.copy(alpha = 0.16f) else tokens.surfaceHighest)
-                        .padding(horizontal = 5.dp, vertical = 1.dp)
-                )
-            }
-            Text(
-                text = "v${addon.version} • ${addon.qualityOptions.size} formats" +
-                    if (!addon.isRunnable) " • Setup needed" else "",
-                style = MaterialTheme.typography.labelSmall,
-                color = tokens.textMuted,
-                maxLines = 1
+        Text(
+            text = orderNumber.toString(),
+            style = MaterialTheme.typography.labelLarge,
+            color = tokens.textMuted,
+            modifier = Modifier.width(20.dp)
+        )
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(RoundedCornerShape(9.dp))
+                .background(tokens.iconCircleBg),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Extension,
+                contentDescription = null,
+                tint = if (addon.enabled && addon.healthStatus != AddonHealthStatus.ERROR) tokens.textPrimary else tokens.textMuted,
+                modifier = Modifier.size(18.dp)
             )
         }
-        IconButton(onClick = onConfigure, modifier = Modifier.size(34.dp)) {
-            Icon(Icons.Rounded.Settings, contentDescription = "Configure", tint = tokens.textSecondary, modifier = Modifier.size(18.dp))
+        Spacer(modifier = Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = addon.displayName,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = if (addon.enabled) tokens.textPrimary else tokens.textMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = addon.qualitySummary,
+                style = MaterialTheme.typography.labelSmall,
+                color = tokens.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (addon.healthMessage.isNotBlank()) {
+                Text(
+                    text = addon.healthMessage,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = if (addon.healthStatus == AddonHealthStatus.ERROR) FontWeight.SemiBold else FontWeight.Normal,
+                    color = healthColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Download,
+                    contentDescription = null,
+                    tint = tokens.textMuted,
+                    modifier = Modifier.size(12.dp)
+                )
+                Text(
+                    text = if (addon.allowDownloads) "Downloads allowed" else "Streaming only",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = tokens.textMuted
+                )
+            }
         }
-        Switch(checked = addon.enabled, onCheckedChange = onToggleEnabled)
-    }
-}
-
-@Composable
-private fun AddonIconBox(
-    localPath: String?,
-    remoteUrl: String?,
-    modifier: Modifier = Modifier
-) {
-    val tokens = NivakThemeTokens.colors
-    val model: Any? = when {
-        !localPath.isNullOrBlank() && File(localPath).exists() -> File(localPath)
-        !remoteUrl.isNullOrBlank() -> remoteUrl
-        else -> null
-    }
-    Box(
-        modifier = modifier
-            .clip(RoundedCornerShape(10.dp))
-            .background(tokens.iconCircleBg),
-        contentAlignment = Alignment.Center
-    ) {
-        if (model != null) {
-            AsyncImage(model = model, contentDescription = null, modifier = Modifier.fillMaxSize())
-        } else {
-            Icon(Icons.Rounded.Extension, contentDescription = null, tint = tokens.accent, modifier = Modifier.size(20.dp))
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            IconButton(
+                onClick = onMoveUp,
+                enabled = canMoveUp,
+                modifier = Modifier.size(22.dp)
+            ) {
+                Icon(
+                    Icons.Rounded.ArrowUpward,
+                    contentDescription = "Move up",
+                    tint = if (canMoveUp) tokens.textSecondary else tokens.textMuted.copy(alpha = 0.25f),
+                    modifier = Modifier.size(14.dp)
+                )
+            }
+            IconButton(
+                onClick = onMoveDown,
+                enabled = canMoveDown,
+                modifier = Modifier.size(22.dp)
+            ) {
+                Icon(
+                    Icons.Rounded.ArrowDownward,
+                    contentDescription = "Move down",
+                    tint = if (canMoveDown) tokens.textSecondary else tokens.textMuted.copy(alpha = 0.25f),
+                    modifier = Modifier.size(14.dp)
+                )
+            }
         }
+        Spacer(modifier = Modifier.width(2.dp))
+        Switch(
+            checked = addon.enabled,
+            onCheckedChange = onToggleEnabled,
+            colors = SwitchDefaults.colors(
+                checkedTrackColor = Color(0xFF34C759),
+                checkedThumbColor = Color.White
+            )
+        )
     }
 }

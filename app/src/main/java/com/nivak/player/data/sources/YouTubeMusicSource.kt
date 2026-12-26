@@ -1,0 +1,439 @@
+package com.nivak.player.data.sources
+
+import com.nivak.player.data.addons.StreamTransportRegistry
+import com.nivak.player.data.ytmusic.OnlineSearchFilter
+import com.nivak.player.data.ytmusic.YtMusicClient
+import com.nivak.player.data.ytmusic.YtMusicItem
+import com.nivak.player.data.ytmusic.YtMusicItemKind
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import org.schabi.newpipe.extractor.InfoItem
+import org.schabi.newpipe.extractor.MediaFormat
+import org.schabi.newpipe.extractor.NewPipe
+import org.schabi.newpipe.extractor.ServiceList
+import org.schabi.newpipe.extractor.channel.ChannelInfoItem
+import org.schabi.newpipe.extractor.exceptions.AccountTerminatedException
+import org.schabi.newpipe.extractor.exceptions.AgeRestrictedContentException
+import org.schabi.newpipe.extractor.exceptions.GeographicRestrictionException
+import org.schabi.newpipe.extractor.exceptions.PaidContentException
+import org.schabi.newpipe.extractor.exceptions.PrivateContentException
+import org.schabi.newpipe.extractor.exceptions.ReCaptchaException
+import org.schabi.newpipe.extractor.exceptions.UnsupportedContentInCountryException
+import org.schabi.newpipe.extractor.exceptions.YoutubeMusicPremiumContentException
+import org.schabi.newpipe.extractor.playlist.PlaylistInfoItem
+import org.schabi.newpipe.extractor.services.youtube.linkHandler.YoutubeSearchQueryHandlerFactory
+import org.schabi.newpipe.extractor.stream.AudioStream
+import org.schabi.newpipe.extractor.stream.DeliveryMethod
+import org.schabi.newpipe.extractor.stream.StreamInfoItem
+import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/**
+ * Built-in, enabled-by-default **YouTube Music** [MusicSource] powered by
+ * **NewPipeExtractor** for search, track metadata, and playable stream extraction,
+ * backed by URL expiry tracking, byte-range stream validation, and structured error mapping.
+ */
+@Singleton
+class YouTubeMusicSource @Inject constructor(
+    private val ytMusicClient: YtMusicClient
+) : MusicSource {
+
+    override val id: String = SOURCE_ID
+    override val displayName: String = "YouTube Music"
+    override val isBuiltIn: Boolean = true
+
+    private val streamCache = ConcurrentHashMap<String, ResolvedAudioStream>()
+    private val inFlightStreams = ConcurrentHashMap<String, CompletableDeferred<Result<ResolvedAudioStream>>>()
+    private val extractionMutex = Mutex()
+
+    init {
+        ensureNewPipeInitialized()
+    }
+
+    override suspend fun search(
+        query: String,
+        filter: OnlineSearchFilter
+    ): Result<MusicSearchResult> = withContext(Dispatchers.IO) {
+        val clean = query.trim()
+        if (clean.isBlank()) return@withContext Result.success(MusicSearchResult())
+        ensureNewPipeInitialized()
+
+        // Prefer NewPipeExtractor for YouTube Music songs; combine with WEB_REMIX sections for
+        // Artists / Albums / Playlists when available so rich carousels always match YT Music.
+        val npResult = runCatching { searchWithNewPipe(clean, filter) }
+        val ytFallback = if (filter == OnlineSearchFilter.ALL || npResult.isFailure || npResult.getOrNull()?.songs?.isEmpty() == true) {
+            runCatching { ytMusicClient.search(clean, filter) }.getOrNull()
+        } else null
+
+        val primary = npResult.getOrNull()
+        if (primary != null && (primary.songs.isNotEmpty() || primary.artists.isNotEmpty() || primary.albums.isNotEmpty() || primary.playlists.isNotEmpty())) {
+            val merged = primary.copy(
+                topResult = ytFallback?.topResult ?: primary.topResult,
+                artists = primary.artists.ifEmpty { ytFallback?.artists.orEmpty() },
+                albums = primary.albums.ifEmpty { ytFallback?.albums.orEmpty() },
+                playlists = primary.playlists.ifEmpty { ytFallback?.playlists.orEmpty() },
+                songs = ytFallback?.songs?.takeIf { it.isNotEmpty() } ?: primary.songs
+            )
+            Result.success(merged)
+        } else if (ytFallback != null && !ytFallback.isEmpty) {
+            Result.success(
+                MusicSearchResult(
+                    topResult = ytFallback.topResult,
+                    songs = ytFallback.songs,
+                    artists = ytFallback.artists,
+                    albums = ytFallback.albums,
+                    playlists = ytFallback.playlists
+                )
+            )
+        } else {
+            val err = npResult.exceptionOrNull()
+            Result.failure(mapException(err, "Search failed for \"$clean\""))
+        }
+    }
+
+    private fun searchWithNewPipe(query: String, filter: OnlineSearchFilter): MusicSearchResult {
+        val contentFilters = when (filter) {
+            OnlineSearchFilter.ALL, OnlineSearchFilter.SONGS -> listOf(YoutubeSearchQueryHandlerFactory.MUSIC_SONGS)
+            OnlineSearchFilter.ARTISTS -> listOf(YoutubeSearchQueryHandlerFactory.MUSIC_ARTISTS)
+            OnlineSearchFilter.ALBUMS -> listOf(YoutubeSearchQueryHandlerFactory.MUSIC_ALBUMS)
+            OnlineSearchFilter.PLAYLISTS -> listOf(YoutubeSearchQueryHandlerFactory.MUSIC_PLAYLISTS)
+        }
+        val extractor = ServiceList.YouTube.getSearchExtractor(query, contentFilters, "")
+        extractor.fetchPage()
+
+        val songs = mutableListOf<YtMusicItem>()
+        val artists = mutableListOf<YtMusicItem>()
+        val albums = mutableListOf<YtMusicItem>()
+        val playlists = mutableListOf<YtMusicItem>()
+
+        for (item: InfoItem in extractor.initialPage.items) {
+            when (item) {
+                is StreamInfoItem -> {
+                    val vid = extractVideoId(item.url)
+                    if (vid.isNotBlank()) {
+                        val thumb = bestNewPipeThumb(item.thumbnails)
+                        val artistName = item.uploaderName.orEmpty().ifBlank { "Unknown Artist" }
+                        songs.add(
+                            YtMusicItem(
+                                id = vid,
+                                title = item.name.orEmpty(),
+                                subtitle = artistName,
+                                artist = artistName,
+                                artworkUrl = thumb,
+                                durationSec = item.duration.coerceAtLeast(0L).toInt(),
+                                kind = YtMusicItemKind.SONG
+                            )
+                        )
+                    }
+                }
+                is ChannelInfoItem -> {
+                    val bid = item.url.substringAfterLast("/").trim()
+                    if (bid.isNotBlank()) {
+                        artists.add(
+                            YtMusicItem(
+                                id = bid,
+                                title = item.name.orEmpty(),
+                                subtitle = "Artist",
+                                artist = item.name.orEmpty(),
+                                artworkUrl = bestNewPipeThumb(item.thumbnails),
+                                kind = YtMusicItemKind.ARTIST,
+                                browseId = bid
+                            )
+                        )
+                    }
+                }
+                is PlaylistInfoItem -> {
+                    val listId = item.url.toHttpUrlOrNull()?.queryParameter("list")
+                        ?: item.url.substringAfterLast("list=").substringBefore('&')
+                    val kind = if (filter == OnlineSearchFilter.ALBUMS) YtMusicItemKind.ALBUM else YtMusicItemKind.PLAYLIST
+                    if (listId.isNotBlank()) {
+                        val browseId = if (listId.startsWith("VL") || listId.startsWith("MPRE")) listId else "VL$listId"
+                        val entry = YtMusicItem(
+                            id = listId,
+                            title = item.name.orEmpty(),
+                            subtitle = item.uploaderName.orEmpty().ifBlank { if (kind == YtMusicItemKind.ALBUM) "Album" else "Playlist" },
+                            artist = item.uploaderName.orEmpty(),
+                            artworkUrl = bestNewPipeThumb(item.thumbnails),
+                            kind = kind,
+                            browseId = browseId
+                        )
+                        if (kind == YtMusicItemKind.ALBUM) albums.add(entry) else playlists.add(entry)
+                    }
+                }
+            }
+        }
+        return MusicSearchResult(
+            songs = songs.distinctBy { it.id },
+            artists = artists.distinctBy { it.id },
+            albums = albums.distinctBy { it.id },
+            playlists = playlists.distinctBy { it.id }
+        )
+    }
+
+    override suspend fun getTrackDetails(trackId: String): Result<MusicTrackDetails> =
+        withContext(Dispatchers.IO) {
+            val videoId = cleanVideoId(trackId)
+                ?: return@withContext Result.failure(MusicSourceException.Unavailable("Invalid track ID."))
+            ensureNewPipeInitialized()
+            runCatching {
+                extractionMutex.withLock {
+                    val extractor = ServiceList.YouTube.getStreamExtractor("https://www.youtube.com/watch?v=$videoId")
+                    extractor.fetchPage()
+                    val progressive = extractor.audioStreams
+                        .filter { !it.content.isNullOrBlank() && it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP }
+                    val picked = selectBestAudioStream(progressive)
+                    val resolved = picked?.let { buildResolvedStream(videoId, it) }
+                    MusicTrackDetails(
+                        trackId = videoId,
+                        title = extractor.name.orEmpty(),
+                        artist = extractor.uploaderName.orEmpty(),
+                        durationSec = extractor.length.coerceAtLeast(0L).toInt(),
+                        artworkUrl = bestNewPipeThumb(extractor.thumbnails),
+                        bestStream = resolved,
+                        alternateStreamsCount = progressive.size
+                    )
+                }
+            }.fold(
+                onSuccess = { Result.success(it) },
+                onFailure = { err -> Result.failure(mapException(err, "Could not load track details.")) }
+            )
+        }
+
+    override suspend fun resolvePlaybackStream(
+        trackId: String,
+        forceRefresh: Boolean
+    ): Result<ResolvedAudioStream> = withContext(Dispatchers.IO) {
+        val videoId = cleanVideoId(trackId)
+            ?: return@withContext Result.failure(MusicSourceException.Unavailable("Invalid YouTube track ID."))
+        ensureNewPipeInitialized()
+
+        if (!forceRefresh) {
+            val cached = streamCache[videoId]
+            if (cached != null && !cached.isExpired()) {
+                return@withContext Result.success(cached)
+            }
+            inFlightStreams[videoId]?.let { existing ->
+                return@withContext existing.await()
+            }
+        } else {
+            streamCache.remove(videoId)
+            inFlightStreams.remove(videoId)
+        }
+
+        val deferred = CompletableDeferred<Result<ResolvedAudioStream>>()
+        val previous = inFlightStreams.putIfAbsent(videoId, deferred)
+        if (previous != null) {
+            return@withContext previous.await()
+        }
+
+        val result = try {
+            // Fast path (BitChord-style): direct pooled HTTP/2 InnerTube `/player` JSON first (~150-250ms,
+            // zero watch-page HTML, zero Rhino JS, zero duplicate pre-probe GET; ExoPlayer verifies on open()).
+            if (!forceRefresh) {
+                val direct = runCatching { ytMusicClient.resolveDirectAudioStream(videoId) }.getOrNull()
+                if (direct != null) {
+                    val fastStream = ResolvedAudioStream(
+                        trackId = videoId,
+                        sourceId = id,
+                        sourceName = displayName,
+                        url = direct.url,
+                        mimeType = direct.mimeType,
+                        codec = direct.codec,
+                        bitrateKbps = direct.bitrateKbps,
+                        sampleRateHz = direct.sampleRateHz,
+                        isLossless = false,
+                        expiresAtMs = parseExpiresAtMs(direct.url),
+                        headers = direct.headers
+                    )
+                    cacheStream(videoId, fastStream)
+                    Result.success(fastStream)
+                } else {
+                    resolveViaNewPipeOrFallback(videoId)
+                }
+            } else {
+                resolveViaNewPipeOrFallback(videoId)
+            }
+        } catch (t: Throwable) {
+            Result.failure(mapException(t, "Stream unavailable"))
+        } finally {
+            inFlightStreams.remove(videoId, deferred)
+        }
+        deferred.complete(result)
+        result
+    }
+
+    private suspend fun resolveViaNewPipeOrFallback(videoId: String): Result<ResolvedAudioStream> {
+        val npAttempt = runCatching {
+            extractionMutex.withLock {
+                val extractor = ServiceList.YouTube.getStreamExtractor("https://www.youtube.com/watch?v=$videoId")
+                extractor.fetchPage()
+                val progressive = extractor.audioStreams.filter {
+                    !it.content.isNullOrBlank() && it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP
+                }
+                val best = selectBestAudioStream(progressive)
+                    ?: throw MusicSourceException.Unavailable("No playable audio streams found for track.")
+                buildResolvedStream(videoId, best)
+            }
+        }
+
+        val npStream = npAttempt.getOrNull()
+        if (npStream != null) {
+            cacheStream(videoId, npStream)
+            return Result.success(npStream)
+        }
+
+        val npErr = npAttempt.exceptionOrNull()
+        val mappedNpErr = mapException(npErr, "Stream unavailable")
+        if (mappedNpErr.isPermanent) {
+            return Result.failure(mappedNpErr)
+        }
+
+        // Last-chance direct InnerTube retry (e.g. if NewPipe hit a transient failure during forceRefresh)
+        val direct = ytMusicClient.resolveDirectAudioStream(videoId)
+        if (direct != null) {
+            val fallbackStream = ResolvedAudioStream(
+                trackId = videoId,
+                sourceId = id,
+                sourceName = displayName,
+                url = direct.url,
+                mimeType = direct.mimeType,
+                codec = direct.codec,
+                bitrateKbps = direct.bitrateKbps,
+                sampleRateHz = direct.sampleRateHz,
+                isLossless = false,
+                expiresAtMs = parseExpiresAtMs(direct.url),
+                headers = direct.headers
+            )
+            cacheStream(videoId, fallbackStream)
+            return Result.success(fallbackStream)
+        }
+
+        return Result.failure(mappedNpErr)
+    }
+
+    override fun invalidateStream(trackId: String) {
+        cleanVideoId(trackId)?.let { streamCache.remove(it) }
+    }
+
+    override suspend fun resolveUpNext(trackId: String): List<YtMusicItem> {
+        val videoId = cleanVideoId(trackId) ?: return emptyList()
+        return ytMusicClient.fetchUpNextQueue(videoId)
+    }
+
+    private fun cacheStream(videoId: String, stream: ResolvedAudioStream) {
+        if (streamCache.size >= 48) {
+            val now = System.currentTimeMillis()
+            streamCache.entries.removeAll { it.value.isExpired(now) }
+            if (streamCache.size >= 48) streamCache.clear()
+        }
+        streamCache[videoId] = stream
+        StreamTransportRegistry.declareHeaders(stream.url, stream.headers)
+    }
+
+    private fun buildResolvedStream(videoId: String, s: AudioStream): ResolvedAudioStream {
+        val fmt = s.format
+        val isM4a = fmt == MediaFormat.M4A
+        val codec = if (isM4a) "AAC" else "OPUS"
+        val mime = fmt?.mimeType ?: if (isM4a) "audio/mp4" else "audio/webm"
+        return ResolvedAudioStream(
+            trackId = videoId,
+            sourceId = id,
+            sourceName = displayName,
+            url = s.content,
+            mimeType = mime,
+            codec = codec,
+            bitrateKbps = s.averageBitrate.coerceAtLeast(64),
+            sampleRateHz = 48_000,
+            isLossless = false,
+            expiresAtMs = parseExpiresAtMs(s.content),
+            headers = emptyMap()
+        )
+    }
+
+    private fun sortAudioCandidates(streams: List<AudioStream>): List<AudioStream> =
+        streams.sortedByDescending { s ->
+            val bonus = if (s.format == MediaFormat.M4A) 20 else 0
+            s.averageBitrate + bonus
+        }
+
+    private fun selectBestAudioStream(streams: List<AudioStream>): AudioStream? =
+        sortAudioCandidates(streams).firstOrNull()
+
+    private fun parseExpiresAtMs(url: String): Long {
+        val parsedSec = url.toHttpUrlOrNull()?.queryParameter("expire")?.toLongOrNull()
+        val now = System.currentTimeMillis()
+        val defaultExpiry = now + DEFAULT_STREAM_TTL_MS
+        if (parsedSec == null || parsedSec <= 0L) return defaultExpiry
+        val urlExpiryMs = parsedSec * 1000L
+        return minOf(urlExpiryMs, defaultExpiry)
+    }
+
+    private fun mapException(err: Throwable?, fallbackMsg: String): MusicSourceException {
+        if (err is MusicSourceException) return err
+        return when (err) {
+            is ReCaptchaException -> MusicSourceException.RateLimited("YouTube Music rate-limited this request. Try again shortly.", err)
+            is AgeRestrictedContentException -> MusicSourceException.AgeRestricted("This track is age-restricted on YouTube.", err)
+            is GeographicRestrictionException, is UnsupportedContentInCountryException ->
+                MusicSourceException.GeoBlocked("This track is not available in your region.", err)
+            is PaidContentException, is YoutubeMusicPremiumContentException ->
+                MusicSourceException.Unavailable("This track requires YouTube Music Premium.", err)
+            is PrivateContentException, is AccountTerminatedException ->
+                MusicSourceException.Unavailable("This track is private or unavailable.", err)
+            is IOException -> MusicSourceException.Network("Network error: ${err.message ?: "connection failed"}", err)
+            else -> err?.cause?.takeIf { it !== err }?.let { mapException(it, fallbackMsg) }
+                ?: MusicSourceException.Unavailable(err?.message?.takeIf { it.isNotBlank() } ?: fallbackMsg, err)
+        }
+    }
+
+    private fun extractVideoId(url: String): String {
+        val qv = url.toHttpUrlOrNull()?.queryParameter("v")
+        if (!qv.isNullOrBlank()) return qv
+        return url.substringAfter("youtu.be/", "")
+            .substringBefore('?')
+            .trim()
+            .takeIf { it.length == 11 }
+            .orEmpty()
+    }
+
+    private fun cleanVideoId(raw: String): String? {
+        val cleaned = raw.removePrefix("ytmusic://").removePrefix("nivak-stream://ytmusic/").trim()
+        return cleaned.takeIf { VIDEO_ID_REGEX.matches(it) }
+    }
+
+    private fun bestNewPipeThumb(thumbs: List<org.schabi.newpipe.extractor.Image>): String? {
+        if (thumbs.isEmpty()) return null
+        // Prefer Googleusercontent square music art when available; otherwise highest width
+        val sorted = thumbs.sortedWith(
+            compareByDescending<org.schabi.newpipe.extractor.Image> {
+                it.url.contains("googleusercontent.com", true) || it.url.contains("ggpht.com", true)
+            }.thenByDescending { it.width }
+        )
+        val picked = sorted.firstOrNull()?.url ?: return null
+        return com.nivak.player.data.addons.BitChordParser.upgradeArtworkUrl(picked)
+    }
+
+    companion object {
+        const val SOURCE_ID = "builtin_ytmusic"
+        private const val DEFAULT_STREAM_TTL_MS = 2 * 60 * 60 * 1000L
+        private val VIDEO_ID_REGEX = Regex("""^[A-Za-z0-9_-]{11}$""")
+
+        @Volatile
+        private var initialized = false
+
+        fun ensureNewPipeInitialized() {
+            if (initialized) return
+            synchronized(this) {
+                if (!initialized) {
+                    NewPipe.init(NewPipeOkHttpDownloader())
+                    initialized = true
+                }
+            }
+        }
+    }
+}

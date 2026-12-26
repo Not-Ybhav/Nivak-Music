@@ -46,7 +46,8 @@ fun NivakContextMenu(
     actions: List<ContextMenuAction>,
     modifier: Modifier = Modifier,
     title: String = "Options",
-    anchorInRoot: Offset? = null
+    anchorInRoot: Offset? = null,
+    headerContent: (@Composable (dismissAnimated: () -> Unit) -> Unit)? = null
 ) {
     if (!expanded) return
     val tokens = NivakThemeTokens.colors
@@ -59,7 +60,7 @@ fun NivakContextMenu(
         title = title,
         centeredHeader = true,
         showCloseButton = false,
-        maxHeight = 520.dp,
+        maxHeight = 560.dp,
         anchorInRoot = anchorInRoot,
         onDismiss = onDismiss
     ) { dismissAnimated ->
@@ -68,6 +69,14 @@ fun NivakContextMenu(
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
         ) {
+            if (headerContent != null) {
+                headerContent(dismissAnimated)
+                HorizontalDivider(
+                    color = dividerColor,
+                    thickness = 0.6.dp,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                )
+            }
             actions.forEach { action ->
                 if (action.dividerBefore) {
                     HorizontalDivider(

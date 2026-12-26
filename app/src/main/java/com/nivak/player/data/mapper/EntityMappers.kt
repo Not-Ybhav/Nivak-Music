@@ -34,3 +34,35 @@ fun SongEntity.toDomain(): Song = Song(
     embeddedLyrics = embeddedLyrics,
     customLrcUri = customLrcUri
 )
+
+fun Song.toEntity(): SongEntity = SongEntity(
+    id = id,
+    title = title,
+    artist = artist,
+    album = album,
+    albumArtist = albumArtist,
+    albumId = albumId,
+    genre = genre,
+    year = year,
+    trackNumber = trackNumber,
+    durationMs = durationMs,
+    contentUri = contentUri,
+    artworkUri = artworkUri,
+    filePath = filePath,
+    folderPath = folderPath,
+    folderName = folderName,
+    fileSizeBytes = fileSizeBytes,
+    dateAddedSec = dateAddedSec,
+    codec = codec,
+    bitrateKbps = bitrateKbps,
+    sampleRateHz = sampleRateHz,
+    bitDepth = bitDepth,
+    isLossless = isLossless,
+    isLiked = isLiked,
+    isPinned = isPinned,
+    pinOrder = pinOrder,
+    playCount = playCount,
+    lastPlayedAt = lastPlayedAt,
+    embeddedLyrics = embeddedLyrics,
+    customLrcUri = customLrcUri
+)

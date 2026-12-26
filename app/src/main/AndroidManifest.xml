@@ -14,8 +14,14 @@
         android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
 
-    <!-- Playback notifications (Android 13+) -->
+    <!-- Playback & announcement notifications (Android 13+) -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <!-- In-app APK installer prompt permission (Android 8+) -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
+    <!-- Keep 3-hour announcement & update sync active across device restarts -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <!-- Background audio playback foreground service -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
@@ -83,6 +89,12 @@
                 <action android:name="android.media.browse.MediaBrowserService" />
             </intent-filter>
         </service>
+
+        <!-- Periodic 3-hour GitHub Release & Announcements check -->
+        <service
+            android:name=".data.updates.UpdateCheckJobService"
+            android:permission="android.permission.BIND_JOB_SERVICE"
+            android:exported="true" />
 
         <!-- Media button receiver for wired headset and Bluetooth hardware controls -->
         <receiver

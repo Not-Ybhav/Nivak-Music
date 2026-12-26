@@ -59,6 +59,7 @@ class AudioMetadataParser @Inject constructor() {
                             bitDepth = bd
                             if (calcBr > 0) bitrateKbps = calcBr
                         }
+                        embeddedLyrics = extractFlacLyricsFromStreamOrBytes(context, contentUri, filePath, headerBytes)
                     }
 
                     ext == "wav" || (startsWithAscii(headerBytes, "RIFF") && matchesAscii(headerBytes, 8, "WAVE")) -> {
@@ -70,12 +71,13 @@ class AudioMetadataParser @Inject constructor() {
                         }
                     }
 
-                    ext == "opus" || ext == "ogg" || startsWithAscii(headerBytes, "OggS") -> {
+                    ext == "opus" || ext == "ogg" || ext == "oga" || startsWithAscii(headerBytes, "OggS") -> {
                         parseOggHeader(headerBytes)?.let { (detectedCodec, sr, br) ->
                             codec = detectedCodec
                             if (sr > 0) sampleRateHz = sr
                             if (br > 0) bitrateKbps = br
                         }
+                        embeddedLyrics = parseOggVorbisLyrics(headerBytes)
                     }
 
                     ext == "m4a" || ext == "mp4" || ext == "alac" || matchesAscii(headerBytes, 4, "ftyp") -> {
@@ -86,13 +88,13 @@ class AudioMetadataParser @Inject constructor() {
                             codec = "AAC"
                         }
                         if (embeddedLyrics.isNullOrBlank()) {
-                            embeddedLyrics = parseMp4Lyrics(headerBytes)
+                            embeddedLyrics = extractMp4Lyrics(context, contentUri, filePath, headerBytes)
                         }
                     }
 
                     ext == "mp3" || startsWithAscii(headerBytes, "ID3") -> {
                         codec = "MP3"
-                        embeddedLyrics = parseId3Uslt(headerBytes)
+                        embeddedLyrics = parseId3Lyrics(headerBytes)
                     }
                 }
             }
@@ -174,6 +176,41 @@ class AudioMetadataParser @Inject constructor() {
             year = year,
             embeddedLyrics = embeddedLyrics?.trim()?.takeIf { it.isNotEmpty() }
         )
+    }
+
+    /**
+     * Extracts embedded lyrics directly from a local audio file (FLAC, MP3, M4A/ALAC, OGG, OPUS).
+     * Useful both during library scans and lazily for tracks scanned before this parser update.
+     */
+    fun extractEmbeddedLyrics(
+        context: Context,
+        contentUri: Uri,
+        filePath: String
+    ): String? = runCatching {
+        val ext = filePath.substringAfterLast('.', "").lowercase()
+        val headerBytes = openStream(context, contentUri, filePath)?.use { readUpTo(it, MAX_HEADER_READ_BYTES) }
+            ?: return@runCatching null
+        when {
+            ext == "flac" || startsWithAscii(headerBytes, "fLaC") ->
+                extractFlacLyricsFromStreamOrBytes(context, contentUri, filePath, headerBytes)
+            ext == "opus" || ext == "ogg" || ext == "oga" || startsWithAscii(headerBytes, "OggS") ->
+                parseOggVorbisLyrics(headerBytes)
+            ext == "m4a" || ext == "mp4" || ext == "alac" || matchesAscii(headerBytes, 4, "ftyp") ->
+                extractMp4Lyrics(context, contentUri, filePath, headerBytes)
+            ext == "mp3" || startsWithAscii(headerBytes, "ID3") ->
+                parseId3Lyrics(headerBytes)
+            else -> extractEmbeddedLyricsFromBytes(ext, headerBytes)
+        }?.trim()?.takeIf { it.isNotEmpty() }
+    }.getOrNull()
+
+    internal fun extractEmbeddedLyricsFromBytes(ext: String, bytes: ByteArray): String? {
+        return when {
+            ext == "flac" || startsWithAscii(bytes, "fLaC") -> parseFlacLyricsFromBytes(bytes)
+            ext == "opus" || ext == "ogg" || ext == "oga" || startsWithAscii(bytes, "OggS") -> parseOggVorbisLyrics(bytes)
+            ext == "m4a" || ext == "mp4" || ext == "alac" || matchesAscii(bytes, 4, "ftyp") -> parseMp4Lyrics(bytes)
+            ext == "mp3" || startsWithAscii(bytes, "ID3") -> parseId3Lyrics(bytes)
+            else -> null
+        }?.trim()?.takeIf { it.isNotEmpty() }
     }
 
     private fun openStream(context: Context, uri: Uri, path: String): InputStream? {
@@ -286,6 +323,153 @@ class AudioMetadataParser @Inject constructor() {
         return 16
     }
 
+    private fun extractFlacLyricsFromStreamOrBytes(
+        context: Context,
+        contentUri: Uri,
+        filePath: String,
+        headerBytes: ByteArray
+    ): String? {
+        parseFlacLyricsFromBytes(headerBytes)?.let { return it }
+        // If embedded cover art pushed VORBIS_COMMENT beyond MAX_HEADER_READ_BYTES, stream-walk FLAC blocks cleanly
+        return openStream(context, contentUri, filePath)?.use { stream ->
+            parseFlacLyricsFromStream(stream)
+        }
+    }
+
+    private fun parseFlacLyricsFromBytes(bytes: ByteArray): String? {
+        if (bytes.size < 8 || !startsWithAscii(bytes, "fLaC")) return null
+        var pos = 4
+        var isLast = false
+        while (!isLast && pos + 4 <= bytes.size) {
+            val header = bytes[pos].toInt() and 0xFF
+            isLast = (header and 0x80) != 0
+            val blockType = header and 0x7F
+            val blockLen = ((bytes[pos + 1].toInt() and 0xFF) shl 16) or
+                ((bytes[pos + 2].toInt() and 0xFF) shl 8) or
+                (bytes[pos + 3].toInt() and 0xFF)
+            pos += 4
+            if (blockLen < 0 || pos + blockLen > bytes.size) return null
+            if (blockType == 4) {
+                return parseVorbisCommentPayload(bytes, pos, blockLen)
+            }
+            pos += blockLen
+        }
+        return null
+    }
+
+    private fun parseFlacLyricsFromStream(stream: InputStream): String? {
+        val sig = ByteArray(4)
+        if (!readFully(stream, sig, 4) || !startsWithAscii(sig, "fLaC")) return null
+        val hdr = ByteArray(4)
+        var isLast = false
+        var visited = 0
+        while (!isLast && visited < 64 && readFully(stream, hdr, 4)) {
+            visited++
+            val flag = hdr[0].toInt() and 0xFF
+            isLast = (flag and 0x80) != 0
+            val blockType = flag and 0x7F
+            val blockLen = ((hdr[1].toInt() and 0xFF) shl 16) or
+                ((hdr[2].toInt() and 0xFF) shl 8) or
+                (hdr[3].toInt() and 0xFF)
+            if (blockLen < 0 || blockLen > 32 * 1024 * 1024) return null
+            if (blockType == 4 && blockLen <= 2 * 1024 * 1024) {
+                val payload = ByteArray(blockLen)
+                if (!readFully(stream, payload, blockLen)) return null
+                return parseVorbisCommentPayload(payload, 0, blockLen)
+            } else {
+                if (!skipFully(stream, blockLen.toLong())) return null
+            }
+        }
+        return null
+    }
+
+    private fun parseOggVorbisLyrics(bytes: ByteArray): String? {
+        val opusTagsMarker = "OpusTags".toByteArray(Charsets.US_ASCII)
+        val opusIdx = indexOfBytes(bytes, opusTagsMarker)
+        if (opusIdx >= 0 && opusIdx + 16 < bytes.size) {
+            return parseVorbisCommentPayload(bytes, opusIdx + 8, bytes.size - (opusIdx + 8))
+        }
+        val vorbisCommentMarker = byteArrayOf(
+            3,
+            'v'.code.toByte(), 'o'.code.toByte(), 'r'.code.toByte(),
+            'b'.code.toByte(), 'i'.code.toByte(), 's'.code.toByte()
+        )
+        val vcIdx = indexOfBytes(bytes, vorbisCommentMarker)
+        if (vcIdx >= 0 && vcIdx + 16 < bytes.size) {
+            return parseVorbisCommentPayload(bytes, vcIdx + 7, bytes.size - (vcIdx + 7))
+        }
+        return null
+    }
+
+    private fun parseVorbisCommentPayload(bytes: ByteArray, start: Int, maxLen: Int): String? {
+        val end = minOf(bytes.size, start + maxLen)
+        var off = start
+        if (off + 4 > end) return null
+        val vendorLen = ByteBuffer.wrap(bytes, off, 4).order(ByteOrder.LITTLE_ENDIAN).int
+        off += 4
+        if (vendorLen < 0 || off + vendorLen + 4 > end) return null
+        off += vendorLen
+        val count = ByteBuffer.wrap(bytes, off, 4).order(ByteOrder.LITTLE_ENDIAN).int
+        off += 4
+        if (count <= 0 || count > 2048) return null
+        var synced: String? = null
+        var standard: String? = null
+        var unsynced: String? = null
+        for (i in 0 until count) {
+            if (off + 4 > end) break
+            val itemLen = ByteBuffer.wrap(bytes, off, 4).order(ByteOrder.LITTLE_ENDIAN).int
+            off += 4
+            if (itemLen < 0 || off + itemLen > end) break
+            val comment = runCatching { String(bytes, off, itemLen, Charsets.UTF_8) }.getOrNull()
+            off += itemLen
+            if (comment != null) {
+                val eq = comment.indexOf('=')
+                if (eq > 0) {
+                    val key = comment.substring(0, eq).trim().uppercase()
+                    val valText = comment.substring(eq + 1).trim()
+                    if (valText.isNotEmpty()) {
+                        when (key) {
+                            "SYNCEDLYRICS" -> if (synced == null) synced = valText
+                            "LYRICS" -> if (standard == null) standard = valText
+                            "UNSYNCEDLYRICS" -> if (unsynced == null) unsynced = valText
+                        }
+                    }
+                }
+            }
+        }
+        return synced ?: standard ?: unsynced
+    }
+
+    private fun extractMp4Lyrics(
+        context: Context,
+        contentUri: Uri,
+        filePath: String,
+        headerBytes: ByteArray
+    ): String? {
+        parseMp4Lyrics(headerBytes)?.let { return it }
+        // Handle non-faststart M4A/MP4 files where `moov` + `©lyr` live near the end of the file
+        val file = File(filePath).takeIf { it.isFile && it.canRead() }
+        if (file != null && file.length() > MAX_HEADER_READ_BYTES) {
+            val tailBytes = runCatching {
+                java.io.RandomAccessFile(file, "r").use { raf ->
+                    val len = raf.length()
+                    val readLen = minOf(len, 768L * 1024L).toInt()
+                    raf.seek(len - readLen)
+                    ByteArray(readLen).also { raf.readFully(it) }
+                }
+            }.getOrNull()
+            if (tailBytes != null) {
+                parseMp4Lyrics(tailBytes)?.let { return it }
+            }
+        }
+        return runCatching {
+            openStream(context, contentUri, filePath)?.use { stream ->
+                val largeHead = readUpTo(stream, 1024 * 1024)
+                parseMp4Lyrics(largeHead)
+            }
+        }.getOrNull()
+    }
+
     private fun parseMp4Lyrics(bytes: ByteArray): String? {
         val lyrMarker = byteArrayOf(0xA9.toByte(), 'l'.code.toByte(), 'y'.code.toByte(), 'r'.code.toByte())
         val idx = indexOfBytes(bytes, lyrMarker)
@@ -299,7 +483,7 @@ class AudioMetadataParser @Inject constructor() {
         return if (textLen > 0) String(bytes, textStart, textLen, Charsets.UTF_8).trim() else null
     }
 
-    private fun parseId3Uslt(bytes: ByteArray): String? {
+    private fun parseId3Lyrics(bytes: ByteArray): String? {
         if (bytes.size < 20 || !startsWithAscii(bytes, "ID3")) return null
         val majorVersion = bytes[3].toInt() and 0xFF
         val tagSize = ((bytes[6].toInt() and 0x7F) shl 21) or
@@ -308,6 +492,7 @@ class AudioMetadataParser @Inject constructor() {
             (bytes[9].toInt() and 0x7F)
         val end = minOf(bytes.size, 10 + tagSize)
         var offset = 10
+        var usltFallback: String? = null
         while (offset + 10 <= end) {
             val frameId = String(bytes, offset, 4, Charsets.US_ASCII)
             if (frameId[0] == '\u0000') break
@@ -323,32 +508,86 @@ class AudioMetadataParser @Inject constructor() {
             if (frameId == "USLT") {
                 val payloadStart = offset + 10
                 val encoding = bytes[payloadStart].toInt() and 0xFF
-                val charset = when (encoding) {
-                    1, 2 -> Charsets.UTF_16
-                    3 -> Charsets.UTF_8
-                    else -> Charsets.ISO_8859_1
-                }
+                val charset = id3Charset(encoding)
                 // Skip 1 byte encoding + 3 bytes language + null-terminated content descriptor
                 var textOffset = payloadStart + 4
                 val frameEnd = payloadStart + frameSize
-                if (encoding == 1 || encoding == 2) {
-                    while (textOffset + 1 < frameEnd && !(bytes[textOffset] == 0.toByte() && bytes[textOffset + 1] == 0.toByte())) {
-                        textOffset += 2
-                    }
-                    textOffset += 2
-                } else {
-                    while (textOffset < frameEnd && bytes[textOffset] != 0.toByte()) {
-                        textOffset++
-                    }
-                    textOffset++
-                }
+                textOffset = skipNullTerminated(bytes, textOffset, frameEnd, encoding)
                 if (textOffset < frameEnd) {
-                    return decodeText(bytes, textOffset, frameEnd - textOffset, charset)
+                    val parsed = decodeText(bytes, textOffset, frameEnd - textOffset, charset)
+                    if (parsed.isNotBlank()) return parsed
+                }
+            } else if (frameId == "TXXX" && usltFallback == null) {
+                val payloadStart = offset + 10
+                val encoding = bytes[payloadStart].toInt() and 0xFF
+                val charset = id3Charset(encoding)
+                val frameEnd = payloadStart + frameSize
+                val descEnd = findNullTerminator(bytes, payloadStart + 1, frameEnd, encoding)
+                val desc = if (descEnd > payloadStart + 1) {
+                    decodeText(bytes, payloadStart + 1, descEnd - (payloadStart + 1), charset).trim().uppercase()
+                } else ""
+                if (desc == "LYRICS" || desc == "SYNCEDLYRICS" || desc == "UNSYNCEDLYRICS") {
+                    val valStart = skipNullTerminated(bytes, payloadStart + 1, frameEnd, encoding)
+                    if (valStart < frameEnd) {
+                        val parsed = decodeText(bytes, valStart, frameEnd - valStart, charset)
+                        if (parsed.isNotBlank()) usltFallback = parsed
+                    }
                 }
             }
             offset += 10 + frameSize
         }
-        return null
+        return usltFallback
+    }
+
+    private fun id3Charset(encoding: Int): Charset = when (encoding) {
+        1, 2 -> Charsets.UTF_16
+        3 -> Charsets.UTF_8
+        else -> Charsets.ISO_8859_1
+    }
+
+    private fun findNullTerminator(bytes: ByteArray, start: Int, end: Int, encoding: Int): Int {
+        var pos = start
+        if (encoding == 1 || encoding == 2) {
+            while (pos + 1 < end && !(bytes[pos] == 0.toByte() && bytes[pos + 1] == 0.toByte())) {
+                pos += 2
+            }
+        } else {
+            while (pos < end && bytes[pos] != 0.toByte()) {
+                pos++
+            }
+        }
+        return pos.coerceAtMost(end)
+    }
+
+    private fun skipNullTerminated(bytes: ByteArray, start: Int, end: Int, encoding: Int): Int {
+        val term = findNullTerminator(bytes, start, end, encoding)
+        return if (encoding == 1 || encoding == 2) minOf(term + 2, end) else minOf(term + 1, end)
+    }
+
+    private fun readFully(stream: InputStream, dest: ByteArray, len: Int): Boolean {
+        var off = 0
+        while (off < len) {
+            val r = stream.read(dest, off, len - off)
+            if (r <= 0) return false
+            off += r
+        }
+        return true
+    }
+
+    private fun skipFully(stream: InputStream, count: Long): Boolean {
+        var rem = count
+        val scratch = ByteArray(4096)
+        while (rem > 0L) {
+            val skipped = stream.skip(rem)
+            if (skipped > 0L) {
+                rem -= skipped
+            } else {
+                val r = stream.read(scratch, 0, minOf(rem, scratch.size.toLong()).toInt())
+                if (r <= 0) return false
+                rem -= r
+            }
+        }
+        return true
     }
 
     private fun decodeText(bytes: ByteArray, offset: Int, len: Int, charset: Charset): String {
@@ -384,7 +623,7 @@ class AudioMetadataParser @Inject constructor() {
     }
 
     companion object {
-        private const val MAX_HEADER_READ_BYTES = 256 * 1024 // 256 KB covers FLAC/WAV/OGG/ID3v2/MP4 headers cleanly
+        private const val MAX_HEADER_READ_BYTES = 512 * 1024 // 512 KB covers FLAC/WAV/OGG/ID3v2/MP4 headers cleanly
         private val ALAC_TAG = "alac".toByteArray(Charsets.US_ASCII)
     }
 }

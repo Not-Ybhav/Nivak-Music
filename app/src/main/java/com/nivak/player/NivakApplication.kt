@@ -10,6 +10,7 @@ import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
+import com.nivak.player.data.updates.PeriodicSyncScheduler
 import dagger.hilt.android.HiltAndroidApp
 import java.io.File
 import java.io.PrintWriter
@@ -51,11 +52,13 @@ class NivakApplication : Application(), ImageLoaderFactory {
         super.onCreate()
         CrashLogStore.install(this)
         createNotificationChannel()
+        PeriodicSyncScheduler.schedule(this)
     }
 
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
+            val nm = getSystemService(NotificationManager::class.java)
+            val playbackChannel = NotificationChannel(
                 PLAYBACK_CHANNEL_ID,
                 getString(R.string.notification_channel_name),
                 NotificationManager.IMPORTANCE_LOW
@@ -63,8 +66,17 @@ class NivakApplication : Application(), ImageLoaderFactory {
                 description = getString(R.string.notification_channel_desc)
                 setShowBadge(false)
             }
-            getSystemService(NotificationManager::class.java)
-                ?.createNotificationChannel(channel)
+            nm?.createNotificationChannel(playbackChannel)
+
+            val announcementsChannel = NotificationChannel(
+                ANNOUNCEMENTS_CHANNEL_ID,
+                "Announcements & Updates",
+                NotificationManager.IMPORTANCE_DEFAULT
+            ).apply {
+                description = "App announcements and release alerts from Nivak Player"
+                setShowBadge(true)
+            }
+            nm?.createNotificationChannel(announcementsChannel)
         }
     }
 
@@ -91,5 +103,6 @@ class NivakApplication : Application(), ImageLoaderFactory {
 
     companion object {
         const val PLAYBACK_CHANNEL_ID = "nivak_playback_channel"
+        const val ANNOUNCEMENTS_CHANNEL_ID = "nivak_announcements_channel"
     }
 }

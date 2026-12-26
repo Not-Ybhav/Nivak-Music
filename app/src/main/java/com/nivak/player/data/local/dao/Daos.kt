@@ -66,10 +66,13 @@ interface SongDao {
     @Query("UPDATE songs SET customLrcUri = :lrcUri WHERE id = :songId")
     suspend fun setCustomLrcUri(songId: Long, lrcUri: String?)
 
+    @Query("UPDATE songs SET embeddedLyrics = :embeddedLyrics WHERE id = :songId")
+    suspend fun setEmbeddedLyrics(songId: Long, embeddedLyrics: String?)
+
     @Query("DELETE FROM songs WHERE id = :songId")
     suspend fun deleteSongById(songId: Long)
 
-    @Query("DELETE FROM songs WHERE id NOT IN (:validIds)")
+    @Query("DELETE FROM songs WHERE id >= 0 AND id NOT IN (:validIds)")
     suspend fun deleteSongsNotIn(validIds: List<Long>)
 
     @Query("DELETE FROM songs")
@@ -162,14 +165,20 @@ interface PlaylistDao {
 
 @Dao
 interface SearchDao {
-    @Query("SELECT * FROM recent_searches ORDER BY timestamp DESC LIMIT 12")
+    @Query("SELECT * FROM recent_searches ORDER BY timestamp DESC LIMIT 25")
     fun observeRecentSearches(): Flow<List<RecentSearchEntity>>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertRecentSearch(entity: RecentSearchEntity)
 
-    @Query("DELETE FROM recent_searches WHERE query = :query")
+    @Query("DELETE FROM recent_searches WHERE LOWER(TRIM(query)) = LOWER(TRIM(:query))")
     suspend fun deleteRecentSearch(query: String)
+
+    @Transaction
+    suspend fun upsertUniqueRecentSearch(entity: RecentSearchEntity) {
+        deleteRecentSearch(entity.query)
+        upsertRecentSearch(entity)
+    }
 
     @Query("DELETE FROM recent_searches")
     suspend fun clearAllRecentSearches()

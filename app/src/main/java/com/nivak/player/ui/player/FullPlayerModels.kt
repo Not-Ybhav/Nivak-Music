@@ -1,15 +1,24 @@
 package com.nivak.player.ui.player
 
 import android.net.Uri
+import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.BoundsTransform
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionScope
+import androidx.compose.animation.core.spring
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import com.nivak.player.domain.model.AppSettings
 import com.nivak.player.domain.model.LyricsBackgroundMode
+import com.nivak.player.domain.model.LyricsProvider
 import com.nivak.player.domain.model.LyricsStyleMode
 import com.nivak.player.domain.model.MusicChangeTransition
 import com.nivak.player.domain.model.PlayerThemeStyle
@@ -29,13 +38,24 @@ data class PlayerSettings(
     val progressBarStyle: ProgressBarStyle,
     val musicChangeTransition: MusicChangeTransition,
     val animatedArtworkEnabled: Boolean,
+    val animatedArtworkOnMobileData: Boolean = false,
+    val spotifyCanvasEnabled: Boolean = false,
+    val spotifyCanvasPrioritize: Boolean = false,
+    val spotifyCanvasAutoHideControls: Boolean = true,
     val blurUnfocusedLyrics: Boolean,
     val lyricsOffsetMs: Int,
     val reducedEffects: Boolean,
     val liveBackground: Boolean,
     val wordSyncEnabled: Boolean,
-    val autoMixEnabled: Boolean = false
-)
+    val autoMixEnabled: Boolean = false,
+    val dspSettings: AppSettings? = null,
+    val equalizerPresetNames: List<String> = emptyList(),
+    val downloadingSongKeys: Set<String> = emptySet(),
+    val downloadedSongKeys: Set<String> = emptySet()
+) {
+    val anyMotionArtworkEnabled: Boolean
+        get() = animatedArtworkEnabled || spotifyCanvasEnabled
+}
 
 /**
  * Stable bundle of callbacks invoked by [FullPlayerScreen] and its child composables.
@@ -48,6 +68,8 @@ data class PlayerActions(
     val onSelectLyricsBackgroundMode: (LyricsBackgroundMode) -> Unit,
     val onAdjustLyricsOffsetMs: (Int) -> Unit,
     val onMinimize: () -> Unit,
+    val onMinimizeDragDelta: (Float) -> Unit = {},
+    val onMinimizeDragEnd: (Float) -> Unit = {},
     val onPlayPause: () -> Unit,
     val onNext: () -> Unit,
     val onPrevious: () -> Unit,
@@ -56,6 +78,9 @@ data class PlayerActions(
     val onCycleRepeat: () -> Unit,
     val onSetRepeatMode: (RepeatModeState) -> Unit = {},
     val onToggleLike: (Long) -> Unit,
+    val onDownloadCurrentSong: (Song) -> Unit = {},
+    val onRevertToOriginalStream: (Song) -> Unit = {},
+    val onRevertToOriginalThumbnail: (Song) -> Unit = {},
     val onPlayNext: (Song) -> Unit,
     val onAddToQueue: (Song) -> Unit,
     val onAddToPlaylist: (Song) -> Unit,
@@ -71,6 +96,8 @@ data class PlayerActions(
     val onCancelSleepTimer: () -> Unit,
     val onImportLrc: (Uri) -> Unit,
     val onRefreshLyricsFromLrcLib: () -> Unit,
+    val onSelectLyricsSource: (LyricsProvider?) -> Unit = {},
+    val onSelectAudioOutputDevice: (Int?) -> Unit = {},
     val onSongDeletedFromSystem: (Long) -> Unit,
     val onDeleteSongLegacy: (Song) -> Unit,
     val onShowMessage: (String) -> Unit
@@ -86,19 +113,24 @@ class FullPlayerUiState {
     var showLyrics by mutableStateOf(false)
     var showQueueSheet by mutableStateOf(false)
     var showSleepTimer by mutableStateOf(false)
+    var showAudioOutput by mutableStateOf(false)
+    var showAudioPipeline by mutableStateOf(false)
     var showThemePicker by mutableStateOf(false)
     var showDeleteConfirm by mutableStateOf(false)
     var showRemainingTime by mutableStateOf(true)
     var expandedArtModal by mutableStateOf(false)
+    var hasActiveCanvas by mutableStateOf(false)
     var verticalDragOffset by mutableStateOf(0f)
     var isSeeking by mutableStateOf(false)
     var seekSliderValue by mutableStateOf(0f)
     var menuAnchorInRoot by mutableStateOf<Offset?>(null)
     var queueAnchorInRoot by mutableStateOf<Offset?>(null)
     var sleepTimerAnchorInRoot by mutableStateOf<Offset?>(null)
+    var audioOutputAnchorInRoot by mutableStateOf<Offset?>(null)
+    var audioPipelineAnchorInRoot by mutableStateOf<Offset?>(null)
 
     val anyModalOpen: Boolean
-        get() = showQueueSheet || menuExpanded || showSleepTimer
+        get() = showQueueSheet || menuExpanded || showSleepTimer || showAudioOutput || showAudioPipeline
 
     fun startSeek(value: Float) {
         isSeeking = true
@@ -125,3 +157,42 @@ internal data class PlayerInkPalette(
     val playBtnFg: androidx.compose.ui.graphics.Color,
     val activeTint: androidx.compose.ui.graphics.Color
 )
+
+@OptIn(ExperimentalSharedTransitionApi::class)
+val LocalSharedTransitionScope = compositionLocalOf<SharedTransitionScope?> { null }
+
+val LocalPlayerAnimatedScope = compositionLocalOf<AnimatedVisibilityScope?> { null }
+
+@OptIn(ExperimentalSharedTransitionApi::class)
+val PlayerLyricsBoundsTransform: BoundsTransform = BoundsTransform { _, _ ->
+    spring(dampingRatio = 0.86f, stiffness = 360f)
+}
+
+@OptIn(ExperimentalSharedTransitionApi::class)
+@Composable
+fun Modifier.playerSharedBounds(key: String): Modifier {
+    val sharedScope = LocalSharedTransitionScope.current ?: return this
+    val animatedScope = LocalPlayerAnimatedScope.current ?: return this
+    return with(sharedScope) {
+        this@playerSharedBounds.sharedBounds(
+            sharedContentState = rememberSharedContentState(key = key),
+            animatedVisibilityScope = animatedScope,
+            boundsTransform = PlayerLyricsBoundsTransform,
+            resizeMode = SharedTransitionScope.ResizeMode.ScaleToBounds()
+        )
+    }
+}
+
+@OptIn(ExperimentalSharedTransitionApi::class)
+@Composable
+fun Modifier.playerSharedElement(key: String): Modifier {
+    val sharedScope = LocalSharedTransitionScope.current ?: return this
+    val animatedScope = LocalPlayerAnimatedScope.current ?: return this
+    return with(sharedScope) {
+        this@playerSharedElement.sharedElement(
+            state = rememberSharedContentState(key = key),
+            animatedVisibilityScope = animatedScope,
+            boundsTransform = PlayerLyricsBoundsTransform
+        )
+    }
+}

@@ -18,7 +18,9 @@
 -keepclassmembers class org.drinkless.tdlib.** { *; }
 -dontwarn org.drinkless.tdlib.**
 
-# QuickJS-KT (on-device .sflx extension runtime)
--keep class com.dokar.quickjs.** { *; }
--keepclassmembers class com.dokar.quickjs.** { *; }
--dontwarn com.dokar.quickjs.**
+# NewPipeExtractor + Mozilla Rhino (release R8 desktop JDK stubs)
+-keep class org.schabi.newpipe.** { *; }
+-keep class org.mozilla.javascript.** { *; }
+-dontwarn org.mozilla.javascript.**
+-dontwarn java.beans.**
+-dontwarn javax.script.**

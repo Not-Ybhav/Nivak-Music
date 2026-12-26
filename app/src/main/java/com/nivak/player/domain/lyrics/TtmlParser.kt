@@ -32,21 +32,71 @@ object TtmlParser {
             val words = mutableListOf<LyricWord>()
             val spanMatches = SPAN_TAG.findAll(inner).toList()
 
+            val wordBuf = StringBuilder()
+            var wordStart = -1L
+            var wordEnd = -1L
+            var prevSpanEndIdx = 0
+            var prevEndedWithWhitespace = true
+
+            fun flushCurrentWord() {
+                val flushed = wordBuf.toString().trim()
+                if (flushed.isNotEmpty() && wordStart >= 0L) {
+                    words.add(
+                        LyricWord(
+                            startMs = wordStart,
+                            endMs = wordEnd.coerceAtLeast(wordStart + 60L),
+                            text = flushed
+                        )
+                    )
+                }
+                wordBuf.clear()
+                wordStart = -1L
+                wordEnd = -1L
+            }
+
             for (span in spanMatches) {
                 val sAttrs = span.groupValues[1]
                 // Skip nested background vocal container tags to avoid duplicate word text
                 if (ROLE_BG.containsMatchIn(sAttrs) && span.groupValues[2].contains("<span", ignoreCase = true)) {
                     continue
                 }
-                val rawWordText = decodeEntities(STRIP_TAGS.replace(span.groupValues[2], "")).trim()
-                if (rawWordText.isEmpty()) continue
+                val rawDecoded = decodeEntities(STRIP_TAGS.replace(span.groupValues[2], ""))
+                val rawWordText = rawDecoded.trim()
+                val gapRaw = if (span.range.first >= prevSpanEndIdx) {
+                    decodeEntities(STRIP_TAGS.replace(inner.substring(prevSpanEndIdx, span.range.first), ""))
+                } else ""
+                val hasGapWhitespace = gapRaw.any { it.isWhitespace() }
+                val leadingWhitespace = rawDecoded.firstOrNull()?.isWhitespace() == true
+                val trailingWhitespace = rawDecoded.lastOrNull()?.isWhitespace() == true
+
+                prevSpanEndIdx = span.range.last + 1
+
+                if (rawWordText.isEmpty()) {
+                    if (rawDecoded.any { it.isWhitespace() }) {
+                        flushCurrentWord()
+                        prevEndedWithWhitespace = true
+                    }
+                    continue
+                }
+
                 val wStart = BEGIN_ATTR.find(sAttrs)?.groupValues?.getOrNull(1)?.let(::parseTimeMs)
                 val wEnd = END_ATTR.find(sAttrs)?.groupValues?.getOrNull(1)?.let(::parseTimeMs)
                 if (wStart != null) {
                     val safeEnd = (wEnd ?: (wStart + 420L)).coerceAtLeast(wStart + 60L)
-                    words.add(LyricWord(startMs = wStart, endMs = safeEnd, text = rawWordText))
+                    val startsNewWord = wordBuf.isEmpty() || prevEndedWithWhitespace || hasGapWhitespace || leadingWhitespace
+                    if (startsNewWord && wordBuf.isNotEmpty()) {
+                        flushCurrentWord()
+                    }
+                    if (wordStart < 0L) wordStart = wStart
+                    wordBuf.append(rawWordText)
+                    wordEnd = maxOf(wordEnd, safeEnd)
+                    prevEndedWithWhitespace = trailingWhitespace
+                    if (trailingWhitespace) {
+                        flushCurrentWord()
+                    }
                 }
             }
+            flushCurrentWord()
 
             val fullLineText = decodeEntities(STRIP_TAGS.replace(inner, " "))
                 .replace(Regex("\\s+"), " ")

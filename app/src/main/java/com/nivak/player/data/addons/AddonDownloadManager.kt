@@ -25,6 +25,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.OutputStream
@@ -36,16 +37,23 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Downloads single tracks or entire albums fetched via addons directly into the user's
- * chosen SAF custom folder (`OpenDocumentTree`) — or `Music/NivakDownloads` by default —
- * and automatically rescans the local library when completed.
+ * Bulletproof audio downloader for BitChord HTTP addons:
+ *  - Sniffs actual opening bytes (`fLaC`, `ftyp`, `ID3`/MPEG, `RIFF..WAVE`, `OggS`, `WebM`,
+ *    `ADTS`, `#EXTM3U`, `<MPD`) just like BitChord's `Downloader.sniff()` so mislabelled manifests
+ *    never produce broken `.flac` files.
+ *  - Handles cross-protocol HTTP <-> HTTPS redirects cleanly up to 6 hops.
+ *  - Downloads progressive files directly AND supports unencrypted HLS / single-rep DASH segment
+ *    concatenation (pure Kotlin, refuses DRM/ContentProtection honestly).
+ *  - Fixes SAF `DocumentFile.createFile()` double-extension bugs & MediaStore collisions.
+ *  - Embeds cover art, metadata, and word-synced lyrics via [AudioMetadataTagger] + writes sidecar
+ *    `.lrc` + rescans library so tracks immediately appear under **Library → Artists**.
  */
 @Singleton
 class AddonDownloadManager @Inject constructor(
     @ApplicationContext private val context: Context,
     private val addonClient: AddonClient,
     private val addonRepository: AddonRepository,
-    private val sflxRuntime: SflxRuntimeEngine,
+    private val audioMetadataTagger: AudioMetadataTagger,
     private val settingsDataStore: SettingsDataStore,
     private val musicRepository: MusicRepository
 ) {
@@ -56,58 +64,51 @@ class AddonDownloadManager @Inject constructor(
     private val _tasks = MutableStateFlow<List<AddonDownloadTask>>(emptyList())
     val tasks: StateFlow<List<AddonDownloadTask>> = _tasks.asStateFlow()
 
-    fun enqueueTrack(addon: InstalledAddon, track: AddonSearchTrack, format: AddonFormatOption) {
+    fun enqueueTrack(track: AddonSearchTrack) {
+        val songKey = BitChordParser.encodeSongRef(track.addonId, track.trackId)
+        val existing = _tasks.value.firstOrNull {
+            it.songKey == songKey && (it.status == AddonDownloadStatus.QUEUED || it.status == AddonDownloadStatus.DOWNLOADING)
+        }
+        if (existing != null) return
+
         val task = AddonDownloadTask(
             id = UUID.randomUUID().toString(),
-            addonId = addon.id,
-            addonName = addon.displayName,
-            track = track,
-            format = format
+            songKey = songKey,
+            addonId = track.addonId,
+            addonName = track.addonName,
+            title = track.title,
+            artist = track.artist,
+            album = track.album,
+            artworkUrl = track.artworkUrl,
+            durationMs = track.durationMs,
+            trackId = track.trackId,
+            formatLabel = track.qualityBadge.ifBlank { "Highest Quality" }
         )
         _tasks.update { listOf(task) + it }
-        launchTask(task, addon, triggerScanWhenDone = true)
-    }
-
-    fun enqueueAlbum(addon: InstalledAddon, albumDetails: AddonAlbumDetails, format: AddonFormatOption) {
-        if (albumDetails.tracks.isEmpty()) return
-        val newTasks = albumDetails.tracks.mapIndexed { idx, t ->
-            val withAlbum = t.copy(
-                album = t.album.ifBlank { albumDetails.album.title },
-                artist = t.artist.ifBlank { albumDetails.album.artist },
-                trackNumber = if (t.trackNumber > 0) t.trackNumber else idx + 1
-            )
-            AddonDownloadTask(
-                id = UUID.randomUUID().toString(),
-                addonId = addon.id,
-                addonName = addon.displayName,
-                track = withAlbum,
-                format = format
-            )
-        }
-        _tasks.update { newTasks + it }
-        val remaining = java.util.concurrent.atomic.AtomicInteger(newTasks.size)
-        newTasks.forEach { task ->
-            launchTask(task, addon, triggerScanWhenDone = false) {
-                if (remaining.decrementAndGet() == 0) {
-                    scope.launch { runCatching { musicRepository.scanLibrary(forceFullRescan = false) } }
-                }
-            }
-        }
+        launchTask(task, track)
     }
 
     fun cancelTask(taskId: String) {
-        _tasks.value.firstOrNull { it.id == taskId }?.let { sflxRuntime.cancelDownload(it.addonId) }
         activeJobs.remove(taskId)?.cancel()
-        updateTask(taskId) { it.copy(status = AddonDownloadStatus.CANCELLED) }
+        updateTask(taskId) { it.copy(status = AddonDownloadStatus.CANCELLED, statusNote = "") }
     }
 
-    fun retryTask(taskId: String, addons: List<InstalledAddon>) {
+    fun retryTask(taskId: String) {
         val existing = _tasks.value.firstOrNull { it.id == taskId } ?: return
-        val addon = addons.firstOrNull { it.id == existing.addonId } ?: return
+        val track = AddonSearchTrack(
+            addonId = existing.addonId,
+            addonName = existing.addonName,
+            trackId = existing.trackId,
+            title = existing.title,
+            artist = existing.artist,
+            album = existing.album,
+            durationSec = (existing.durationMs / 1000L).toInt(),
+            artworkUrl = existing.artworkUrl
+        )
         updateTask(taskId) {
-            it.copy(status = AddonDownloadStatus.QUEUED, bytesDownloaded = 0L, errorMessage = null)
+            it.copy(status = AddonDownloadStatus.QUEUED, statusNote = "", bytesDownloaded = 0L, errorMessage = null)
         }
-        launchTask(existing, addon, triggerScanWhenDone = true)
+        launchTask(existing, track)
     }
 
     fun clearFinished() {
@@ -116,153 +117,469 @@ class AddonDownloadManager @Inject constructor(
         }
     }
 
-    private fun launchTask(
-        task: AddonDownloadTask,
-        addon: InstalledAddon,
-        triggerScanWhenDone: Boolean,
-        onFinally: (() -> Unit)? = null
-    ) {
+    private fun launchTask(task: AddonDownloadTask, track: AddonSearchTrack) {
         val job = scope.launch {
             semaphore.withPermit {
                 try {
-                    updateTask(task.id) { it.copy(status = AddonDownloadStatus.DOWNLOADING, errorMessage = null) }
-                    val savedPath = if (addon.sourceType == AddonSourceType.SFLX_MANIFEST && addon.bridgeUrl.isBlank()) {
-                        downloadViaSflxRuntime(task, addon)
-                    } else {
-                        val resolved = when (val r = addonClient.resolveDownload(addon, task.track, task.format)) {
-                            is AddonResult.Success -> r.data
-                            is AddonResult.Error -> error(r.message)
-                        }
-                        streamToDestination(task, resolved)
+                    updateTask(task.id) {
+                        it.copy(status = AddonDownloadStatus.DOWNLOADING, statusNote = "Finding highest quality file…", errorMessage = null)
                     }
+                    val settings = settingsDataStore.settings.first()
+                    val candidates = addonClient.resolveDownloadCandidates(
+                        orderedAddons = addonRepository.addons.value,
+                        track = track,
+                        toleranceSec = settings.addonTrackLengthToleranceSec
+                    )
+                    if (candidates.isEmpty()) {
+                        error("No enabled download source found a matching track for \"${track.title}\".")
+                    }
+
+                    // Pass 1: prefer real progressive audio files (FLAC/M4A/MP3/WAV/OGG) over HLS/DASH manifests
+                    var savedResult: String? = null
+                    var lastErr = "Download failed"
+                    val manifestFallbacks = mutableListOf<Pair<AddonSearchTrack, AddonResolvedStream>>()
+
+                    for ((matchedTrack, stream) in candidates) {
+                        val probe = probeUrl(stream.url, stream.codec)
+                        when (probe) {
+                            is ProbeResult.Manifest -> {
+                                manifestFallbacks.add(matchedTrack to stream.copy(transport = if (probe.isDash) "dash" else "hls"))
+                            }
+                            is ProbeResult.AudioFile -> {
+                                val ext = probe.ext
+                                val mime = probe.mime
+                                val fmtLabel = stream.qualitySummary.ifBlank { ext.uppercase() }
+                                updateTask(task.id) {
+                                    it.copy(
+                                        addonName = stream.addonName,
+                                        formatLabel = fmtLabel,
+                                        totalBytes = probe.totalBytes ?: 0L,
+                                        statusNote = "Downloading from ${stream.addonName}…"
+                                    )
+                                }
+                                val dlRes = runCatching {
+                                    downloadProgressiveAndSave(task, matchedTrack, stream, ext, mime)
+                                }
+                                dlRes.onSuccess { path -> savedResult = path }
+                                    .onFailure { err -> lastErr = err.message ?: "Download failed" }
+                                if (savedResult != null) break
+                            }
+                            null -> {
+                                // Probe inconclusive (server may block Range); still try direct GET
+                                val ext = BitChordParser.extensionForStream(stream)
+                                val mime = BitChordParser.mimeTypeForExtension(ext)
+                                updateTask(task.id) {
+                                    it.copy(
+                                        addonName = stream.addonName,
+                                        formatLabel = stream.qualitySummary.ifBlank { ext.uppercase() },
+                                        statusNote = "Downloading from ${stream.addonName}…"
+                                    )
+                                }
+                                val dlRes = runCatching {
+                                    downloadProgressiveAndSave(task, matchedTrack, stream, ext, mime)
+                                }
+                                dlRes.onSuccess { path -> savedResult = path }
+                                    .onFailure { err -> lastErr = err.message ?: "Download failed" }
+                                if (savedResult != null) break
+                            }
+                        }
+                        if (savedResult != null) break
+                    }
+
+                    // Pass 2: if no progressive file was available, download unencrypted HLS/DASH segments!
+                    if (savedResult == null && manifestFallbacks.isNotEmpty()) {
+                        for ((matchedTrack, stream) in manifestFallbacks) {
+                            updateTask(task.id) {
+                                it.copy(
+                                    addonName = stream.addonName,
+                                    formatLabel = stream.qualitySummary.ifBlank { stream.transport?.uppercase().orEmpty() },
+                                    statusNote = "Downloading ${stream.transport?.uppercase() ?: "stream"} segments…"
+                                )
+                            }
+                            val dlRes = runCatching {
+                                if (stream.transport == "dash") {
+                                    downloadDashAndSave(task, matchedTrack, stream)
+                                } else {
+                                    downloadHlsAndSave(task, matchedTrack, stream)
+                                }
+                            }
+                            dlRes.onSuccess { path -> savedResult = path }
+                                .onFailure { err -> lastErr = err.message ?: "Segment download failed" }
+                            if (savedResult != null) break
+                        }
+                    }
+
+                    val finalPath = savedResult ?: error(lastErr)
                     updateTask(task.id) {
                         it.copy(
                             status = AddonDownloadStatus.COMPLETED,
-                            savedLocation = savedPath,
+                            statusNote = "Saved with artwork & lyrics",
+                            savedLocation = finalPath,
                             totalBytes = if (it.totalBytes > 0L) it.totalBytes else it.bytesDownloaded
                         )
                     }
-                    if (triggerScanWhenDone) {
-                        runCatching { musicRepository.scanLibrary(forceFullRescan = false) }
-                    }
+                    runCatching { musicRepository.scanLibrary(forceFullRescan = false) }
                 } catch (_: CancellationException) {
-                    updateTask(task.id) { it.copy(status = AddonDownloadStatus.CANCELLED) }
+                    updateTask(task.id) { it.copy(status = AddonDownloadStatus.CANCELLED, statusNote = "") }
                 } catch (e: Throwable) {
+                    val msg = e.message?.trim()?.takeIf { it.isNotBlank() && !it.equals("null", true) } ?: "Download failed"
                     updateTask(task.id) {
-                        it.copy(
-                            status = AddonDownloadStatus.FAILED,
-                            errorMessage = e.message ?: "Download failed"
-                        )
+                        it.copy(status = AddonDownloadStatus.FAILED, statusNote = "", errorMessage = msg)
                     }
                 } finally {
                     activeJobs.remove(task.id)
-                    onFinally?.invoke()
                 }
             }
         }
         activeJobs[task.id] = job
     }
 
-    private suspend fun downloadViaSflxRuntime(
+    private suspend fun downloadProgressiveAndSave(
         task: AddonDownloadTask,
-        addon: InstalledAddon
+        track: AddonSearchTrack,
+        stream: AddonResolvedStream,
+        initialExt: String,
+        initialMime: String
     ): String = withContext(Dispatchers.IO) {
-        val script = addonRepository.ensureScriptCached(addon)
-            ?: error("Could not load extension script (index.js) for ${addon.displayName}.")
         val tmpDir = File(context.cacheDir, "addon_tmp").apply { mkdirs() }
-        val guessedExt = task.format.containerExt.takeIf { it.isNotBlank() && it != "bin" }
-            ?: if (task.format.isLossless) "flac" else "m4a"
-        val tmpFile = File(tmpDir, "${task.id}.$guessedExt")
+        val tmpFile = File(tmpDir, "${task.id}.$initialExt")
+        val conn = openWithRedirects(stream.url, timeoutMs = 45_000, extraHeaders = emptyMap())
         try {
-            val res = sflxRuntime.downloadTrack(
-                addon = addon,
-                scriptFile = script,
-                track = task.track,
-                format = task.format,
-                outputFile = tmpFile
-            ) { frac ->
-                val estTotal = if (task.format.estimatedSizeBytes > 0L) task.format.estimatedSizeBytes else 100L
-                updateTask(task.id) {
-                    it.copy(
-                        bytesDownloaded = (frac.coerceIn(0f, 1f) * estTotal).toLong(),
-                        totalBytes = estTotal
-                    )
+            val code = conn.responseCode
+            if (code !in 200..299) error("Download HTTP $code")
+            val total = conn.contentLengthLong.takeIf { it > 0L } ?: 0L
+            updateTask(task.id) { it.copy(totalBytes = total) }
+
+            FileOutputStream(tmpFile).use { out -> copyWithProgress(task.id, conn, out) }
+            if (tmpFile.length() <= 0L) error("Server sent an empty file.")
+
+            // Re-sniff actual downloaded file header in case server returned manifest on 200 OK
+            val head = tmpFile.inputStream().use { inp ->
+                val b = ByteArray(512)
+                val r = inp.read(b)
+                if (r > 0) b.copyOf(r) else ByteArray(0)
+            }
+            val sniffed = sniffBytes(head, conn.contentType.orEmpty(), stream.codec, tmpFile.length())
+            if (sniffed is ProbeResult.Manifest) {
+                error("Server returned a streaming manifest (${if (sniffed.isDash) "DASH" else "HLS"}) instead of raw audio.")
+            }
+
+            val finalExt = (sniffed as? ProbeResult.AudioFile)?.ext ?: initialExt
+            val finalMime = (sniffed as? ProbeResult.AudioFile)?.mime ?: initialMime
+            val targetFile = if (finalExt != tmpFile.extension) {
+                val renamed = File(tmpDir, "${task.id}.$finalExt")
+                if (tmpFile.renameTo(renamed)) renamed else tmpFile
+            } else tmpFile
+
+            tagAndPersist(task, track, targetFile, finalExt, finalMime)
+        } catch (e: Throwable) {
+            runCatching { tmpFile.delete() }
+            throw e
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private suspend fun downloadHlsAndSave(
+        task: AddonDownloadTask,
+        track: AddonSearchTrack,
+        stream: AddonResolvedStream
+    ): String = withContext(Dispatchers.IO) {
+        val manifestConn = openWithRedirects(stream.url, timeoutMs = 20_000, extraHeaders = emptyMap())
+        val playlistUrl = manifestConn.url.toString()
+        val playlistText = try {
+            if (manifestConn.responseCode !in 200..299) error("HLS HTTP ${manifestConn.responseCode}")
+            manifestConn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        } finally {
+            manifestConn.disconnect()
+        }
+
+        if (playlistText.contains("#EXT-X-KEY", ignoreCase = true) && !playlistText.contains("METHOD=NONE", ignoreCase = true)) {
+            error("HLS stream is encrypted (DRM) and cannot be saved.")
+        }
+
+        // Handle master playlist -> pick highest bandwidth variant
+        var mediaUrl = playlistUrl
+        var mediaText = playlistText
+        if (playlistText.contains("#EXT-X-STREAM-INF", ignoreCase = true)) {
+            val lines = playlistText.lines()
+            var bestBw = -1L
+            var bestUri: String? = null
+            for (i in lines.indices) {
+                val line = lines[i].trim()
+                if (line.startsWith("#EXT-X-STREAM-INF")) {
+                    val bw = Regex("""BANDWIDTH=(\d+)""").find(line)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
+                    val nextLine = lines.drop(i + 1).firstOrNull { it.isNotBlank() && !it.startsWith("#") }?.trim()
+                    if (nextLine != null && bw >= bestBw) {
+                        bestBw = bw
+                        bestUri = URL(URL(playlistUrl), nextLine).toString()
+                    }
                 }
             }
-            val downloaded = when (res) {
-                is AddonResult.Success -> res.data
-                is AddonResult.Error -> error(res.message)
+            mediaUrl = bestUri ?: error("No playable HLS audio variant found.")
+            val subConn = openWithRedirects(mediaUrl, timeoutMs = 20_000, extraHeaders = emptyMap())
+            mediaText = try {
+                if (subConn.responseCode !in 200..299) error("HLS variant HTTP ${subConn.responseCode}")
+                subConn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            } finally {
+                subConn.disconnect()
             }
-            val actualFile = downloaded.file
-            val actualSize = actualFile.length()
-            updateTask(task.id) { it.copy(bytesDownloaded = actualSize, totalBytes = actualSize) }
-            val ext = actualFile.extension.lowercase().ifBlank { guessedExt }
-            val mime = AddonParser.mimeTypeForExtension(ext)
-            val saved = writeFileToDestination(
-                task = task,
-                ext = ext,
-                mime = mime,
-                suggestedFileName = null
-            ) { out ->
-                actualFile.inputStream().use { input -> input.copyTo(out, 16 * 1024) }
+        }
+
+        if (mediaText.contains("#EXT-X-KEY", ignoreCase = true) && !mediaText.contains("METHOD=NONE", ignoreCase = true)) {
+            error("HLS stream is encrypted (DRM) and cannot be saved.")
+        }
+
+        val initUri = Regex("""#EXT-X-MAP:URI="([^"]+)"""").find(mediaText)?.groupValues?.get(1)
+            ?.let { URL(URL(mediaUrl), it).toString() }
+        val segments = mediaText.lines()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !it.startsWith("#") }
+            .map { URL(URL(mediaUrl), it).toString() }
+        if (segments.isEmpty()) error("HLS playlist contains no audio segments.")
+
+        val allUrls = buildList {
+            if (initUri != null) add(initUri)
+            addAll(segments)
+        }
+        downloadSegmentsAndSave(task, track, stream, allUrls)
+    }
+
+    private suspend fun downloadDashAndSave(
+        task: AddonDownloadTask,
+        track: AddonSearchTrack,
+        stream: AddonResolvedStream
+    ): String = withContext(Dispatchers.IO) {
+        val mpdConn = openWithRedirects(stream.url, timeoutMs = 20_000, extraHeaders = emptyMap())
+        val baseUrl = mpdConn.url.toString()
+        val mpd = try {
+            if (mpdConn.responseCode !in 200..299) error("DASH HTTP ${mpdConn.responseCode}")
+            mpdConn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        } finally {
+            mpdConn.disconnect()
+        }
+        if (mpd.contains("<ContentProtection", ignoreCase = true)) {
+            error("DASH stream is DRM-protected and cannot be saved.")
+        }
+        // Check if MPD actually wraps an HLS playlist
+        if (mpd.trimStart().startsWith("#EXTM3U")) {
+            return@withContext downloadHlsAndSave(task, track, stream.copy(transport = "hls"))
+        }
+
+        val mpdBase = Regex("""<BaseURL>([^<]+)</BaseURL>""").find(mpd)?.groupValues?.get(1)
+            ?.let { URL(URL(baseUrl), it.trim()).toString() } ?: baseUrl
+
+        val segTemplate = Regex("""<SegmentTemplate([^>]+)>""").find(mpd)?.groupValues?.get(1)
+            ?: Regex("""<SegmentTemplate([^>]+)/>""").find(mpd)?.groupValues?.get(1)
+        if (segTemplate == null) {
+            // Single-file BaseURL DASH (common on Tidal/Qobuz Hi-Res)
+            if (mpdBase != baseUrl) {
+                return@withContext downloadProgressiveAndSave(
+                    task, track, stream.copy(url = mpdBase, transport = null),
+                    if (stream.isLossless) "flac" else "m4a",
+                    if (stream.isLossless) "audio/flac" else "audio/mp4"
+                )
+            }
+            error("Unsupported DASH manifest structure.")
+        }
+
+        val initTmpl = Regex("""initialization="([^"]+)"""").find(segTemplate)?.groupValues?.get(1)
+        val mediaTmpl = Regex("""media="([^"]+)"""").find(segTemplate)?.groupValues?.get(1)
+            ?: error("DASH manifest missing segment media template.")
+        val startNum = Regex("""startNumber="(\d+)"""").find(segTemplate)?.groupValues?.get(1)?.toIntOrNull() ?: 1
+
+        // Expand SegmentTimeline <S d="..." r="..."/>
+        var totalSegments = 0
+        val timelineBlock = Regex("""<SegmentTimeline>(.*?)</SegmentTimeline>""", RegexOption.DOT_MATCHES_ALL)
+            .find(mpd)?.groupValues?.get(1)
+        if (timelineBlock != null) {
+            Regex("""<S\b([^>]+)/?>""").findAll(timelineBlock).forEach { m ->
+                val attrs = m.groupValues[1]
+                val repeat = Regex("""r="(-?\d+)"""").find(attrs)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+                totalSegments += 1 + repeat.coerceAtLeast(0)
+            }
+        }
+        if (totalSegments <= 0) {
+            val durSec = (track.durationMs / 1000.0).coerceAtLeast(1.0)
+            val timescale = Regex("""timescale="(\d+)"""").find(segTemplate)?.groupValues?.get(1)?.toDoubleOrNull() ?: 1.0
+            val segDur = Regex("""duration="(\d+)"""").find(segTemplate)?.groupValues?.get(1)?.toDoubleOrNull() ?: 4.0 * timescale
+            totalSegments = kotlin.math.ceil(durSec / (segDur / timescale)).toInt().coerceIn(1, 500)
+        }
+
+        val repId = Regex("""<Representation[^>]*id="([^"]+)"""").find(mpd)?.groupValues?.get(1).orEmpty()
+        fun resolveTmpl(tmpl: String, num: Int? = null): String {
+            var out = tmpl.replace("&amp;", "&").replace("${'$'}RepresentationID${'$'}", repId)
+            if (num != null) {
+                val numberRegex = Regex("\\\$Number(%0\\d+d)?\\\$")
+                out = numberRegex.replace(out) { m ->
+                    val fmt = m.groupValues[1]
+                    if (fmt.isNotBlank()) fmt.format(num) else num.toString()
+                }
+            }
+            return URL(URL(mpdBase), out).toString()
+        }
+
+        val urls = buildList {
+            if (!initTmpl.isNullOrBlank()) add(resolveTmpl(initTmpl))
+            for (i in 0 until totalSegments) {
+                add(resolveTmpl(mediaTmpl, startNum + i))
+            }
+        }
+        downloadSegmentsAndSave(task, track, stream, urls)
+    }
+
+    private suspend fun downloadSegmentsAndSave(
+        task: AddonDownloadTask,
+        track: AddonSearchTrack,
+        stream: AddonResolvedStream,
+        urls: List<String>
+    ): String = withContext(Dispatchers.IO) {
+        val tmpDir = File(context.cacheDir, "addon_tmp").apply { mkdirs() }
+        val tmpFile = File(tmpDir, "${task.id}.bin")
+        var totalWritten = 0L
+        val buf = ByteArray(32 * 1024)
+        try {
+            FileOutputStream(tmpFile).use { out ->
+                urls.forEachIndexed { idx, segUrl ->
+                    val conn = openWithRedirects(segUrl, timeoutMs = 25_000, extraHeaders = emptyMap())
+                    try {
+                        if (conn.responseCode !in 200..299) {
+                            // Some DASH timelines overestimate the last segment by 1
+                            if (idx == urls.lastIndex && totalWritten > 0L) return@forEachIndexed
+                            error("Segment ${idx + 1}/${urls.size} HTTP ${conn.responseCode}")
+                        }
+                        conn.inputStream.use { inp ->
+                            while (true) {
+                                val r = inp.read(buf)
+                                if (r <= 0) break
+                                out.write(buf, 0, r)
+                                totalWritten += r
+                            }
+                        }
+                    } finally {
+                        conn.disconnect()
+                    }
+                    updateTask(task.id) {
+                        it.copy(
+                            bytesDownloaded = totalWritten,
+                            totalBytes = if (idx + 1 == urls.size) totalWritten else (totalWritten.toDouble() / (idx + 1) * urls.size).toLong(),
+                            statusNote = "Downloading segment ${idx + 1}/${urls.size}…"
+                        )
+                    }
+                }
                 out.flush()
             }
-            runCatching { actualFile.delete() }
-            runCatching { tmpFile.delete() }
-            saved
+            if (tmpFile.length() <= 0L) error("Downloaded segments were empty.")
+
+            val head = tmpFile.inputStream().use { inp ->
+                val b = ByteArray(512)
+                val r = inp.read(b)
+                if (r > 0) b.copyOf(r) else ByteArray(0)
+            }
+            val sniffed = sniffBytes(head, "", stream.codec, tmpFile.length()) as? ProbeResult.AudioFile
+            val finalExt = sniffed?.ext ?: if (stream.isLossless) "flac" else "m4a"
+            val finalMime = sniffed?.mime ?: BitChordParser.mimeTypeForExtension(finalExt)
+            val typedFile = File(tmpDir, "${task.id}.$finalExt")
+            val finalFile = if (tmpFile.renameTo(typedFile)) typedFile else tmpFile
+
+            tagAndPersist(task, track, finalFile, finalExt, finalMime)
         } catch (e: Throwable) {
             runCatching { tmpFile.delete() }
             throw e
         }
     }
 
-    private suspend fun writeFileToDestination(
+    private suspend fun tagAndPersist(
         task: AddonDownloadTask,
+        track: AddonSearchTrack,
+        audioFile: File,
+        ext: String,
+        mime: String
+    ): String {
+        updateTask(task.id) { it.copy(statusNote = "Embedding artwork & lyrics…") }
+        val tagMeta = AudioTagMetadata(
+            title = track.title.ifBlank { task.title },
+            artist = track.artist.ifBlank { task.artist },
+            album = track.album.ifBlank { task.album },
+            albumArtist = track.artist.ifBlank { task.artist },
+            coverUrl = track.artworkUrl ?: task.artworkUrl,
+            durationMs = if (track.durationMs > 0L) track.durationMs else task.durationMs
+        )
+        val lyricsLrc = audioMetadataTagger.embedMetadataAndFetchLyrics(audioFile, tagMeta)
+        val finalSize = audioFile.length()
+        updateTask(task.id) { it.copy(bytesDownloaded = finalSize, totalBytes = finalSize) }
+
+        val saved = writeFileToDestination(tagMeta, ext, mime, lyricsLrc) { out ->
+            audioFile.inputStream().use { inp -> inp.copyTo(out, 32 * 1024) }
+            out.flush()
+        }
+        runCatching { audioFile.delete() }
+        return saved
+    }
+
+    private suspend fun writeFileToDestination(
+        meta: AudioTagMetadata,
         ext: String,
         mime: String,
-        suggestedFileName: String?,
+        lyricsLrc: String?,
         writer: (OutputStream) -> Unit
     ): String = withContext(Dispatchers.IO) {
         val settings = settingsDataStore.settings.first()
-        val artistFolder = AddonParser.sanitizeFileSegment(task.track.artist, "Unknown Artist")
-        val albumFolder = AddonParser.sanitizeFileSegment(task.track.album.ifBlank { "Singles" }, "Singles")
-        val trackPrefix = if (task.track.trackNumber > 0) "%02d - ".format(task.track.trackNumber) else ""
-        val baseName = suggestedFileName?.substringBeforeLast('.')
-            ?.let { AddonParser.sanitizeFileSegment(it, "Track") }
-            ?: AddonParser.sanitizeFileSegment("$trackPrefix${task.track.title}", "Track")
+        val artistFolder = BitChordParser.sanitizeFileSegment(meta.artist, "Unknown Artist")
+        val albumFolder = BitChordParser.sanitizeFileSegment(meta.album.ifBlank { "Singles" }, "Singles")
+        val baseName = BitChordParser.sanitizeFileSegment(meta.title, "Track")
         val finalFileName = "$baseName.$ext"
+        val sidecarLrcName = "$baseName.lrc"
 
+        // Try user's custom SAF folder first; fall back cleanly to Music/NivakDownloads if SAF fails
         val customTreeUri = settings.addonDownloadDirUri.takeIf { it.isNotBlank() }?.let { Uri.parse(it) }
         if (customTreeUri != null) {
-            val root = DocumentFile.fromTreeUri(context, customTreeUri)
-            if (root != null && root.canWrite()) {
+            val safSaved = runCatching {
+                val root = DocumentFile.fromTreeUri(context, customTreeUri) ?: error("Folder inaccessible")
+                if (!root.canWrite()) error("No write permission for selected folder")
                 val artistDir = root.findFile(artistFolder)?.takeIf { it.isDirectory }
                     ?: root.createDirectory(artistFolder) ?: root
                 val targetDir = artistDir.findFile(albumFolder)?.takeIf { it.isDirectory }
                     ?: artistDir.createDirectory(albumFolder) ?: artistDir
                 targetDir.findFile(finalFileName)?.delete()
-                val doc = targetDir.createFile(mime, finalFileName)
+                targetDir.findFile("$finalFileName.$ext")?.delete()
+                // Use octet-stream if passing explicit extension so Android doesn't append a duplicate ".flac.flac"
+                val doc = targetDir.createFile("application/octet-stream", finalFileName)
+                    ?: targetDir.createFile(mime, baseName)
                     ?: error("Could not create file in selected folder.")
                 try {
                     context.contentResolver.openOutputStream(doc.uri)?.use(writer)
-                        ?: error("Unable to open output stream for selected folder.")
+                        ?: error("Unable to open output stream.")
                 } catch (e: Throwable) {
                     runCatching { doc.delete() }
                     throw e
                 }
-                return@withContext "${settings.addonDownloadDirLabel.ifBlank { "Custom Folder" }}/$artistFolder/$albumFolder/$finalFileName"
-            }
+                if (!lyricsLrc.isNullOrBlank()) {
+                    runCatching {
+                        targetDir.findFile(sidecarLrcName)?.delete()
+                        val lrcDoc = targetDir.createFile("application/octet-stream", sidecarLrcName)
+                        if (lrcDoc != null) {
+                            context.contentResolver.openOutputStream(lrcDoc.uri)?.use { out ->
+                                out.write(lyricsLrc.toByteArray(Charsets.UTF_8))
+                            }
+                        }
+                    }
+                }
+                "${settings.addonDownloadDirLabel.ifBlank { "Custom Folder" }}/$artistFolder/$albumFolder/$finalFileName"
+            }.getOrNull()
+            if (safSaved != null) return@withContext safSaved
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val relPath = "${Environment.DIRECTORY_MUSIC}/NivakDownloads/$artistFolder/$albumFolder"
+            val uniqueName = "$baseName.$ext"
             val cv = ContentValues().apply {
-                put(MediaStore.Audio.Media.DISPLAY_NAME, finalFileName)
+                put(MediaStore.Audio.Media.DISPLAY_NAME, uniqueName)
                 put(MediaStore.Audio.Media.MIME_TYPE, mime)
                 put(MediaStore.Audio.Media.RELATIVE_PATH, relPath)
-                put(MediaStore.Audio.Media.TITLE, task.track.title)
-                put(MediaStore.Audio.Media.ARTIST, task.track.artist)
-                if (task.track.album.isNotBlank()) put(MediaStore.Audio.Media.ALBUM, task.track.album)
+                put(MediaStore.Audio.Media.TITLE, meta.title)
+                put(MediaStore.Audio.Media.ARTIST, meta.artist)
+                if (meta.album.isNotBlank()) put(MediaStore.Audio.Media.ALBUM, meta.album)
                 put(MediaStore.Audio.Media.IS_PENDING, 1)
             }
             val uri = context.contentResolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, cv)
@@ -276,7 +593,22 @@ class AddonDownloadManager @Inject constructor(
                 runCatching { context.contentResolver.delete(uri, null, null) }
                 throw e
             }
-            return@withContext "$relPath/$finalFileName"
+            if (!lyricsLrc.isNullOrBlank()) {
+                runCatching {
+                    val lrcCv = ContentValues().apply {
+                        put(MediaStore.MediaColumns.DISPLAY_NAME, sidecarLrcName)
+                        put(MediaStore.MediaColumns.MIME_TYPE, "text/plain")
+                        put(MediaStore.MediaColumns.RELATIVE_PATH, relPath)
+                    }
+                    val lrcUri = context.contentResolver.insert(MediaStore.Files.getContentUri("external"), lrcCv)
+                    if (lrcUri != null) {
+                        context.contentResolver.openOutputStream(lrcUri)?.use { out ->
+                            out.write(lyricsLrc.toByteArray(Charsets.UTF_8))
+                        }
+                    }
+                }
+            }
+            return@withContext "$relPath/$uniqueName"
         } else {
             @Suppress("DEPRECATION")
             val baseDir = File(
@@ -286,6 +618,9 @@ class AddonDownloadManager @Inject constructor(
             val dest = File(baseDir, finalFileName)
             try {
                 FileOutputStream(dest).use(writer)
+                if (!lyricsLrc.isNullOrBlank()) {
+                    runCatching { File(baseDir, sidecarLrcName).writeText(lyricsLrc, Charsets.UTF_8) }
+                }
                 MediaScannerConnection.scanFile(context, arrayOf(dest.absolutePath), arrayOf(mime), null)
             } catch (e: Throwable) {
                 runCatching { dest.delete() }
@@ -295,41 +630,63 @@ class AddonDownloadManager @Inject constructor(
         }
     }
 
-    private suspend fun streamToDestination(
-        task: AddonDownloadTask,
-        resolved: AddonResolvedDownload
-    ): String = withContext(Dispatchers.IO) {
-        val ext = (resolved.extension?.takeIf { it.isNotBlank() }
-            ?: task.format.containerExt.takeIf { it.isNotBlank() }
-            ?: "flac").trimStart('.').lowercase()
-        val mime = resolved.mimeType?.takeIf { it.isNotBlank() } ?: AddonParser.mimeTypeForExtension(ext)
-
-        val conn = (URL(resolved.url).openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            connectTimeout = 15_000
-            readTimeout = 45_000
-            instanceFollowRedirects = true
-            setRequestProperty("User-Agent", "NivakPlayer/1.0")
-            resolved.headers.forEach { (k, v) -> setRequestProperty(k, v) }
+    private fun openWithRedirects(
+        initialUrl: String,
+        timeoutMs: Int,
+        extraHeaders: Map<String, String>
+    ): HttpURLConnection {
+        var current = initialUrl
+        var hops = 0
+        while (hops < 6) {
+            val conn = (URL(current).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 15_000
+                readTimeout = timeoutMs
+                instanceFollowRedirects = false
+                setRequestProperty("User-Agent", "Nivak/1.0")
+                setRequestProperty("Accept", "*/*")
+                extraHeaders.forEach { (k, v) -> setRequestProperty(k, v) }
+            }
+            val code = conn.responseCode
+            if (code in setOf(301, 302, 303, 307, 308)) {
+                val loc = conn.getHeaderField("Location")
+                conn.disconnect()
+                if (!loc.isNullOrBlank()) {
+                    current = URL(URL(current), loc).toString()
+                    hops++
+                    continue
+                }
+                error("Redirect missing Location header")
+            }
+            return conn
         }
+        error("Too many redirects")
+    }
+
+    private fun probeUrl(url: String, statedCodec: String): ProbeResult? = runCatching {
+        val conn = openWithRedirects(url, timeoutMs = 10_000, extraHeaders = mapOf("Range" to "bytes=0-511"))
         try {
             val code = conn.responseCode
-            if (code !in 200..299) {
-                error("Download HTTP $code (${conn.responseMessage})")
+            if (code !in 200..299) return@runCatching null
+            val total = if (code == 206) {
+                conn.getHeaderField("Content-Range")?.substringAfter('/', "")?.toLongOrNull()
+            } else {
+                conn.contentLengthLong
+            }?.takeIf { it > 0L }
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(512)
+            conn.inputStream.use { inp ->
+                val r = inp.read(buf)
+                if (r > 0) out.write(buf, 0, r)
             }
-            val total = conn.contentLengthLong.takeIf { it > 0L } ?: resolved.expectedBytes
-            updateTask(task.id) { it.copy(totalBytes = total) }
-
-            writeFileToDestination(task, ext, mime, resolved.fileName) { out ->
-                copyWithProgress(task.id, conn, out)
-            }
+            sniffBytes(out.toByteArray(), conn.contentType.orEmpty(), statedCodec, total)
         } finally {
             conn.disconnect()
         }
-    }
+    }.getOrNull()
 
     private fun copyWithProgress(taskId: String, conn: HttpURLConnection, out: OutputStream) {
-        val buf = ByteArray(16 * 1024)
+        val buf = ByteArray(32 * 1024)
         var written = 0L
         var lastEmit = 0L
         conn.inputStream.use { input ->
@@ -339,7 +696,7 @@ class AddonDownloadManager @Inject constructor(
                 out.write(buf, 0, read)
                 written += read
                 val now = System.currentTimeMillis()
-                if (now - lastEmit >= 180L) {
+                if (now - lastEmit >= 160L) {
                     lastEmit = now
                     updateTask(taskId) { it.copy(bytesDownloaded = written) }
                 }
@@ -351,5 +708,44 @@ class AddonDownloadManager @Inject constructor(
 
     private fun updateTask(taskId: String, transform: (AddonDownloadTask) -> AddonDownloadTask) {
         _tasks.update { list -> list.map { if (it.id == taskId) transform(it) else it } }
+    }
+
+    sealed interface ProbeResult {
+        data class AudioFile(val ext: String, val mime: String, val totalBytes: Long?) : ProbeResult
+        data class Manifest(val isDash: Boolean) : ProbeResult
+    }
+
+    companion object {
+        fun sniffBytes(head: ByteArray, contentType: String, statedCodec: String, totalBytes: Long?): ProbeResult? {
+            if (head.isEmpty()) return null
+            val ct = contentType.lowercase()
+            val text = String(head, Charsets.ISO_8859_1).removePrefix("\u00EF\u00BB\u00BF").trimStart()
+            if ("mpegurl" in ct || text.startsWith("#EXTM3U")) return ProbeResult.Manifest(isDash = false)
+            if ("dash+xml" in ct || "<MPD" in text) return ProbeResult.Manifest(isDash = true)
+
+            fun at(off: Int, ascii: String): Boolean =
+                head.size >= off + ascii.length && ascii.indices.all { head[off + it] == ascii[it].code.toByte() }
+
+            return when {
+                at(0, "fLaC") -> ProbeResult.AudioFile("flac", "audio/flac", totalBytes)
+                at(0, "RIFF") && at(8, "WAVE") -> ProbeResult.AudioFile("wav", "audio/wav", totalBytes)
+                at(4, "ftyp") -> ProbeResult.AudioFile("m4a", "audio/mp4", totalBytes)
+                at(0, "OggS") -> ProbeResult.AudioFile("ogg", "audio/ogg", totalBytes)
+                head.size >= 4 && head[0] == 0x1A.toByte() && head[1] == 0x45.toByte() &&
+                    head[2] == 0xDF.toByte() && head[3] == 0xA3.toByte() -> ProbeResult.AudioFile("webm", "audio/webm", totalBytes)
+                at(0, "ID3") -> if (statedCodec.equals("aac", true)) {
+                    ProbeResult.AudioFile("aac", "audio/aac", totalBytes)
+                } else ProbeResult.AudioFile("mp3", "audio/mpeg", totalBytes)
+                head.size >= 2 && head[0] == 0xFF.toByte() -> {
+                    val b1 = head[1].toInt() and 0xFF
+                    when {
+                        b1 and 0xF6 == 0xF0 -> ProbeResult.AudioFile("aac", "audio/aac", totalBytes)
+                        b1 and 0xE0 == 0xE0 && b1 and 0x06 != 0 -> ProbeResult.AudioFile("mp3", "audio/mpeg", totalBytes)
+                        else -> null
+                    }
+                }
+                else -> null
+            }
+        }
     }
 }

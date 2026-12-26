@@ -391,9 +391,9 @@ private fun extractAccurateMeshPalette(bitmap: Bitmap): List<Color> {
     }
 
     val chosen = mutableListOf<Int>()
-    val hero = palette.vibrantSwatch?.rgb
+    val hero = ranked.firstOrNull()?.rgb
         ?: palette.dominantSwatch?.rgb
-        ?: ranked.firstOrNull()?.rgb
+        ?: palette.vibrantSwatch?.rgb
         ?: 0xFF282040.toInt()
     chosen.add(hero)
 
@@ -438,30 +438,70 @@ private fun extractAccurateMeshPalette(bitmap: Bitmap): List<Color> {
     return chosen.map { Color(it) }
 }
 
+internal fun computeSoftenedHsl(
+    hue: Float,
+    saturation: Float,
+    lightness: Float,
+    isDark: Boolean,
+    slotIndex: Int
+): Triple<Float, Float, Float> {
+    var h = ((hue % 360f) + 360f) % 360f
+    // Guide harsh lime / pure green hues (72°..136°) toward refined emerald / teal (148°..166°)
+    if (h in 72f..136f && saturation > 0.14f) {
+        val progress = ((h - 72f) / (136f - 72f)).coerceIn(0f, 1f)
+        val targetEmeraldTeal = 148f + progress * 18f
+        val shiftWeight = ((saturation - 0.14f) / 0.36f).coerceIn(0f, 1f) * 0.80f
+        h += (targetEmeraldTeal - h) * shiftWeight
+    }
+
+    val maxDarkSat = when {
+        h in 44f..72f -> 0.44f    // tame harsh yellows
+        h in 130f..178f -> 0.48f  // velvety emerald / teal
+        h in 300f..355f -> 0.50f  // soft dusty rose / blush instead of neon pink
+        else -> 0.56f
+    }
+
+    return if (isDark) {
+        val targetSat = (saturation * 0.74f).coerceAtMost(maxDarkSat)
+        val targetLight = when (slotIndex) {
+            0 -> lightness.coerceIn(0.26f, 0.44f)
+            1 -> lightness.coerceIn(0.19f, 0.33f)
+            2 -> lightness.coerceIn(0.12f, 0.22f)
+            else -> lightness.coerceIn(0.06f, 0.13f)
+        }
+        Triple(h, targetSat, targetLight)
+    } else {
+        val maxLightSat = if (h in 130f..178f || h in 300f..355f) 0.38f else 0.44f
+        val targetSat = (saturation * 0.58f).coerceAtMost(maxLightSat)
+        val targetLight = when (slotIndex) {
+            0 -> lightness.coerceIn(0.74f, 0.86f)
+            1 -> lightness.coerceIn(0.80f, 0.91f)
+            2 -> lightness.coerceIn(0.86f, 0.95f)
+            else -> lightness.coerceIn(0.92f, 0.98f)
+        }
+        Triple(h, targetSat, targetLight)
+    }
+}
+
+/**
+ * Softens harsh/neon extracted colors (shifting sharp yellow-greens & pure greens toward
+ * emerald/teal and taming harsh pinks/magentas) while preserving rich gradient depth.
+ */
+internal fun softenPaletteColor(
+    hue: Float,
+    saturation: Float,
+    lightness: Float,
+    isDark: Boolean,
+    slotIndex: Int
+): Color {
+    val (h, targetSat, targetLight) = computeSoftenedHsl(hue, saturation, lightness, isDark, slotIndex)
+    return Color(ColorUtils.HSLToColor(floatArrayOf(h, targetSat, targetLight)))
+}
+
 private fun adaptColorForTheme(color: Color, isDark: Boolean, slotIndex: Int): Color {
     val hsl = FloatArray(3)
     ColorUtils.colorToHSL(color.toArgb(), hsl)
-    return if (isDark) {
-        // Keep rich swirling contrast between luminous highlights & deep pools (matching reference video)
-        val targetSat = (hsl[1] * 1.08f).coerceAtMost(0.84f)
-        val targetLight = when (slotIndex) {
-            0 -> hsl[2].coerceIn(0.42f, 0.62f)
-            1 -> hsl[2].coerceIn(0.30f, 0.50f)
-            2 -> hsl[2].coerceIn(0.18f, 0.34f)
-            else -> hsl[2].coerceIn(0.09f, 0.20f)
-        }
-        Color(ColorUtils.HSLToColor(floatArrayOf(hsl[0], targetSat, targetLight)))
-    } else {
-        // Crisp luminous pastel swirls with clear tonal contrast for dark-ink readability
-        val targetSat = (hsl[1] * 0.76f).coerceAtMost(0.60f)
-        val targetLight = when (slotIndex) {
-            0 -> hsl[2].coerceIn(0.68f, 0.80f)
-            1 -> hsl[2].coerceIn(0.76f, 0.88f)
-            2 -> hsl[2].coerceIn(0.84f, 0.93f)
-            else -> hsl[2].coerceIn(0.90f, 0.97f)
-        }
-        Color(ColorUtils.HSLToColor(floatArrayOf(hsl[0], targetSat, targetLight)))
-    }
+    return softenPaletteColor(hsl[0], hsl[1], hsl[2], isDark, slotIndex)
 }
 
 @Composable

@@ -60,10 +60,46 @@ fun AudioQualityBadge(
     modifier: Modifier = Modifier,
     showDetailText: Boolean = false,
     compact: Boolean = false,
+    isUpgrading: Boolean = false,
     contentColorOverride: Color? = null
 ) {
     val tokens = NivakThemeTokens.colors
     val baseInk = contentColorOverride ?: if (tokens.isDark) Color.White else Color(0xFF141418)
+
+    if (isUpgrading) {
+        val sweep = remember { Animatable(0f) }
+        LaunchedEffect(Unit) {
+            while (true) {
+                sweep.snapTo(0f)
+                sweep.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(
+                        durationMillis = 1500,
+                        easing = CubicBezierEasing(0.38f, 0.0f, 0.22f, 1.0f)
+                    )
+                )
+            }
+        }
+        Box(
+            modifier = modifier.padding(horizontal = if (compact) 0.dp else 4.dp, vertical = if (compact) 0.dp else 2.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = "Upgrading quality…",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = if (compact) 10.sp else 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    letterSpacing = 0.25.sp,
+                    lineHeightStyle = BadgeLineHeightStyle,
+                    platformStyle = BadgePlatformTextStyle
+                ),
+                color = baseInk.copy(alpha = 0.65f + 0.35f * kotlin.math.sin(sweep.value * Math.PI).toFloat()),
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+        return
+    }
 
     val labelText = when {
         compact && quality.tier == QualityTier.HI_RES_LOSSLESS -> "Lossless"

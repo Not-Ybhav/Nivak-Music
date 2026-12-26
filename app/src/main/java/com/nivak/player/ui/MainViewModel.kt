@@ -3,6 +3,11 @@ package com.nivak.player.ui
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.nivak.player.data.canvas.SpotifyCanvasAuthUiState
+import com.nivak.player.data.canvas.SpotifyCanvasRepository
+import com.nivak.player.data.updates.AnnouncementsUiState
+import com.nivak.player.data.updates.UpdateUiState
+import com.nivak.player.data.updates.UpdatesAndAnnouncementsRepository
 import com.nivak.player.data.preferences.SettingsDataStore
 import com.nivak.player.data.repository.LyricsRepository
 import com.nivak.player.data.repository.MusicRepository
@@ -33,8 +38,16 @@ class MainViewModel @Inject constructor(
     private val musicRepository: MusicRepository,
     private val playlistRepository: PlaylistRepository,
     private val lyricsRepository: LyricsRepository,
-    private val playbackController: PlaybackController
+    private val playbackController: PlaybackController,
+    spotifyCanvasRepository: SpotifyCanvasRepository,
+    private val updatesRepo: UpdatesAndAnnouncementsRepository
 ) : ViewModel() {
+
+    val spotifyCanvasAuth: StateFlow<SpotifyCanvasAuthUiState> = spotifyCanvasRepository.authUiState
+        .stateIn(viewModelScope, SharingStarted.Eagerly, SpotifyCanvasAuthUiState())
+
+    val updateUiState: StateFlow<UpdateUiState> = updatesRepo.updateUiState
+    val announcementsUiState: StateFlow<AnnouncementsUiState> = updatesRepo.announcementsUiState
 
     val loadedSettings: StateFlow<AppSettings?> = settingsDataStore.settings
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
@@ -69,6 +82,12 @@ class MainViewModel @Inject constructor(
     private var lyricsLoadJob: Job? = null
 
     init {
+        viewModelScope.launch {
+            updatesRepo.loadCachedAnnouncements()
+            updatesRepo.checkAnnouncements(notifyIfNew = true)
+            updatesRepo.checkForUpdates()
+        }
+
         // CRITICAL FIX: Observe ONLY song ID changes (not 250ms positionMs emissions!)
         // Previously collectLatest cancelled the in-flight lyrics fetch every 250ms.
         viewModelScope.launch {
@@ -118,6 +137,31 @@ class MainViewModel @Inject constructor(
                         else -> "Lyrics loaded"
                     }
                 } else "No lyrics found"
+            )
+        }
+    }
+
+    /**
+     * Switches the active lyrics source for the current track (or auto-selects best source when null).
+     */
+    fun selectLyricsSource(provider: com.nivak.player.domain.model.LyricsProvider?) {
+        val current = playbackState.value.currentSong ?: return
+        val targetSongId = current.id
+        lyricsLoadJob?.cancel()
+        lyricsLoadJob = viewModelScope.launch {
+            _lyrics.value = _lyrics.value.copy(
+                isLoading = true,
+                providerName = provider?.displayName ?: "Auto"
+            )
+            val fetched = runCatching {
+                lyricsRepository.loadLyricsFromProvider(current, provider)
+            }.getOrDefault(LyricsData(source = LyricsSource.NONE, providerName = provider?.displayName))
+            if (lastLoadedLyricsSongId == targetSongId) {
+                _lyrics.value = fetched
+            }
+            val label = provider?.displayName ?: "Best source"
+            playbackController.showStatusMessage(
+                if (fetched.hasLyrics) "$label lyrics loaded" else "No lyrics from $label"
             )
         }
     }
@@ -212,9 +256,13 @@ class MainViewModel @Inject constructor(
     fun setSleepTimerEndOfTrack() = playbackController.setSleepTimerEndOfTrack()
     fun cancelSleepTimer() = playbackController.cancelSleepTimer()
 
-    fun toggleLike(songId: Long) {
-        viewModelScope.launch { musicRepository.toggleLike(songId) }
-    }
+    fun toggleLike(songId: Long) = playbackController.toggleLikeSong(songId)
+
+    fun revertCurrentToOriginalStream(song: Song) = playbackController.revertCurrentStreamToOriginal(song)
+    fun revertToOriginalThumbnail(song: Song) = playbackController.revertToOriginalThumbnail(song)
+
+    fun selectAudioOutputDevice(deviceId: Int?) = playbackController.selectAudioOutputDevice(deviceId)
+    fun getEqualizerPresetNames(): List<String> = playbackController.getEqualizerInfo().presetNames
 
     fun togglePin(songId: Long) {
         viewModelScope.launch {
@@ -233,6 +281,10 @@ class MainViewModel @Inject constructor(
 
     fun addSongToPlaylist(playlistId: Long, songId: Long) {
         viewModelScope.launch {
+            val onlineCandidate = _songForPlaylistSheet.value?.takeIf { it.id == songId && songId < 0L }
+            if (onlineCandidate != null) {
+                musicRepository.upsertOnlineSong(onlineCandidate)
+            }
             playlistRepository.addSongToPlaylist(playlistId, songId)
             playbackController.showStatusMessage("Added to playlist")
         }
@@ -241,7 +293,13 @@ class MainViewModel @Inject constructor(
     fun createPlaylistAndAddSong(name: String, coverUri: String?, songId: Long?) {
         viewModelScope.launch {
             val id = playlistRepository.createPlaylist(name, coverUri)
-            if (songId != null) playlistRepository.addSongToPlaylist(id, songId)
+            if (songId != null) {
+                val onlineCandidate = _songForPlaylistSheet.value?.takeIf { it.id == songId && songId < 0L }
+                if (onlineCandidate != null) {
+                    musicRepository.upsertOnlineSong(onlineCandidate)
+                }
+                playlistRepository.addSongToPlaylist(id, songId)
+            }
             playbackController.showStatusMessage("Created \"$name\"")
         }
     }

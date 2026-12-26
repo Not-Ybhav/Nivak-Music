@@ -99,19 +99,56 @@ object LrcParser {
         val marks = WORD_STAMP_REGEX.findAll(body).toList()
         if (marks.isEmpty()) return emptyList()
 
-        val rawRuns = marks.mapIndexed { idx, mark ->
+        // Merge consecutive syllable runs unless separated by whitespace so Indic/Hindi conjuncts & matras stay intact.
+        data class MergedRun(val startMs: Long, val nextBoundaryMs: Long?, val text: String)
+        val merged = mutableListOf<MergedRun>()
+        val buf = StringBuilder()
+        var currentStart = -1L
+        var prevEndedWithSpace = true
+
+        marks.forEachIndexed { idx, mark ->
             val startMs = parseStamp(mark, offsetMs)
             val textEnd = marks.getOrNull(idx + 1)?.range?.first ?: body.length
-            val rawText = decodeEntities(body.substring(mark.range.last + 1, textEnd)).trim()
-            startMs to rawText
-        }.filter { it.second.isNotEmpty() }
+            val rawUnclipped = decodeEntities(body.substring(mark.range.last + 1, textEnd))
+            val trimmed = rawUnclipped.trim()
+            val startsWithSpace = rawUnclipped.firstOrNull()?.isWhitespace() == true
+            val endsWithSpace = rawUnclipped.lastOrNull()?.isWhitespace() == true
 
-        if (rawRuns.isEmpty()) return emptyList()
+            if (trimmed.isEmpty()) {
+                if (rawUnclipped.any { it.isWhitespace() } && buf.isNotEmpty()) {
+                    merged.add(MergedRun(currentStart, startMs, buf.toString()))
+                    buf.clear()
+                    currentStart = -1L
+                    prevEndedWithSpace = true
+                }
+                return@forEachIndexed
+            }
 
-        return rawRuns.mapIndexed { idx, (startMs, text) ->
-            val endMs = rawRuns.getOrNull(idx + 1)?.first?.coerceAtLeast(startMs + 80L)
-                ?: (startMs + DEFAULT_WORD_TAIL_MS)
-            LyricWord(startMs = startMs, endMs = endMs, text = text)
+            if (buf.isNotEmpty() && (prevEndedWithSpace || startsWithSpace)) {
+                merged.add(MergedRun(currentStart, startMs, buf.toString()))
+                buf.clear()
+                currentStart = -1L
+            }
+            if (currentStart < 0L) currentStart = startMs
+            buf.append(trimmed)
+            prevEndedWithSpace = endsWithSpace
+            if (endsWithSpace && buf.isNotEmpty()) {
+                merged.add(MergedRun(currentStart, null, buf.toString()))
+                buf.clear()
+                currentStart = -1L
+            }
+        }
+        if (buf.isNotEmpty() && currentStart >= 0L) {
+            merged.add(MergedRun(currentStart, null, buf.toString()))
+        }
+
+        if (merged.isEmpty()) return emptyList()
+
+        return merged.mapIndexed { idx, run ->
+            val nextStart = merged.getOrNull(idx + 1)?.startMs ?: run.nextBoundaryMs
+            val endMs = nextStart?.coerceAtLeast(run.startMs + 80L)
+                ?: (run.startMs + DEFAULT_WORD_TAIL_MS)
+            LyricWord(startMs = run.startMs, endMs = endMs, text = run.text)
         }
     }
 

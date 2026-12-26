@@ -24,6 +24,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -49,6 +51,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -66,6 +70,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
@@ -172,7 +177,7 @@ private fun AnchoredBottomUtilityRow(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Icon(
-            imageVector = Icons.Rounded.ChatBubbleOutline,
+            imageVector = com.nivak.player.ui.components.NivakModernIcons.Lyrics,
             contentDescription = "Lyrics",
             tint = if (hasLyrics) iconTint else mutedTint,
             modifier = Modifier
@@ -181,7 +186,7 @@ private fun AnchoredBottomUtilityRow(
                 .clickable(onClick = onShowLyrics)
         )
         Icon(
-            imageVector = Icons.Rounded.Bedtime,
+            imageVector = com.nivak.player.ui.components.NivakModernIcons.SleepTimer,
             contentDescription = "Sleep timer",
             tint = if (sleepActive) iconTint else mutedTint,
             modifier = Modifier
@@ -193,7 +198,7 @@ private fun AnchoredBottomUtilityRow(
                 .clickable(onClick = onShowSleep)
         )
         Icon(
-            imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
+            imageVector = com.nivak.player.ui.components.NivakModernIcons.Queue,
             contentDescription = "Queue",
             tint = iconTint.copy(alpha = 0.88f),
             modifier = Modifier
@@ -290,6 +295,7 @@ internal fun RetroPlayerLayout(
             label = "retro_meta",
             modifier = Modifier.fillMaxWidth()
         ) { current ->
+            val titleSharedMod = if (current.id == song.id) Modifier.playerSharedBounds("player_title_${current.id}") else Modifier
             Column(modifier = Modifier.fillMaxWidth()) {
                 Text(
                     text = current.title,
@@ -297,7 +303,7 @@ internal fun RetroPlayerLayout(
                     color = inkPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.basicMarquee()
+                    modifier = titleSharedMod.basicMarquee()
                 )
                 Text(
                     text = current.genre.ifBlank { current.album.ifBlank { "Offline Audio" } },
@@ -348,7 +354,10 @@ internal fun RetroPlayerLayout(
                     shape = CircleShape,
                     accentColor = baseTint,
                     cornerRadius = retroDisc * 0.25f,
-                    modifier = Modifier.size(retroDisc * 0.5f).rotate(discAngle)
+                    modifier = Modifier
+                        .size(retroDisc * 0.5f)
+                        .playerSharedBounds("player_art_${song.id}")
+                        .rotate(discAngle)
                 ) { current ->
                     Box(modifier = Modifier.fillMaxSize()) {
                         AlbumArt(
@@ -363,7 +372,9 @@ internal fun RetroPlayerLayout(
                             artist = current.artist,
                             title = current.title,
                             album = current.album,
-                            enabled = settings.animatedArtworkEnabled && current.id == song.id,
+                            enabled = settings.anyMotionArtworkEnabled && current.id == song.id,
+                            useAppleMusic = settings.animatedArtworkEnabled,
+                            durationMs = current.durationMs,
                             isPlaying = playbackState.isPlaying
                         )
                     }
@@ -376,6 +387,7 @@ internal fun RetroPlayerLayout(
         // Sound quality label directly under the thumbnail
         AudioQualityBadge(
             quality = song.qualityInfo,
+            isUpgrading = playbackState.isUpgradingQuality,
             contentColorOverride = inkPrimary.copy(alpha = 0.80f),
             modifier = Modifier
                 .clip(RoundedCornerShape(8.dp))
@@ -687,6 +699,8 @@ internal fun SupernovaPlayerLayout(
                 label = "supernova_meta",
                 modifier = Modifier.weight(1f)
             ) { current ->
+                val titleSharedMod = if (current.id == song.id) Modifier.playerSharedBounds("player_title_${current.id}") else Modifier
+                val artistSharedMod = if (current.id == song.id) Modifier.playerSharedBounds("player_artist_${current.id}") else Modifier
                 Column {
                     Text(
                         text = current.title,
@@ -694,7 +708,7 @@ internal fun SupernovaPlayerLayout(
                         color = Color.White,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.basicMarquee()
+                        modifier = titleSharedMod.basicMarquee()
                     )
                     Text(
                         text = current.artist,
@@ -702,15 +716,50 @@ internal fun SupernovaPlayerLayout(
                         color = Color.White.copy(alpha = 0.72f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.clickable {
+                        modifier = artistSharedMod.clickable {
                             actions.onMinimize()
                             actions.onGoToArtist(current.artist)
                         }
                     )
                 }
             }
+            if (song.folderPath.startsWith("bitchord://") || song.folderPath.startsWith("ytmusic://")) {
+                val isDownloading = song.folderPath in settings.downloadingSongKeys
+                val isDownloaded = song.folderPath in settings.downloadedSongKeys
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .pressableScale(pressedScale = 0.84f)
+                        .clickable(enabled = !isDownloading) {
+                            haptics.click()
+                            actions.onDownloadCurrentSong(song)
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    when {
+                        isDownloading -> androidx.compose.material3.CircularProgressIndicator(
+                            modifier = Modifier.size(17.dp),
+                            strokeWidth = 2.dp,
+                            color = Color.White
+                        )
+                        isDownloaded -> Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = "Downloaded",
+                            tint = Color(0xFF34D399),
+                            modifier = Modifier.size(22.dp)
+                        )
+                        else -> Icon(
+                            imageVector = Icons.Rounded.Download,
+                            contentDescription = "Download highest quality",
+                            tint = Color.White.copy(alpha = 0.86f),
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+            }
             Icon(
-                imageVector = if (song.isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                imageVector = if (song.isLiked) com.nivak.player.ui.components.NivakModernIcons.HeartFilled else com.nivak.player.ui.components.NivakModernIcons.HeartOutline,
                 contentDescription = "Like",
                 tint = if (song.isLiked) Color(0xFFFF4D6D) else Color.White.copy(alpha = 0.86f),
                 modifier = Modifier
@@ -830,28 +879,87 @@ internal fun SupernovaPlayerLayout(
 
             val ringSize = minOf(maxWidth * 0.78f, maxHeight, 278.dp).coerceAtLeast(130.dp)
             val centerDiscSize = ringSize * 0.655f
-            // Glass outer vinyl halo + enhanced circular progress arc
-            // Tap ANYWHERE on the thumbnail or outer ring to jump straight to that angle along the arc!
+            val currentDuration by rememberUpdatedState(duration)
+            // Glass outer vinyl halo + interactive circular progress arc:
+            // Slide along the arc ring to scrub smoothly, or tap anywhere on disc/ring to seek!
             Box(
                 modifier = Modifier
                     .size(ringSize)
-                    .pointerInput(duration) {
-                        detectTapGestures { offset ->
+                    .pointerInput(song.id) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
                             val cx = size.width * 0.5f
                             val cy = size.height * 0.5f
-                            val dx = offset.x - cx
-                            val dy = offset.y - cy
-                            // Map angle to match arc range: startAngle = 108°, sweep = 324° (gap at bottom 72°..108°)
-                            val deg = (Math.toDegrees(kotlin.math.atan2(dy.toDouble(), dx.toDouble())) + 360.0) % 360.0
-                            val rel = ((deg - 108.0 + 360.0) % 360.0)
-                            val frac = when {
-                                rel <= 324.0 -> (rel / 324.0).toFloat()
-                                rel < 342.0 -> 1f
-                                else -> 0f
-                            }.coerceIn(0f, 1f)
-                            haptics.tick()
-                            state.startSeek(frac)
-                            state.finishSeek(duration, actions.onSeekTo)
+                            val outerR = minOf(size.width, size.height) * 0.49f
+                            val dx0 = down.position.x - cx
+                            val dy0 = down.position.y - cy
+                            val distFromCenter = kotlin.math.hypot(dx0, dy0)
+                            val isOnArcRing = distFromCenter >= outerR * 0.66f
+
+                            if (isOnArcRing) {
+                                down.consume()
+                                val initialFrac = computeSupernovaArcFraction(dx0, dy0)
+                                haptics.tick()
+                                state.startSeek(initialFrac)
+                                var latestFrac = initialFrac
+                                var canceled = false
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val change = event.changes.firstOrNull { it.id == down.id }
+                                        ?: event.changes.firstOrNull()
+                                        ?: break
+                                    if (!change.pressed) {
+                                        latestFrac = computeSupernovaArcFraction(
+                                            change.position.x - cx,
+                                            change.position.y - cy
+                                        )
+                                        change.consume()
+                                        break
+                                    }
+                                    if (change.isConsumed) {
+                                        canceled = true
+                                        break
+                                    }
+                                    latestFrac = computeSupernovaArcFraction(
+                                        change.position.x - cx,
+                                        change.position.y - cy
+                                    )
+                                    state.startSeek(latestFrac)
+                                    change.consume()
+                                }
+                                if (canceled) {
+                                    state.isSeeking = false
+                                } else {
+                                    haptics.tick()
+                                    state.startSeek(latestFrac)
+                                    state.finishSeek(currentDuration, actions.onSeekTo)
+                                }
+                            } else {
+                                // Inner disc: allow tap-to-seek without intercepting horizontal swipe-to-skip!
+                                var movedPastSlop = false
+                                var upPosition = down.position
+                                val touchSlop = viewConfiguration.touchSlop
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val change = event.changes.firstOrNull { it.id == down.id }
+                                        ?: event.changes.firstOrNull()
+                                        ?: break
+                                    if (!change.pressed) {
+                                        upPosition = change.position
+                                        break
+                                    }
+                                    if ((change.position - down.position).getDistance() > touchSlop) {
+                                        movedPastSlop = true
+                                        break
+                                    }
+                                }
+                                if (!movedPastSlop) {
+                                    val frac = computeSupernovaArcFraction(upPosition.x - cx, upPosition.y - cy)
+                                    haptics.tick()
+                                    state.startSeek(frac)
+                                    state.finishSeek(currentDuration, actions.onSeekTo)
+                                }
+                            }
                         }
                     },
                 contentAlignment = Alignment.Center
@@ -944,6 +1052,7 @@ internal fun SupernovaPlayerLayout(
                     label = "sn_disc_carousel",
                     modifier = Modifier
                         .size(centerDiscSize)
+                        .playerSharedBounds("player_art_${song.id}")
                         .graphicsLayer {
                             translationX = swipeDragOffset * 0.78f
                             val sc = 1f - 0.14f * dragFrac
@@ -970,7 +1079,9 @@ internal fun SupernovaPlayerLayout(
                             artist = current.artist,
                             title = current.title,
                             album = current.album,
-                            enabled = settings.animatedArtworkEnabled && current.id == song.id,
+                            enabled = settings.anyMotionArtworkEnabled && current.id == song.id,
+                            useAppleMusic = settings.animatedArtworkEnabled,
+                            durationMs = current.durationMs,
                             isPlaying = playbackState.isPlaying
                         )
                     }
@@ -996,6 +1107,7 @@ internal fun SupernovaPlayerLayout(
         // Sound quality label directly under the circular showcase
         AudioQualityBadge(
             quality = song.qualityInfo,
+            isUpgrading = playbackState.isUpgradingQuality,
             contentColorOverride = Color.White.copy(alpha = 0.85f),
             modifier = Modifier
                 .clip(RoundedCornerShape(999.dp))
@@ -1204,7 +1316,9 @@ internal fun FlatPlayerLayout(
                     shape = CircleShape,
                     accentColor = tokens.accent,
                     cornerRadius = 46.dp,
-                    modifier = Modifier.size(92.dp)
+                    modifier = Modifier
+                        .size(92.dp)
+                        .playerSharedBounds("player_art_${song.id}")
                 ) { current ->
                     Box(modifier = Modifier.fillMaxSize()) {
                         AlbumArt(
@@ -1219,7 +1333,9 @@ internal fun FlatPlayerLayout(
                             artist = current.artist,
                             title = current.title,
                             album = current.album,
-                            enabled = settings.animatedArtworkEnabled && current.id == song.id,
+                            enabled = settings.anyMotionArtworkEnabled && current.id == song.id,
+                            useAppleMusic = settings.animatedArtworkEnabled,
+                            durationMs = current.durationMs,
                             isPlaying = playbackState.isPlaying
                         )
                     }
@@ -1232,6 +1348,7 @@ internal fun FlatPlayerLayout(
         // Sound quality label directly under the vinyl thumbnail
         AudioQualityBadge(
             quality = song.qualityInfo,
+            isUpgrading = playbackState.isUpgradingQuality,
             contentColorOverride = inkPrimary.copy(alpha = 0.72f),
             modifier = Modifier
                 .clip(RoundedCornerShape(8.dp))
@@ -1249,6 +1366,8 @@ internal fun FlatPlayerLayout(
             label = "flat_meta",
             modifier = Modifier.padding(horizontal = 28.dp)
         ) { current ->
+            val titleSharedMod = if (current.id == song.id) Modifier.playerSharedBounds("player_title_${current.id}") else Modifier
+            val artistSharedMod = if (current.id == song.id) Modifier.playerSharedBounds("player_artist_${current.id}") else Modifier
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
                     text = current.title,
@@ -1260,7 +1379,7 @@ internal fun FlatPlayerLayout(
                     color = inkPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.basicMarquee()
+                    modifier = titleSharedMod.basicMarquee()
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
@@ -1269,7 +1388,7 @@ internal fun FlatPlayerLayout(
                     color = inkMuted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.clickable {
+                    modifier = artistSharedMod.clickable {
                         actions.onMinimize()
                         actions.onGoToArtist(current.artist)
                     }
@@ -1465,6 +1584,7 @@ internal fun HeadsUpPlayerLayout(
                     modifier = Modifier
                         .size(archSize)
                         .align(Alignment.BottomCenter)
+                        .playerSharedBounds("player_art_${song.id}")
                         .clip(CircleShape)
                         .rotate(cdAngle),
                     contentAlignment = Alignment.Center
@@ -1492,7 +1612,9 @@ internal fun HeadsUpPlayerLayout(
                                 artist = current.artist,
                                 title = current.title,
                                 album = current.album,
-                                enabled = settings.animatedArtworkEnabled && current.id == song.id,
+                                enabled = settings.anyMotionArtworkEnabled && current.id == song.id,
+                                useAppleMusic = settings.animatedArtworkEnabled,
+                                durationMs = current.durationMs,
                                 isPlaying = playbackState.isPlaying
                             )
                         }
@@ -1568,6 +1690,7 @@ internal fun HeadsUpPlayerLayout(
                 // Sound quality label directly under the CD arch thumbnail
                 AudioQualityBadge(
                     quality = song.qualityInfo,
+                    isUpgrading = playbackState.isUpgradingQuality,
                     contentColorOverride = inkPrimary.copy(alpha = 0.78f),
                     modifier = Modifier
                         .clip(RoundedCornerShape(999.dp))
@@ -1582,6 +1705,8 @@ internal fun HeadsUpPlayerLayout(
                     transitionSpec = { fadeIn(tween(240)) togetherWith fadeOut(tween(180)) },
                     label = "headsup_meta"
                 ) { current ->
+                    val titleSharedMod = if (current.id == song.id) Modifier.playerSharedBounds("player_title_${current.id}") else Modifier
+                    val artistSharedMod = if (current.id == song.id) Modifier.playerSharedBounds("player_artist_${current.id}") else Modifier
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(
                             text = current.title,
@@ -1589,7 +1714,7 @@ internal fun HeadsUpPlayerLayout(
                             color = inkPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.basicMarquee()
+                            modifier = titleSharedMod.basicMarquee()
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1600,7 +1725,7 @@ internal fun HeadsUpPlayerLayout(
                                 color = inkPrimary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.clickable {
+                                modifier = artistSharedMod.clickable {
                                     actions.onMinimize()
                                     actions.onGoToArtist(current.artist)
                                 }
@@ -1961,7 +2086,9 @@ internal fun SuperMinimalPlayerLayout(
                 shape = RoundedCornerShape(22.dp),
                 accentColor = tokens.accent,
                 cornerRadius = 22.dp,
-                modifier = Modifier.size(artSize)
+                modifier = Modifier
+                    .size(artSize)
+                    .playerSharedBounds("player_art_${song.id}")
             ) { current ->
             Box(modifier = Modifier.fillMaxSize()) {
                 AlbumArt(
@@ -1976,7 +2103,9 @@ internal fun SuperMinimalPlayerLayout(
                     artist = current.artist,
                     title = current.title,
                     album = current.album,
-                    enabled = settings.animatedArtworkEnabled && current.id == song.id,
+                    enabled = settings.anyMotionArtworkEnabled && current.id == song.id,
+                    useAppleMusic = settings.animatedArtworkEnabled,
+                    durationMs = current.durationMs,
                     isPlaying = playbackState.isPlaying
                 )
             }
@@ -1988,6 +2117,7 @@ internal fun SuperMinimalPlayerLayout(
         // Sound quality label directly under the square thumbnail
         AudioQualityBadge(
             quality = song.qualityInfo,
+            isUpgrading = playbackState.isUpgradingQuality,
             contentColorOverride = inkPrimary.copy(alpha = 0.72f),
             modifier = Modifier
                 .clip(RoundedCornerShape(8.dp))
@@ -2003,6 +2133,8 @@ internal fun SuperMinimalPlayerLayout(
             transitionSpec = { fadeIn(tween(240)) togetherWith fadeOut(tween(180)) },
             label = "smin_meta"
         ) { current ->
+            val titleSharedMod = if (current.id == song.id) Modifier.playerSharedBounds("player_title_${current.id}") else Modifier
+            val artistSharedMod = if (current.id == song.id) Modifier.playerSharedBounds("player_artist_${current.id}") else Modifier
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
                     text = current.title,
@@ -2010,7 +2142,7 @@ internal fun SuperMinimalPlayerLayout(
                     color = inkPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.basicMarquee()
+                    modifier = titleSharedMod.basicMarquee()
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
@@ -2019,7 +2151,7 @@ internal fun SuperMinimalPlayerLayout(
                     color = inkMuted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.clickable {
+                    modifier = artistSharedMod.clickable {
                         actions.onMinimize()
                         actions.onGoToArtist(current.artist)
                     }
@@ -2340,7 +2472,9 @@ internal fun CassettePlayerLayout(
                             shape = RoundedCornerShape(8.dp),
                             accentColor = tokens.accent,
                             cornerRadius = 8.dp,
-                            modifier = Modifier.size(96.dp)
+                            modifier = Modifier
+                                .size(96.dp)
+                                .playerSharedBounds("player_art_${song.id}")
                         ) { current ->
                             Box(modifier = Modifier.fillMaxSize()) {
                                 AlbumArt(
@@ -2355,7 +2489,9 @@ internal fun CassettePlayerLayout(
                                     artist = current.artist,
                                     title = current.title,
                                     album = current.album,
-                                    enabled = settings.animatedArtworkEnabled && current.id == song.id,
+                                    enabled = settings.anyMotionArtworkEnabled && current.id == song.id,
+                                    useAppleMusic = settings.animatedArtworkEnabled,
+                                    durationMs = current.durationMs,
                                     isPlaying = playbackState.isPlaying
                                 )
                             }
@@ -2384,6 +2520,7 @@ internal fun CassettePlayerLayout(
         // Sound quality label directly under the cassette shell
         AudioQualityBadge(
             quality = song.qualityInfo,
+            isUpgrading = playbackState.isUpgradingQuality,
             contentColorOverride = inkPrimary.copy(alpha = 0.72f),
             modifier = Modifier
                 .clip(RoundedCornerShape(8.dp))
@@ -2406,6 +2543,8 @@ internal fun CassettePlayerLayout(
                 label = "cassette_meta",
                 modifier = Modifier.weight(1f)
             ) { current ->
+                val titleSharedMod = if (current.id == song.id) Modifier.playerSharedBounds("player_title_${current.id}") else Modifier
+                val artistSharedMod = if (current.id == song.id) Modifier.playerSharedBounds("player_artist_${current.id}") else Modifier
                 Column {
                     Text(
                         text = current.title,
@@ -2413,7 +2552,7 @@ internal fun CassettePlayerLayout(
                         color = inkPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.basicMarquee()
+                        modifier = titleSharedMod.basicMarquee()
                     )
                     Spacer(modifier = Modifier.height(3.dp))
                     Text(
@@ -2422,7 +2561,7 @@ internal fun CassettePlayerLayout(
                         color = inkMuted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.clickable {
+                        modifier = artistSharedMod.clickable {
                             actions.onMinimize()
                             actions.onGoToArtist(current.artist)
                         }
@@ -2430,15 +2569,50 @@ internal fun CassettePlayerLayout(
                 }
             }
             Spacer(modifier = Modifier.width(8.dp))
+            if (song.folderPath.startsWith("bitchord://") || song.folderPath.startsWith("ytmusic://")) {
+                val isDownloading = song.folderPath in settings.downloadingSongKeys
+                val isDownloaded = song.folderPath in settings.downloadedSongKeys
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .pressableScale(0.84f)
+                        .clickable(enabled = !isDownloading) {
+                            haptics.click()
+                            actions.onDownloadCurrentSong(song)
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    when {
+                        isDownloading -> androidx.compose.material3.CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = inkPrimary
+                        )
+                        isDownloaded -> Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = "Downloaded",
+                            tint = Color(0xFF34D399),
+                            modifier = Modifier.size(21.dp)
+                        )
+                        else -> Icon(
+                            imageVector = Icons.Rounded.Download,
+                            contentDescription = "Download highest quality",
+                            tint = inkPrimary.copy(alpha = 0.80f),
+                            modifier = Modifier.size(21.dp)
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.width(10.dp))
+            }
             Icon(
-                imageVector = if (song.isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                imageVector = if (song.isLiked) com.nivak.player.ui.components.NivakModernIcons.HeartFilled else com.nivak.player.ui.components.NivakModernIcons.HeartOutline,
                 contentDescription = "Like",
                 tint = if (song.isLiked) Color(0xFFFF4D6D) else inkPrimary.copy(alpha = 0.80f),
                 modifier = Modifier.size(24.dp).pressableScale(0.84f).clickable { haptics.confirm(); actions.onToggleLike(song.id) }
             )
             Spacer(modifier = Modifier.width(14.dp))
             Icon(
-                imageVector = Icons.Rounded.ChatBubbleOutline,
+                imageVector = com.nivak.player.ui.components.NivakModernIcons.Lyrics,
                 contentDescription = "Lyrics",
                 tint = if (lyrics.hasLyrics) inkPrimary else inkMuted,
                 modifier = Modifier.size(23.dp).pressableScale(0.84f).clickable { haptics.tick(); state.showLyrics = true }
@@ -2513,7 +2687,7 @@ internal fun CassettePlayerLayout(
                 modifier = Modifier.size(34.dp).pressableScale(0.84f).clickable { haptics.click(); actions.onNext() }
             )
             Icon(
-                imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
+                imageVector = com.nivak.player.ui.components.NivakModernIcons.Queue,
                 contentDescription = "Queue",
                 tint = inkPrimary.copy(alpha = 0.85f),
                 modifier = Modifier
@@ -2528,7 +2702,7 @@ internal fun CassettePlayerLayout(
 
         // Compact sleep timer trigger anchor
         Icon(
-            imageVector = Icons.Rounded.Bedtime,
+            imageVector = com.nivak.player.ui.components.NivakModernIcons.SleepTimer,
             contentDescription = "Sleep timer",
             tint = if (playbackState.sleepTimer.isActive) inkPrimary else inkMuted,
             modifier = Modifier
@@ -2703,7 +2877,9 @@ internal fun OldSkoolPlayerLayout(
                         shape = CircleShape,
                         accentColor = tokens.accent,
                         cornerRadius = 56.dp * scaleF,
-                        modifier = Modifier.size(112.dp * scaleF)
+                        modifier = Modifier
+                            .size(112.dp * scaleF)
+                            .playerSharedBounds("player_art_${song.id}")
                     ) { current ->
                         Box(modifier = Modifier.fillMaxSize()) {
                             AlbumArt(
@@ -2718,7 +2894,9 @@ internal fun OldSkoolPlayerLayout(
                                 artist = current.artist,
                                 title = current.title,
                                 album = current.album,
-                                enabled = settings.animatedArtworkEnabled && current.id == song.id,
+                                enabled = settings.anyMotionArtworkEnabled && current.id == song.id,
+                                useAppleMusic = settings.animatedArtworkEnabled,
+                                durationMs = current.durationMs,
                                 isPlaying = playbackState.isPlaying
                             )
                         }
@@ -2750,6 +2928,7 @@ internal fun OldSkoolPlayerLayout(
         // Sound quality label directly under the vinyl platter
         AudioQualityBadge(
             quality = song.qualityInfo,
+            isUpgrading = playbackState.isUpgradingQuality,
             contentColorOverride = inkPrimary.copy(alpha = 0.78f),
             modifier = Modifier
                 .clip(RoundedCornerShape(8.dp))
@@ -2766,6 +2945,8 @@ internal fun OldSkoolPlayerLayout(
             transitionSpec = { fadeIn(tween(240)) togetherWith fadeOut(tween(180)) },
             label = "oldskool_meta"
         ) { current ->
+            val titleSharedMod = if (current.id == song.id) Modifier.playerSharedBounds("player_title_${current.id}") else Modifier
+            val artistSharedMod = if (current.id == song.id) Modifier.playerSharedBounds("player_artist_${current.id}") else Modifier
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
                     text = current.title,
@@ -2773,14 +2954,15 @@ internal fun OldSkoolPlayerLayout(
                     color = inkPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.basicMarquee()
+                    modifier = titleSharedMod.basicMarquee()
                 )
                 Text(
                     text = current.artist,
                     style = MaterialTheme.typography.bodySmall,
                     color = inkMuted,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = artistSharedMod
                 )
             }
         }
@@ -2949,4 +3131,18 @@ private fun OldSkoolMetallicSlider(
             style = Stroke(width = 0.8.dp.toPx())
         )
     }
+}
+
+/**
+ * Maps a vector `(dx, dy)` relative to the Supernova circular progress center to `[0f, 1f]`
+ * along its 324° clockwise sweep starting at 108° (bottom-left gap edge).
+ */
+internal fun computeSupernovaArcFraction(dx: Float, dy: Float): Float {
+    val deg = (Math.toDegrees(kotlin.math.atan2(dy.toDouble(), dx.toDouble())) + 360.0) % 360.0
+    val rel = ((deg - 108.0 + 360.0) % 360.0)
+    return when {
+        rel <= 324.0 -> (rel / 324.0).toFloat()
+        rel < 342.0 -> 1f
+        else -> 0f
+    }.coerceIn(0f, 1f)
 }

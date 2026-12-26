@@ -138,12 +138,13 @@ fun ChaseLyricsStage(
         if (isDark) lerpColor(raw, Color(0xFFFFE1B8), 0.62f)
         else lerpColor(raw, Color(0xFF4A3628), 0.40f)
     }
-    val wordStyle = remember {
+    val hasComplexLines = remember(lines) { lines.any { containsComplexScript(it.text) } }
+    val wordStyle = remember(hasComplexLines) {
         TextStyle(
             fontSize = 21.sp,
             lineHeight = 28.sp,
             fontWeight = FontWeight.SemiBold,
-            letterSpacing = (-0.25).sp
+            letterSpacing = if (hasComplexLines) 0.sp else (-0.25).sp
         )
     }
 
@@ -512,6 +513,66 @@ private fun pickContrastingBubbleInk(bg: Color): Color {
     return if (bg.luminance() > 0.48f) Color(0xFF101116) else Color.White
 }
 
+internal fun computePastelBubbleHsv(hue: Float, saturation: Float, value: Float): Triple<Float, Float, Float> {
+    var h = ((hue % 360f) + 360f) % 360f
+    // Soften harsh lime / pure green hues slightly toward mint/emerald
+    if (h in 74f..136f) {
+        val progress = ((h - 74f) / (136f - 74f)).coerceIn(0f, 1f)
+        val targetMintEmerald = 148f + progress * 16f
+        hsvShift(h, targetMintEmerald, 0.72f).also { h = it }
+    }
+    // Soft baby-pastel palette (e.g. baby pink instead of neon magenta, soft mint instead of acid green)
+    val s = (saturation * 0.54f).coerceIn(0.22f, 0.38f)
+    val v = value.coerceIn(0.86f, 0.95f)
+    return Triple(h, s, v)
+}
+
+private fun hsvShift(a: Float, b: Float, t: Float): Float = a + (b - a) * t
+
+/**
+ * Picks a luminous, song-matched bubble highlight accent directly from [artworkColors]
+ * while preserving the track's true palette hue rather than forcing a single fixed tint.
+ */
+internal fun pickDynamicBubbleAccent(artworkColors: List<Color>): Color {
+    if (artworkColors.isEmpty()) return Color(0xFF64B5F6)
+    val hsv = FloatArray(3)
+    var bestColor = artworkColors[0]
+    var bestScore = -1f
+    for (candidate in artworkColors.take(4)) {
+        val argb = (
+            ((candidate.alpha * 255f).toInt().coerceIn(0, 255) shl 24) or
+                ((candidate.red * 255f).toInt().coerceIn(0, 255) shl 16) or
+                ((candidate.green * 255f).toInt().coerceIn(0, 255) shl 8) or
+                (candidate.blue * 255f).toInt().coerceIn(0, 255)
+            )
+        android.graphics.Color.colorToHSV(argb, hsv)
+        val sat = hsv[1]
+        val valB = hsv[2]
+        // Prefer richer chromatic hues with usable brightness for the frosted pill
+        val score = sat * 1.4f + (if (valB in 0.25f..0.95f) 0.45f else 0.1f)
+        if (score > bestScore) {
+            bestScore = score
+            bestColor = candidate
+        }
+    }
+    val argb = (
+        (0xFF shl 24) or
+            ((bestColor.red * 255f).toInt().coerceIn(0, 255) shl 16) or
+            ((bestColor.green * 255f).toInt().coerceIn(0, 255) shl 8) or
+            (bestColor.blue * 255f).toInt().coerceIn(0, 255)
+        )
+    android.graphics.Color.colorToHSV(argb, hsv)
+    if (hsv[1] < 0.08f) {
+        // Monochrome cover: crisp silver-white highlight derived from the cover tone
+        return lerpColor(bestColor, Color(0xFFE6EAF2), 0.72f)
+    }
+    val (h, s, v) = computePastelBubbleHsv(hsv[0], hsv[1], hsv[2])
+    hsv[0] = h
+    hsv[1] = s
+    hsv[2] = v
+    return Color(android.graphics.Color.HSVToColor(hsv))
+}
+
 @Composable
 fun BubbleLyricsStage(
     song: Song,
@@ -532,14 +593,10 @@ fun BubbleLyricsStage(
     onStopBrowsing: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    // Vibrant rose/coral/artwork-derived pill accent matching bubble.mp4
-    val rawAccent = artworkColors.getOrElse(1) { Color(0xFFF08CA0) }
+    // Dynamically themed pill accent matching the currently playing song's artwork colors
+    val targetAccent = remember(artworkColors) { pickDynamicBubbleAccent(artworkColors) }
     val pillAccent by animateColorAsState(
-        targetValue = if (rawAccent.luminance() < 0.25f) {
-            lerpColor(rawAccent, Color(0xFFF298A6), 0.72f)
-        } else {
-            lerpColor(rawAccent, Color(0xFFF49AA7), 0.35f)
-        },
+        targetValue = targetAccent,
         animationSpec = tween(700),
         label = "bubble_pill_accent"
     )
@@ -928,6 +985,24 @@ fun MinimalWordWipeLine(
             fontWeight = FontWeight.Bold,
             letterSpacing = (-0.4).sp
         )
+    }
+    val hasComplexScript = remember(words) {
+        words.any { containsComplexScript(it.text) }
+    }
+    if (hasComplexScript) {
+        IntactLineWordWipe(
+            words = words,
+            positionMs = positionMs,
+            textStyle = baseStyle.copy(letterSpacing = 0.sp),
+            inkColor = inkColor,
+            glowColor = inkColor,
+            isDark = isDark,
+            centered = false,
+            kineticPop = false,
+            onClick = onClick,
+            modifier = modifier
+        )
+        return
     }
 
     FlowRow(

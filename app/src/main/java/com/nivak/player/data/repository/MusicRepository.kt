@@ -6,6 +6,7 @@ import com.nivak.player.data.local.dao.PlaylistDao
 import com.nivak.player.data.local.dao.SongDao
 import com.nivak.player.data.local.entity.PlayHistoryEntity
 import com.nivak.player.data.mapper.toDomain
+import com.nivak.player.data.mapper.toEntity
 import com.nivak.player.data.preferences.SettingsDataStore
 import com.nivak.player.data.scanner.LibraryScanner
 import com.nivak.player.domain.mix.MixGenerator
@@ -160,5 +161,13 @@ class MusicRepository @Inject constructor(
 
     suspend fun setCustomLrcUri(songId: Long, lrcUri: String?) {
         songDao.setCustomLrcUri(songId, lrcUri)
+    }
+
+    suspend fun setEmbeddedLyrics(songId: Long, embeddedLyrics: String?) {
+        songDao.setEmbeddedLyrics(songId, embeddedLyrics)
+    }
+
+    suspend fun upsertOnlineSong(song: Song) = withContext(Dispatchers.IO) {
+        songDao.upsertSongs(listOf(song.toEntity()))
     }
 }

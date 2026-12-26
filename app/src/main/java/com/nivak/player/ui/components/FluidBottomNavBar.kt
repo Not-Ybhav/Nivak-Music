@@ -46,6 +46,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
@@ -55,6 +56,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -108,6 +111,7 @@ fun FluidBottomNavBar(
     onToggleLike: (() -> Unit)? = null,
     isMusicExpanded: Boolean? = null,
     onMusicExpandedChange: ((Boolean) -> Unit)? = null,
+    onMiniPlayerBoundsChanged: ((Rect) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val tokens = NivakThemeTokens.colors
@@ -132,12 +136,12 @@ fun FluidBottomNavBar(
         else -> NavMorphState.TABS_EXPANDED
     }
 
-    val glassFill = if (tokens.isDark) Color(0xFF17181E).copy(alpha = 0.80f) else Color.White.copy(alpha = 0.88f)
-    val glassSheenTop = if (tokens.isDark) Color.White.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.96f)
-    val glassSheenBot = if (tokens.isDark) Color.White.copy(alpha = 0.03f) else Color.White.copy(alpha = 0.72f)
-    val glassRimTop = if (tokens.isDark) Color.White.copy(alpha = 0.28f) else Color.Black.copy(alpha = 0.08f)
-    val glassRimBot = if (tokens.isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.04f)
-    val shadowSpot = Color.Black.copy(alpha = if (tokens.isDark) 0.50f else 0.12f)
+    val glassFill = if (tokens.isDark) Color(0xFF17181E).copy(alpha = 0.62f) else Color.White.copy(alpha = 0.70f)
+    val glassSheenTop = if (tokens.isDark) Color.White.copy(alpha = 0.11f) else Color.White.copy(alpha = 0.76f)
+    val glassSheenBot = if (tokens.isDark) Color.White.copy(alpha = 0.02f) else Color.White.copy(alpha = 0.48f)
+    val glassRimTop = if (tokens.isDark) Color.White.copy(alpha = 0.24f) else Color.Black.copy(alpha = 0.08f)
+    val glassRimBot = if (tokens.isDark) Color.White.copy(alpha = 0.06f) else Color.Black.copy(alpha = 0.04f)
+    val shadowSpot = Color.Black.copy(alpha = if (tokens.isDark) 0.42f else 0.10f)
 
     BoxWithConstraints(
         modifier = modifier
@@ -228,6 +232,9 @@ fun FluidBottomNavBar(
                     modifier = Modifier
                         .width(playerWidth.coerceAtLeast(0.dp))
                         .height(62.dp)
+                        .onGloballyPositioned { coords ->
+                            onMiniPlayerBoundsChanged?.invoke(coords.boundsInRoot())
+                        }
                         .shadow(16.dp, CircleShape, spotColor = shadowSpot, ambientColor = shadowSpot)
                         .clip(CircleShape)
                         .background(glassFill, CircleShape)
@@ -647,7 +654,7 @@ private fun UnifiedPlayerMorphContent(
                         modifier = Modifier.size(38.dp).pressableScale(pressedScale = 0.82f)
                     ) {
                         Icon(
-                            imageVector = if (song.isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                            imageVector = if (song.isLiked) NivakModernIcons.HeartFilled else NivakModernIcons.HeartOutline,
                             contentDescription = if (song.isLiked) "Unlike track" else "Like track",
                             tint = if (song.isLiked) Color(0xFFFF4D6D) else fgPrimary.copy(alpha = 0.82f),
                             modifier = Modifier.size(22.dp)

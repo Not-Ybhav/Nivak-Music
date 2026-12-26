@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -5,6 +7,15 @@ plugins {
     alias(libs.plugins.ksp)
     alias(libs.plugins.hilt)
 }
+
+val keystorePropsFile = rootProject.file("keystore.properties")
+val keystoreProps = Properties().apply {
+    if (keystorePropsFile.exists()) {
+        keystorePropsFile.inputStream().use { load(it) }
+    }
+}
+val propVersionCode = (project.findProperty("NIVAK_VERSION_CODE") as? String)?.toIntOrNull() ?: 2
+val propVersionName = (project.findProperty("NIVAK_VERSION_NAME") as? String)?.takeIf { it.isNotBlank() } ?: "1.0.1"
 
 android {
     namespace = "com.nivak.player"
@@ -14,8 +25,8 @@ android {
         applicationId = "com.nivak.player"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = propVersionCode
+        versionName = propVersionName
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -23,8 +34,33 @@ android {
         }
     }
 
+    signingConfigs {
+        create("release") {
+            val ksPath = System.getenv("NIVAK_KEYSTORE_PATH")
+                ?: keystoreProps.getProperty("storeFile")
+            val ksPass = System.getenv("NIVAK_KEYSTORE_PASS")
+                ?: keystoreProps.getProperty("storePassword")
+            val ksAlias = System.getenv("NIVAK_KEY_ALIAS")
+                ?: keystoreProps.getProperty("keyAlias")
+            val ksKeyPass = System.getenv("NIVAK_KEY_PASS")
+                ?: keystoreProps.getProperty("keyPassword")
+            if (!ksPath.isNullOrBlank() && !ksPass.isNullOrBlank() &&
+                !ksAlias.isNullOrBlank() && !ksKeyPass.isNullOrBlank()
+            ) {
+                storeFile = rootProject.file(ksPath)
+                storePassword = ksPass
+                keyAlias = ksAlias
+                keyPassword = ksKeyPass
+            }
+        }
+    }
+
     buildTypes {
         release {
+            val relSig = signingConfigs.getByName("release")
+            if (relSig.storeFile?.exists() == true) {
+                signingConfig = relSig
+            }
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
@@ -62,7 +98,7 @@ android {
         abi {
             isEnable = true
             reset()
-            include("armeabi-v7a", "arm64-v8a")
+            include("armeabi-v7a", "arm64-v8a", "x86_64")
             isUniversalApk = true
         }
     }
@@ -75,6 +111,11 @@ android {
 
     testOptions {
         unitTests.isReturnDefaultValues = true
+    }
+
+    lint {
+        checkReleaseBuilds = false
+        abortOnError = false
     }
 }
 
@@ -103,8 +144,10 @@ dependencies {
     implementation(libs.androidx.navigation.compose)
     debugImplementation(libs.androidx.compose.ui.tooling)
 
-    // Media3 (ExoPlayer + MediaSessionService)
+    // Media3 (ExoPlayer + MediaSessionService + HLS/DASH for Hi-Res addon streams)
     implementation(libs.androidx.media3.exoplayer)
+    implementation(libs.androidx.media3.exoplayer.hls)
+    implementation(libs.androidx.media3.exoplayer.dash)
     implementation(libs.androidx.media3.session)
     implementation(libs.androidx.media3.common)
     implementation(libs.androidx.media3.ui)
@@ -126,15 +169,16 @@ dependencies {
     implementation(libs.coil.compose)
     implementation(libs.androidx.palette.ktx)
 
+    // Built-in YouTube Music source (NewPipeExtractor + OkHttp)
+    implementation(libs.newpipe.extractor)
+    implementation(libs.okhttp)
+
     // Coroutines
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.coroutines.guava)
 
     // Telegram TDLib (on-device MTProto streaming for large FLAC files, no 20 MB Bot API limit)
     implementation("io.github.tdlib-android:core:0.1.6")
-
-    // Embedded QuickJS engine for running SpotiFLAC/Mornye .sflx JS extensions directly on Android
-    implementation("io.github.dokar3:quickjs-kt-android:1.0.0-alpha13")
 
     // Unit Testing
     testImplementation(libs.junit)

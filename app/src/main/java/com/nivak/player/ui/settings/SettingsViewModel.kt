@@ -2,6 +2,12 @@ package com.nivak.player.ui.settings
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.nivak.player.data.canvas.SpotifyCanvasAuthUiState
+import com.nivak.player.data.canvas.SpotifyCanvasRepository
+import com.nivak.player.data.updates.AnnouncementsUiState
+import com.nivak.player.data.updates.ReleaseAsset
+import com.nivak.player.data.updates.UpdateUiState
+import com.nivak.player.data.updates.UpdatesAndAnnouncementsRepository
 import com.nivak.player.data.preferences.SettingsDataStore
 import com.nivak.player.data.repository.LyricsRepository
 import com.nivak.player.data.repository.MusicRepository
@@ -50,8 +56,16 @@ class SettingsViewModel @Inject constructor(
     private val lyricsRepository: LyricsRepository,
     private val playbackController: PlaybackController,
     private val tdLibManager: TdLibManager,
-    private val telegramPlaylistStore: TelegramPlaylistStore
+    private val telegramPlaylistStore: TelegramPlaylistStore,
+    private val spotifyCanvasRepository: SpotifyCanvasRepository,
+    private val updatesRepo: UpdatesAndAnnouncementsRepository
 ) : ViewModel() {
+
+    val updateUiState: StateFlow<UpdateUiState> = updatesRepo.updateUiState
+    val announcementsUiState: StateFlow<AnnouncementsUiState> = updatesRepo.announcementsUiState
+
+    val spotifyCanvasAuth: StateFlow<SpotifyCanvasAuthUiState> = spotifyCanvasRepository.authUiState
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), SpotifyCanvasAuthUiState())
 
     private val _telegramUiState = MutableStateFlow(TelegramStreamUiState())
     val telegramUiState: StateFlow<TelegramStreamUiState> = _telegramUiState.asStateFlow()
@@ -183,8 +197,86 @@ class SettingsViewModel @Inject constructor(
     fun setAnimatedArtworkEnabled(enabled: Boolean) {
         viewModelScope.launch {
             settingsDataStore.setAnimatedArtworkEnabled(enabled)
-            playbackController.showStatusMessage(if (enabled) "Animated artwork on" else "Animated artwork off")
+            playbackController.showStatusMessage(if (enabled) "Animated song covers on" else "Animated song covers off")
         }
+    }
+
+    fun setAnimatedArtistCanvasEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsDataStore.setAnimatedArtistCanvasEnabled(enabled)
+            playbackController.showStatusMessage(if (enabled) "Animated artist canvas on" else "Animated artist canvas off")
+        }
+    }
+
+    fun setAnimatedArtworkOnMobileData(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsDataStore.setAnimatedArtworkOnMobileData(enabled)
+            playbackController.showStatusMessage(if (enabled) "Canvas mobile data streaming on" else "Canvas limited to Wi-Fi")
+        }
+    }
+
+    fun setSpotifyCanvasDisabled(disabled: Boolean) {
+        viewModelScope.launch {
+            settingsDataStore.setSpotifyCanvasDisabled(disabled)
+            playbackController.showStatusMessage(if (disabled) "Spotify Canvas disabled" else "Spotify Canvas enabled")
+        }
+    }
+
+    fun setSpotifyCanvasPrioritize(prioritize: Boolean) {
+        viewModelScope.launch {
+            settingsDataStore.setSpotifyCanvasPrioritize(prioritize)
+            playbackController.showStatusMessage(if (prioritize) "Prioritizing Spotify Canvas" else "Apple Music artwork prioritized")
+        }
+    }
+
+    fun setSpotifyCanvasAutoHideControls(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsDataStore.setSpotifyCanvasAutoHideControls(enabled)
+        }
+    }
+
+    fun saveSpotifySpDc(rawCookie: String) {
+        val ok = spotifyCanvasRepository.saveSpDcCookie(rawCookie)
+        playbackController.showStatusMessage(
+            if (ok) "sp_dc saved securely on device" else "Paste a valid sp_dc cookie first"
+        )
+    }
+
+    fun removeSpotifySpDc() {
+        spotifyCanvasRepository.removeSpDcCookie()
+        playbackController.showStatusMessage("sp_dc removed from device")
+    }
+
+    fun checkForUpdates() {
+        viewModelScope.launch { updatesRepo.checkForUpdates() }
+    }
+
+    fun selectUpdateAsset(asset: ReleaseAsset) {
+        updatesRepo.selectApkAsset(asset)
+    }
+
+    fun downloadAndVerifyUpdate() {
+        viewModelScope.launch { updatesRepo.downloadAndVerifySelectedApk() }
+    }
+
+    fun installVerifiedUpdate() {
+        updatesRepo.installVerifiedApkOrRequestPermission()
+    }
+
+    fun refreshInstallPermission() {
+        updatesRepo.refreshInstallPermissionState()
+    }
+
+    fun checkAnnouncements() {
+        viewModelScope.launch { updatesRepo.checkAnnouncements(notifyIfNew = true) }
+    }
+
+    fun markAnnouncementRead(id: String) {
+        viewModelScope.launch { updatesRepo.markAnnouncementRead(id) }
+    }
+
+    fun markAllAnnouncementsRead() {
+        viewModelScope.launch { updatesRepo.markAllAnnouncementsRead() }
     }
 
     fun setMusicChangeTransition(transition: MusicChangeTransition) {
@@ -293,6 +385,15 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
+    fun setShowSpeedDial(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsDataStore.setShowSpeedDial(enabled)
+            playbackController.showStatusMessage(
+                if (enabled) "Speed Dial enabled on Home" else "Speed Dial hidden from Home"
+            )
+        }
+    }
+
     fun clearLyricsCache() {
         viewModelScope.launch {
             val count = lyricsRepository.clearLyricsCache()
@@ -392,10 +493,24 @@ class SettingsViewModel @Inject constructor(
             _telegramUiState.value = _telegramUiState.value.copy(isBusy = true, statusText = "Loading your chats & channels…", isError = false)
             when (val res = tdLibManager.loadChats()) {
                 is TelegramResult.Success -> {
+                    val savedAdded = telegramPlaylistStore.channelsFlow.value
+                        .sortedByDescending { it.updatedAt }
+                    val syntheticFromSaved = savedAdded.map { saved ->
+                        TdLibChatItem(
+                            id = saved.chatId,
+                            title = saved.name,
+                            isChannel = true,
+                            isSavedMessages = false
+                        )
+                    }
+                    val prioritized = prioritizeAddedTelegramChats(
+                        chats = (res.data + syntheticFromSaved).distinctBy { it.id },
+                        addedChannelIdsInOrder = savedAdded.map { it.chatId }
+                    )
                     _telegramUiState.value = _telegramUiState.value.copy(
                         isBusy = false,
-                        chats = res.data,
-                        statusText = if (res.data.isEmpty()) "No chats found yet." else "Select a channel or Saved Messages to scan FLACs."
+                        chats = prioritized,
+                        statusText = if (prioritized.isEmpty()) "No chats found yet." else "Select a channel or Saved Messages to scan FLACs."
                     )
                 }
                 is TelegramResult.Error -> {
@@ -411,7 +526,7 @@ class SettingsViewModel @Inject constructor(
             when (val res = tdLibManager.resolvePublicChat(username)) {
                 is TelegramResult.Success -> {
                     val chat = res.data
-                    val merged = (_telegramUiState.value.chats + chat).distinctBy { it.id }
+                    val merged = (listOf(chat) + _telegramUiState.value.chats).distinctBy { it.id }
                     _telegramUiState.value = _telegramUiState.value.copy(isBusy = false, chats = merged)
                     scanTelegramChat(chat)
                 }
@@ -425,8 +540,10 @@ class SettingsViewModel @Inject constructor(
     fun scanTelegramChat(chat: TdLibChatItem) {
         val st = settings.value
         viewModelScope.launch {
+            val reorderedChats = (listOf(chat) + _telegramUiState.value.chats).distinctBy { it.id }
             _telegramUiState.value = _telegramUiState.value.copy(
                 isBusy = true,
+                chats = reorderedChats,
                 selectedChat = chat,
                 statusText = "Scanning audio in ${chat.title}…",
                 isError = false
@@ -482,4 +599,27 @@ class SettingsViewModel @Inject constructor(
             playbackController.showStatusMessage("Signed out of Telegram")
         }
     }
+}
+
+/**
+ * Orders added/saved TDLib channels first (matching [addedChannelIdsInOrder] priority),
+ * followed by Saved Messages and remaining chats without duplicates.
+ */
+internal fun prioritizeAddedTelegramChats(
+    chats: List<TdLibChatItem>,
+    addedChannelIdsInOrder: List<Long>
+): List<TdLibChatItem> {
+    if (addedChannelIdsInOrder.isEmpty()) return chats.distinctBy { it.id }
+    val priorityMap = addedChannelIdsInOrder
+        .distinct()
+        .withIndex()
+        .associate { (idx, id) -> id to idx }
+    return chats
+        .distinctBy { it.id }
+        .sortedWith(
+            compareBy<TdLibChatItem> { priorityMap[it.id] ?: Int.MAX_VALUE }
+                .thenByDescending { it.isSavedMessages }
+                .thenByDescending { it.isChannel }
+                .thenBy { it.title.lowercase() }
+        )
 }

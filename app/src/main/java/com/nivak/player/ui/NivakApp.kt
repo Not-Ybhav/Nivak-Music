@@ -2,6 +2,8 @@ package com.nivak.player.ui
 
 import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -19,6 +21,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
@@ -29,9 +32,11 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -41,18 +46,26 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -63,10 +76,11 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
-import com.nivak.player.ui.addons.AddonFormatPickerSheet
-import com.nivak.player.ui.addons.AddonOnlineAlbumSheet
 import com.nivak.player.ui.addons.AddonViewModel
 import com.nivak.player.ui.addons.AddonsSettingsScreen
+import com.nivak.player.ui.ytmusic.OnlineArtistPageScreen
+import com.nivak.player.ui.ytmusic.OnlinePlaylistPageScreen
+import com.nivak.player.ui.ytmusic.YtMusicLoginScreen
 import com.nivak.player.ui.components.AddToPlaylistBottomSheet
 import com.nivak.player.ui.components.ContextMenuAction
 import com.nivak.player.ui.components.FluidBottomNavBar
@@ -89,6 +103,8 @@ import com.nivak.player.ui.settings.SettingsViewModel
 import com.nivak.player.ui.theme.NivakFloatingPopupPill
 import com.nivak.player.ui.theme.NivakMotion
 import com.nivak.player.ui.theme.NivakTheme
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -107,10 +123,14 @@ private fun tabOrder(route: String?): Int = when (route) {
 
 @Composable
 fun NivakApp(
-    mainViewModel: MainViewModel = hiltViewModel()
+    mainViewModel: MainViewModel = hiltViewModel(),
+    openAnnouncementsNonce: Int = 0
 ) {
     val loadedSettings by mainViewModel.loadedSettings.collectAsState()
     val settings by mainViewModel.settings.collectAsState()
+    val spotifyCanvasAuth by mainViewModel.spotifyCanvasAuth.collectAsState()
+    val updateUiState by mainViewModel.updateUiState.collectAsState()
+    val announcementsUiState by mainViewModel.announcementsUiState.collectAsState()
     val playbackState by mainViewModel.playbackState.collectAsState()
     val playlists by mainViewModel.playlists.collectAsState()
     val scanProgress by mainViewModel.scanProgress.collectAsState()
@@ -197,18 +217,77 @@ fun NivakApp(
         val searchListState = rememberLazyListState()
         val libraryListState = rememberLazyListState()
 
-        var isPlayerExpanded by remember { mutableStateOf(false) }
+        var isPlayerExpandedTarget by remember { mutableStateOf(false) }
+        val playerExpandAnim = remember { Animatable(0f) }
+        var playerExpandJob by remember { mutableStateOf<Job?>(null) }
+        val playerExpandSpring = remember {
+            spring<Float>(dampingRatio = 0.86f, stiffness = 360f, visibilityThreshold = 0.001f)
+        }
+        val animatePlayerExpanded: (Boolean, Float) -> Unit = { expanded, initialVelocity ->
+            isPlayerExpandedTarget = expanded
+            playerExpandJob?.cancel()
+            playerExpandJob = coroutineScope.launch {
+                playerExpandAnim.animateTo(
+                    targetValue = if (expanded) 1f else 0f,
+                    animationSpec = playerExpandSpring,
+                    initialVelocity = initialVelocity
+                )
+            }
+        }
+        LaunchedEffect(playbackState.currentSong?.id) {
+            if (playbackState.currentSong == null) {
+                isPlayerExpandedTarget = false
+                playerExpandJob?.cancel()
+                playerExpandAnim.snapTo(0f)
+            }
+        }
+
+        var rootSizePx by remember { mutableStateOf(IntSize.Zero) }
+        var miniPlayerBoundsInRoot by remember { mutableStateOf(Rect.Zero) }
         var isMiniPlayerExpanded by remember { mutableStateOf(false) }
+        var searchFocusTrigger by remember { mutableIntStateOf(0) }
+        var lastSearchTapMs by remember { mutableLongStateOf(0L) }
 
         val homeViewModel: HomeViewModel = hiltViewModel()
         val searchViewModel: SearchViewModel = hiltViewModel()
         val libraryViewModel: LibraryViewModel = hiltViewModel()
         val settingsViewModel: SettingsViewModel = hiltViewModel()
         val addonViewModel: AddonViewModel = hiltViewModel()
-        val formatPickerTarget by addonViewModel.formatPickerTarget.collectAsState()
-        val albumModalState by addonViewModel.albumModalState.collectAsState()
+        val addonDownloadTasks by addonViewModel.downloadTasks.collectAsState()
+        val ytSession by addonViewModel.ytSession.collectAsState()
+        val ytHomeShelves by addonViewModel.ytHomeShelves.collectAsState()
+        val ytMoods by addonViewModel.ytMoods.collectAsState()
+        val ytPlaylists by addonViewModel.ytPlaylists.collectAsState()
+        val showYtLogin by addonViewModel.showYtLogin.collectAsState()
+        val onlinePlaylistPage by addonViewModel.onlinePlaylistPage.collectAsState()
+        val onlineArtistPage by addonViewModel.onlineArtistPage.collectAsState()
+        val isLoadingOnlinePage by addonViewModel.isLoadingOnlinePage.collectAsState()
+        val ytMenuSong by addonViewModel.ytMenuSong.collectAsState()
+        val downloadingKeys = remember(addonDownloadTasks) {
+            addonDownloadTasks
+                .filter {
+                    it.status == com.nivak.player.data.addons.AddonDownloadStatus.QUEUED ||
+                        it.status == com.nivak.player.data.addons.AddonDownloadStatus.DOWNLOADING
+                }
+                .map { it.songKey }
+                .toSet()
+        }
+        val downloadedKeys = remember(addonDownloadTasks) {
+            addonDownloadTasks
+                .filter { it.status == com.nivak.player.data.addons.AddonDownloadStatus.COMPLETED }
+                .map { it.songKey }
+                .toSet()
+        }
 
         val allSongs by mainViewModel.allSongs.collectAsState()
+
+        LaunchedEffect(openAnnouncementsNonce) {
+            if (openAnnouncementsNonce > 0 && currentRoute != "settings") {
+                navController.navigate("settings") {
+                    launchSingleTop = true
+                }
+            }
+        }
 
         // Keep selected tab index accurate even on nested routes
         val selectedTabIndex = when {
@@ -232,7 +311,11 @@ fun NivakApp(
                 }
         }
 
-        Box(modifier = Modifier.fillMaxSize()) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .onSizeChanged { rootSizePx = it }
+        ) {
                 Scaffold(
                     containerColor = MaterialTheme.colorScheme.background,
                     bottomBar = {
@@ -241,7 +324,7 @@ fun NivakApp(
                                 tabs = BottomTabs,
                                 selectedIndex = selectedTabIndex,
                                 playbackState = playbackState,
-                                onExpandPlayer = { isPlayerExpanded = true },
+                                onExpandPlayer = { animatePlayerExpanded(true, 0f) },
                                 onPlayPause = mainViewModel::togglePlayPause,
                                 onNext = mainViewModel::skipNext,
                                 onPrevious = mainViewModel::skipPrevious,
@@ -250,10 +333,25 @@ fun NivakApp(
                                 },
                                 isMusicExpanded = isMiniPlayerExpanded,
                                 onMusicExpandedChange = { isMiniPlayerExpanded = it },
+                                onMiniPlayerBoundsChanged = { miniPlayerBoundsInRoot = it },
                                 onSelectTab = { tab ->
-                                    // Always close expanded player & collapse expanded MiniPlayer on tab tap
-                                    isPlayerExpanded = false
+                                    // Always close overlays, expanded player & expanded MiniPlayer on tab tap
+                                    addonViewModel.dismissOnlinePlaylistPage()
+                                    addonViewModel.dismissOnlineArtistPage()
+                                    animatePlayerExpanded(false, 0f)
                                     isMiniPlayerExpanded = false
+
+                                    if (tab.route == "search") {
+                                        val now = android.os.SystemClock.elapsedRealtime()
+                                        if (now - lastSearchTapMs <= 420L) {
+                                            searchFocusTrigger++
+                                            lastSearchTapMs = 0L
+                                        } else {
+                                            lastSearchTapMs = now
+                                        }
+                                    } else {
+                                        lastSearchTapMs = 0L
+                                    }
 
                                     if (currentRoute == tab.route) {
                                         // Smooth scroll-to-top when re-tapping the active tab
@@ -287,6 +385,7 @@ fun NivakApp(
                         }
                     }
                 ) { innerPadding ->
+                    Box(modifier = Modifier.fillMaxSize()) {
                     NavHost(
                         navController = navController,
                         startDestination = "home",
@@ -310,7 +409,6 @@ fun NivakApp(
                         },
                         modifier = Modifier
                             .fillMaxSize()
-                            .statusBarsPadding()
                             .padding(bottom = innerPadding.calculateBottomPadding() * 0.0f)
                     ) {
                         composable("home") {
@@ -339,10 +437,26 @@ fun NivakApp(
                                 onSongMore = mainViewModel::openSongOptionsMenu,
                                 onTogglePin = mainViewModel::togglePin,
                                 onDiceClick = { mainViewModel.playRandomSong() },
-                                onOpenArtist = { artist -> navController.navigate("artist/${Uri.encode(artist)}") },
+                                onOpenArtist = { artist -> addonViewModel.openYtArtistByName(artist) },
                                 onOpenMix = { mix -> navController.navigate("mix/${Uri.encode(mix.id)}") },
                                 onOpenSettings = { navController.navigate("settings") },
-                                onRescan = { mainViewModel.triggerLibraryScan(forceFull = false) }
+                                onRescan = {
+                                    mainViewModel.triggerLibraryScan(forceFull = false)
+                                    addonViewModel.refreshYtMusicAccountAndFeed()
+                                },
+                                modifier = Modifier.statusBarsPadding(),
+                                showSpeedDial = settings.showSpeedDial,
+                                ytSignedIn = ytSession.isSignedIn,
+                                ytAvatarUrl = ytSession.accountAvatarUrl,
+                                ytHomeShelves = ytHomeShelves,
+                                ytMoods = ytMoods,
+                                ytPlaylists = ytPlaylists,
+                                onOpenYtLogin = addonViewModel::openYtLogin,
+                                onOpenYtLiked = addonViewModel::openYtLikedSongs,
+                                onPlayYtItem = addonViewModel::playYtMusicItem,
+                                onYtSongLongPress = addonViewModel::openYtSongMenu,
+                                onOpenYtMood = addonViewModel::openYtMood,
+                                unreadBadgeCount = announcementsUiState.unreadCount + if (updateUiState.isUpdateAvailable) 1 else 0
                             )
                         }
 
@@ -352,9 +466,15 @@ fun NivakApp(
                             val isSearching by searchViewModel.isSearching.collectAsState()
                             val recent by searchViewModel.recentSearches.collectAsState()
                             val recommended by searchViewModel.recommendedQueries.collectAsState()
-                            val onlineMode by addonViewModel.onlineSearchMode.collectAsState()
+                            val searchSection by addonViewModel.searchSection.collectAsState()
+                            val searchSuggestions by addonViewModel.searchSuggestions.collectAsState()
+                            val ytSearchError by addonViewModel.ytSearchError.collectAsState()
+                            val addonSearchError by addonViewModel.addonSearchError.collectAsState()
                             val onlineResults by addonViewModel.onlineResults.collectAsState()
                             val isSearchingOnline by addonViewModel.isSearchingOnline.collectAsState()
+                            val onlineFilter by addonViewModel.onlineSearchFilter.collectAsState()
+                            val ytSearchResults by addonViewModel.ytSearchResults.collectAsState()
+                            val likedOnlineKeys by addonViewModel.likedOnlineKeys.collectAsState()
 
                             SearchScreen(
                                 query = query,
@@ -375,15 +495,42 @@ fun NivakApp(
                                 onOpenAlbum = { album -> navController.navigate("album/${Uri.encode(album.key)}") },
                                 onOpenPlaylist = { playlist -> navController.navigate("playlist/${playlist.id}/${Uri.encode(playlist.name)}") },
                                 onSongMore = mainViewModel::openSongOptionsMenu,
-                                onlineMode = onlineMode,
-                                onOnlineModeChange = addonViewModel::setOnlineSearchMode,
+                                onToggleLikeLocalSong = { s -> mainViewModel.toggleLike(s.id) },
+                                onPlayNextLocalSong = mainViewModel::playNext,
+                                onAddToQueueLocalSong = mainViewModel::addToQueue,
+                                onAddToPlaylistLocalSong = mainViewModel::openAddToPlaylistSheet,
+                                modifier = Modifier.statusBarsPadding(),
+                                searchSection = searchSection,
+                                onSearchSectionChange = { sec -> addonViewModel.setSearchSection(sec, query) },
+                                searchFocusTrigger = searchFocusTrigger,
+                                searchSuggestions = searchSuggestions,
+                                ytSearchError = ytSearchError,
+                                addonSearchError = addonSearchError,
+                                onRetryOnlineSearch = { addonViewModel.searchOnline(query, immediate = true) },
                                 onlineResults = onlineResults,
                                 isSearchingOnline = isSearchingOnline,
                                 onSearchOnline = addonViewModel::searchOnline,
-                                onSelectOnlineTrack = addonViewModel::openTrackFormatPicker,
-                                onOpenOnlineAlbum = addonViewModel::openOnlineAlbum,
-                                onDownloadOnlineAlbum = addonViewModel::downloadAlbumDirectly,
-                                onOpenAddonsSettings = { navController.navigate("settings") }
+                                onStreamOnlineTrack = addonViewModel::streamTrack,
+                                onDownloadOnlineTrack = addonViewModel::downloadTrack,
+                                onOpenAddonsSettings = { navController.navigate("settings") },
+                                onlineSearchFilter = onlineFilter,
+                                onSelectOnlineFilter = { filter -> addonViewModel.setOnlineSearchFilter(filter, query) },
+                                ytSearchResults = ytSearchResults,
+                                likedOnlineKeys = likedOnlineKeys,
+                                onPlayYtItem = addonViewModel::playYtMusicItem,
+                                onDownloadYtItem = addonViewModel::downloadYtItem,
+                                onToggleLikeYtItem = addonViewModel::toggleLikeYtItem,
+                                onPlayNextYtItem = addonViewModel::playNextYtItem,
+                                onAddToQueueYtItem = addonViewModel::addToQueueYtItem,
+                                onAddToPlaylistYtItem = { item ->
+                                    mainViewModel.openAddToPlaylistSheet(addonViewModel.placeholderSongFor(item))
+                                },
+                                onToggleLikeAddonTrack = addonViewModel::toggleLikeAddonTrack,
+                                onPlayNextAddonTrack = addonViewModel::playNextAddonTrack,
+                                onAddToQueueAddonTrack = addonViewModel::addToQueueAddonTrack,
+                                onAddToPlaylistAddonTrack = { track ->
+                                    mainViewModel.openAddToPlaylistSheet(addonViewModel.placeholderSongForTrack(track))
+                                }
                             )
                         }
 
@@ -422,7 +569,13 @@ fun NivakApp(
                                 onOpenPlaylist = { pl -> navController.navigate("playlist/${pl.id}/${Uri.encode(pl.name)}") },
                                 onOpenAlbum = { alb -> navController.navigate("album/${Uri.encode(alb.key)}") },
                                 onOpenArtist = { art -> navController.navigate("artist/${Uri.encode(art.name)}") },
-                                onOpenFolder = { fld -> navController.navigate("folder/${Uri.encode(fld.path)}/${Uri.encode(fld.name)}") }
+                                onOpenFolder = { fld -> navController.navigate("folder/${Uri.encode(fld.path)}/${Uri.encode(fld.name)}") },
+                                modifier = Modifier.statusBarsPadding(),
+                                ytSignedIn = ytSession.isSignedIn,
+                                ytLikedCount = addonViewModel.ytLikedSongs.collectAsState().value.size,
+                                ytPlaylists = ytPlaylists,
+                                onOpenYtLiked = addonViewModel::openYtLikedSongs,
+                                onOpenYtPlaylist = addonViewModel::playYtMusicItem
                             )
                         }
 
@@ -432,13 +585,28 @@ fun NivakApp(
                             val prog by settingsViewModel.scanProgress.collectAsState()
                             val eq by settingsViewModel.eqInfo.collectAsState()
                             val tgState by settingsViewModel.telegramUiState.collectAsState()
+                            val scAuth by settingsViewModel.spotifyCanvasAuth.collectAsState()
+                            val updState by settingsViewModel.updateUiState.collectAsState()
+                            val annState by settingsViewModel.announcementsUiState.collectAsState()
 
                             SettingsScreen(
                                 settings = st,
                                 folders = flds,
                                 scanProgress = prog,
                                 eqInfo = eq,
+                                openAnnouncementsNonce = openAnnouncementsNonce,
+                                updateUiState = updState,
+                                onCheckForUpdates = settingsViewModel::checkForUpdates,
+                                onSelectUpdateAsset = settingsViewModel::selectUpdateAsset,
+                                onDownloadAndVerifyUpdate = settingsViewModel::downloadAndVerifyUpdate,
+                                onInstallVerifiedUpdate = settingsViewModel::installVerifiedUpdate,
+                                onRefreshInstallPermission = settingsViewModel::refreshInstallPermission,
+                                announcementsUiState = annState,
+                                onCheckAnnouncements = settingsViewModel::checkAnnouncements,
+                                onMarkAnnouncementRead = settingsViewModel::markAnnouncementRead,
+                                onMarkAllAnnouncementsRead = settingsViewModel::markAllAnnouncementsRead,
                                 onBack = { navController.popBackStack() },
+                                modifier = Modifier.statusBarsPadding(),
                                 onRefreshEq = settingsViewModel::refreshEqualizer,
                                 onUpdateName = settingsViewModel::updateUserName,
                                 onRescan = settingsViewModel::rescanLibrary,
@@ -450,6 +618,14 @@ fun NivakApp(
                                 onLyricsBackgroundModeChange = settingsViewModel::setLyricsBackgroundMode,
                                 onProgressBarStyleChange = settingsViewModel::setProgressBarStyle,
                                 onAnimatedArtworkChange = settingsViewModel::setAnimatedArtworkEnabled,
+                                onAnimatedArtistCanvasChange = settingsViewModel::setAnimatedArtistCanvasEnabled,
+                                onAnimatedArtworkMobileDataChange = settingsViewModel::setAnimatedArtworkOnMobileData,
+                                spotifyCanvasAuth = scAuth,
+                                onSpotifyCanvasDisabledChange = settingsViewModel::setSpotifyCanvasDisabled,
+                                onSpotifyCanvasPrioritizeChange = settingsViewModel::setSpotifyCanvasPrioritize,
+                                onSpotifyCanvasAutoHideChange = settingsViewModel::setSpotifyCanvasAutoHideControls,
+                                onSaveSpotifySpDc = settingsViewModel::saveSpotifySpDc,
+                                onRemoveSpotifySpDc = settingsViewModel::removeSpotifySpDc,
                                 onMusicTransitionChange = settingsViewModel::setMusicChangeTransition,
                                 onDynamicColorChange = settingsViewModel::setDynamicColor,
                                 onReducedEffectsChange = settingsViewModel::setReducedEffects,
@@ -471,7 +647,14 @@ fun NivakApp(
                                 onClearLyricsCache = settingsViewModel::clearLyricsCache,
                                 onHapticsChange = settingsViewModel::setHapticsEnabled,
                                 onForceMaxRefreshRateChange = settingsViewModel::setForceMaxRefreshRate,
+                                onShowSpeedDialChange = settingsViewModel::setShowSpeedDial,
                                 onDefaultLibraryTabChange = settingsViewModel::setDefaultLibraryTab,
+                                ytAccountLabel = ytSession.accountName,
+                                ytAccountHandle = ytSession.accountHandle,
+                                ytAvatarUrl = ytSession.accountAvatarUrl,
+                                ytSignedIn = ytSession.isSignedIn,
+                                onOpenYtLogin = addonViewModel::openYtLogin,
+                                onSignOutYt = addonViewModel::signOutYtMusic,
                                 telegramUiState = tgState,
                                 onTelegramEnabledChange = settingsViewModel::setTelegramEnabled,
                                 onTelegramQualityChange = settingsViewModel::setTelegramQualityPrefs,
@@ -487,20 +670,26 @@ fun NivakApp(
                                 onClearTelegramCache = settingsViewModel::clearTelegramCache,
                                 onLogOutTelegram = settingsViewModel::logOutTelegram,
                                 addonsPageContent = { onAddonsBack ->
-                                    val registries by addonViewModel.registries.collectAsState()
-                                    val installed by addonViewModel.installedAddons.collectAsState()
+                                    val addons by addonViewModel.addons.collectAsState()
                                     val dlTasks by addonViewModel.downloadTasks.collectAsState()
                                     val dlLabel by addonViewModel.downloadDirLabel.collectAsState()
+                                    val defaultAddonSearch by addonViewModel.defaultToAddonSearch.collectAsState()
+                                    val toleranceSec by addonViewModel.trackLengthToleranceSec.collectAsState()
+                                    val builtInYtMusic by addonViewModel.builtInYtMusicEnabled.collectAsState()
                                     val busy by addonViewModel.isBusy.collectAsState()
-                                    val instId by addonViewModel.installingId.collectAsState()
+                                    val testing by addonViewModel.isTestingConnection.collectAsState()
+                                    val testResult by addonViewModel.connectionTestResult.collectAsState()
                                     val msg by addonViewModel.statusMessage.collectAsState()
                                     AddonsSettingsScreen(
-                                        registries = registries,
-                                        installedAddons = installed,
+                                        addons = addons,
                                         downloadTasks = dlTasks,
                                         downloadDirLabel = dlLabel,
+                                        defaultToAddonSearch = defaultAddonSearch,
+                                        trackLengthToleranceSec = toleranceSec,
+                                        builtInYtMusicEnabled = builtInYtMusic,
                                         isBusy = busy,
-                                        installingId = instId,
+                                        isTestingConnection = testing,
+                                        connectionTestResult = testResult,
                                         statusMessage = msg,
                                         onBack = onAddonsBack,
                                         onOpenOnlineSearch = {
@@ -511,21 +700,27 @@ fun NivakApp(
                                                 restoreState = true
                                             }
                                         },
-                                        onAddSourceUrl = addonViewModel::addSourceUrl,
-                                        onAddSpotiFlacPreset = addonViewModel::addSpotiFlacPreset,
-                                        onRefreshRegistry = addonViewModel::refreshRegistry,
-                                        onRemoveRegistry = addonViewModel::removeRegistry,
-                                        onInstallEntry = addonViewModel::installRegistryEntry,
+                                        onTestConnection = addonViewModel::testConnection,
+                                        onClearConnectionTest = addonViewModel::clearConnectionTestResult,
+                                        onAddOrUpdateAddon = addonViewModel::addOrUpdateAddon,
+                                        onRefreshAllHealth = addonViewModel::refreshAllHealth,
                                         onToggleAddonEnabled = addonViewModel::toggleAddonEnabled,
-                                        onSaveAddonConfig = addonViewModel::saveAddonConfig,
-                                        onRunAddonAction = addonViewModel::runAddonAction,
-                                        onUninstallAddon = addonViewModel::uninstallAddon,
+                                        onUpdateAddonQuality = addonViewModel::updateAddonQuality,
+                                        onMoveAddon = addonViewModel::moveAddon,
+                                        onRemoveAddon = addonViewModel::removeAddon,
+                                        onToggleBuiltInYtMusic = addonViewModel::setBuiltInYtMusicEnabled,
+                                        onToggleDefaultToAddonSearch = addonViewModel::setDefaultToAddonSearch,
+                                        onChangeTrackLengthTolerance = addonViewModel::setTrackLengthToleranceSec,
                                         onPickDownloadFolder = addonViewModel::setCustomDownloadFolder,
                                         onResetDownloadFolder = addonViewModel::resetDownloadFolder,
                                         onCancelDownload = addonViewModel::cancelDownload,
                                         onRetryDownload = addonViewModel::retryDownload,
                                         onClearFinishedDownloads = addonViewModel::clearFinishedDownloads,
-                                        onDismissStatus = addonViewModel::clearStatusMessage
+                                        onDismissStatus = addonViewModel::clearStatusMessage,
+                                        ytSession = ytSession,
+                                        onOpenYtLogin = addonViewModel::openYtLogin,
+                                        onRefreshYtFeed = addonViewModel::refreshYtMusicAccountAndFeed,
+                                        onSignOutYt = addonViewModel::signOutYtMusic
                                     )
                                 }
                             )
@@ -544,7 +739,10 @@ fun NivakApp(
                                 onShufflePlay = { list -> val sh = list.shuffled(); mainViewModel.playSong(sh.first(), sh) },
                                 onPlaySong = { s, q -> mainViewModel.playSong(s, q) },
                                 onToggleLike = mainViewModel::toggleLike,
-                                onSongMore = mainViewModel::openSongOptionsMenu
+                                onSongMore = mainViewModel::openSongOptionsMenu,
+                                isArtistHeader = true,
+                                animatedArtistCanvasEnabled = settings.animatedArtistCanvasEnabled,
+                                animatedArtworkOnMobileData = settings.animatedArtworkOnMobileData
                             )
                         }
 
@@ -561,7 +759,10 @@ fun NivakApp(
                                 onShufflePlay = { list -> val sh = list.shuffled(); mainViewModel.playSong(sh.first(), sh) },
                                 onPlaySong = { s, q -> mainViewModel.playSong(s, q) },
                                 onToggleLike = mainViewModel::toggleLike,
-                                onSongMore = mainViewModel::openSongOptionsMenu
+                                onSongMore = mainViewModel::openSongOptionsMenu,
+                                isArtistHeader = true,
+                                animatedArtistCanvasEnabled = settings.animatedArtistCanvasEnabled,
+                                animatedArtworkOnMobileData = settings.animatedArtworkOnMobileData
                             )
                         }
 
@@ -616,7 +817,10 @@ fun NivakApp(
                                 onShufflePlay = { list -> val sh = list.shuffled(); mainViewModel.playSong(sh.first(), sh) },
                                 onPlaySong = { s, q -> mainViewModel.playSong(s, q) },
                                 onToggleLike = mainViewModel::toggleLike,
-                                onSongMore = mainViewModel::openSongOptionsMenu
+                                onSongMore = mainViewModel::openSongOptionsMenu,
+                                isArtistHeader = true,
+                                animatedArtistCanvasEnabled = settings.animatedArtistCanvasEnabled,
+                                animatedArtworkOnMobileData = settings.animatedArtworkOnMobileData
                             )
                         }
 
@@ -638,7 +842,10 @@ fun NivakApp(
                                 onShufflePlay = { list -> val sh = list.shuffled(); mainViewModel.playSong(sh.first(), sh) },
                                 onPlaySong = { s, q -> mainViewModel.playSong(s, q) },
                                 onToggleLike = mainViewModel::toggleLike,
-                                onSongMore = mainViewModel::openSongOptionsMenu
+                                onSongMore = mainViewModel::openSongOptionsMenu,
+                                isArtistHeader = true,
+                                animatedArtistCanvasEnabled = settings.animatedArtistCanvasEnabled,
+                                animatedArtworkOnMobileData = settings.animatedArtworkOnMobileData
                             )
                         }
 
@@ -664,7 +871,10 @@ fun NivakApp(
                                 onShufflePlay = { list -> val sh = list.shuffled(); mainViewModel.playSong(sh.first(), sh) },
                                 onPlaySong = { s, q -> mainViewModel.playSong(s, q) },
                                 onToggleLike = mainViewModel::toggleLike,
-                                onSongMore = mainViewModel::openSongOptionsMenu
+                                onSongMore = mainViewModel::openSongOptionsMenu,
+                                isArtistHeader = true,
+                                animatedArtistCanvasEnabled = settings.animatedArtistCanvasEnabled,
+                                animatedArtworkOnMobileData = settings.animatedArtworkOnMobileData
                             )
                         }
 
@@ -691,20 +901,112 @@ fun NivakApp(
                                 onShufflePlay = { list -> val sh = list.shuffled(); mainViewModel.playSong(sh.first(), sh) },
                                 onPlaySong = { s, q -> mainViewModel.playSong(s, q) },
                                 onToggleLike = mainViewModel::toggleLike,
-                                onSongMore = mainViewModel::openSongOptionsMenu
+                                onSongMore = mainViewModel::openSongOptionsMenu,
+                                isArtistHeader = true,
+                                animatedArtistCanvasEnabled = settings.animatedArtistCanvasEnabled,
+                                animatedArtworkOnMobileData = settings.animatedArtworkOnMobileData
                             )
                         }
                     }
+
+                    // Render Playlist & Artist pages UNDER the MiniPlayer / Bottom NavBar so the MiniPlayer remains accessible everywhere!
+                    onlinePlaylistPage?.let { plPage ->
+                        OnlinePlaylistPageScreen(
+                            page = plPage,
+                            isLoading = isLoadingOnlinePage,
+                            onBack = addonViewModel::dismissOnlinePlaylistPage,
+                            onPlayTrack = addonViewModel::playYtTrackWithList,
+                            onShufflePlay = { list ->
+                                if (list.isNotEmpty()) {
+                                    val sh = list.shuffled()
+                                    addonViewModel.playYtTrackWithList(sh.first(), sh)
+                                }
+                            },
+                            onPlayNext = addonViewModel::playNextYtItem,
+                            onAddToQueue = addonViewModel::addToQueueYtItem,
+                            onDownloadTrack = addonViewModel::downloadYtItem,
+                            onDownloadAll = addonViewModel::downloadAllYtItems,
+                            onShareUrl = addonViewModel::shareUrl,
+                            onOpenArtist = { artistName ->
+                                addonViewModel.dismissOnlinePlaylistPage()
+                                addonViewModel.openYtArtistByName(artistName)
+                            },
+                            onLikeTrack = { track -> mainViewModel.showMessage("Saved ${track.title}") }
+                        )
+                    }
+
+                    onlineArtistPage?.let { arPage ->
+                        OnlineArtistPageScreen(
+                            page = arPage,
+                            isLoading = isLoadingOnlinePage,
+                            userAvatarUrl = ytSession.accountAvatarUrl,
+                            onBack = addonViewModel::dismissOnlineArtistPage,
+                            onPlayTrack = addonViewModel::playYtTrackWithList,
+                            onShufflePlay = { list ->
+                                if (list.isNotEmpty()) {
+                                    val sh = list.shuffled()
+                                    addonViewModel.playYtTrackWithList(sh.first(), sh)
+                                }
+                            },
+                            onPlayNext = addonViewModel::playNextYtItem,
+                            onAddToQueue = addonViewModel::addToQueueYtItem,
+                            onDownloadTrack = addonViewModel::downloadYtItem,
+                            onOpenItem = { item ->
+                                addonViewModel.dismissOnlineArtistPage()
+                                addonViewModel.playYtMusicItem(item)
+                            },
+                            onShareUrl = addonViewModel::shareUrl,
+                            onLikeTrack = { track -> mainViewModel.showMessage("Saved ${track.title}") },
+                            animatedArtistCanvasEnabled = settings.animatedArtistCanvasEnabled,
+                            animatedArtworkOnMobileData = settings.animatedArtworkOnMobileData
+                        )
+                    }
+                    }
                 }
 
-                // Expandable Full Player overlay with smooth jelly-spring slide & fade (crash-free)
-                AnimatedVisibility(
-                    visible = isPlayerExpanded && playbackState.currentSong != null,
-                    enter = slideInVertically(NivakMotion.JellySpringOffset) { it / 2 } + fadeIn(tween(240)),
-                    exit = slideOutVertically(tween(240)) { it / 2 } + fadeOut(tween(180)),
-                    modifier = Modifier.align(Alignment.BottomCenter)
-                ) {
-                    val playerSettings = remember(settings) {
+                // Interactive Full Player morph: follows downward drag 1:1, rounds corners, fades, and morphs into MiniPlayer
+                val expandProgress = playerExpandAnim.value.coerceIn(0f, 1f)
+                if (playbackState.currentSong != null && (isPlayerExpandedTarget || expandProgress > 0.003f)) {
+                    val density = LocalDensity.current
+                    val rootW = rootSizePx.width.toFloat().coerceAtLeast(1f)
+                    val rootH = rootSizePx.height.toFloat().coerceAtLeast(1f)
+                    val dragTravelPx = (rootH * 0.56f).coerceAtLeast(300f)
+                    val fallbackOrbPx = with(density) { 62.dp.toPx() }
+                    val fallbackMarginPx = with(density) { 14.dp.toPx() }
+                    val targetRect = if (miniPlayerBoundsInRoot.width > 8f && miniPlayerBoundsInRoot.height > 8f) {
+                        miniPlayerBoundsInRoot
+                    } else {
+                        Rect(
+                            left = (rootW - fallbackMarginPx - fallbackOrbPx).coerceAtLeast(0f),
+                            top = (rootH - fallbackMarginPx - fallbackOrbPx).coerceAtLeast(0f),
+                            right = (rootW - fallbackMarginPx).coerceAtLeast(fallbackOrbPx),
+                            bottom = (rootH - fallbackMarginPx).coerceAtLeast(fallbackOrbPx)
+                        )
+                    }
+
+                    val endScaleX = (targetRect.width / rootW).coerceIn(0.10f, 0.90f)
+                    val endScaleY = (targetRect.height / rootH).coerceIn(0.06f, 0.90f)
+                    val endScale = ((endScaleX + endScaleY) * 0.5f).coerceIn(0.10f, 0.42f)
+                    val currentScale = endScale + (1f - endScale) * expandProgress
+                    val tx = (targetRect.center.x - rootW * 0.5f) * (1f - expandProgress)
+                    val ty = (targetRect.center.y - rootH * 0.5f) * (1f - expandProgress)
+                    val screenCornerDp = 31f * (1f - expandProgress)
+                    val unscaledCorner = (screenCornerDp / currentScale.coerceAtLeast(0.10f)).dp
+                    val playerAlpha = ((expandProgress - 0.03f) / 0.25f).coerceIn(0f, 1f)
+                    val backdropAlpha = (expandProgress * 0.44f).coerceIn(0f, 0.44f)
+                    val latestDragTravelPx by rememberUpdatedState(dragTravelPx)
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = backdropAlpha))
+                    )
+
+                    val presetNames = remember(
+                        playbackState.audioPipeline.audioSessionId,
+                        settings.equalizerEnabled
+                    ) { mainViewModel.getEqualizerPresetNames() }
+                    val playerSettings = remember(settings, spotifyCanvasAuth, downloadingKeys, downloadedKeys, presetNames) {
                         PlayerSettings(
                             playerTheme = settings.playerTheme,
                             lyricsStyle = settings.lyricsStyle,
@@ -712,15 +1014,23 @@ fun NivakApp(
                             progressBarStyle = settings.progressBarStyle,
                             musicChangeTransition = settings.musicChangeTransition,
                             animatedArtworkEnabled = settings.animatedArtworkEnabled,
+                            animatedArtworkOnMobileData = settings.animatedArtworkOnMobileData,
+                            spotifyCanvasEnabled = !settings.spotifyCanvasDisabled && spotifyCanvasAuth.hasCookie,
+                            spotifyCanvasPrioritize = settings.spotifyCanvasPrioritize,
+                            spotifyCanvasAutoHideControls = settings.spotifyCanvasAutoHideControls,
                             blurUnfocusedLyrics = settings.blurUnfocusedLyrics,
                             lyricsOffsetMs = settings.lyricsOffsetMs,
                             reducedEffects = settings.reducedEffects,
                             liveBackground = settings.liveBackground,
                             wordSyncEnabled = settings.wordSyncedLyrics,
-                            autoMixEnabled = settings.autoMixEnabled
+                            autoMixEnabled = settings.autoMixEnabled,
+                            dspSettings = settings,
+                            equalizerPresetNames = presetNames,
+                            downloadingSongKeys = downloadingKeys,
+                            downloadedSongKeys = downloadedKeys
                         )
                     }
-                    val playerActions = remember(mainViewModel, navController) {
+                    val playerActions = remember(mainViewModel, addonViewModel, navController) {
                         PlayerActions(
                             onSelectPlayerTheme = mainViewModel::setPlayerTheme,
                             onToggleAutoMix = {
@@ -729,7 +1039,20 @@ fun NivakApp(
                             onSelectLyricsStyle = mainViewModel::setLyricsStyle,
                             onSelectLyricsBackgroundMode = mainViewModel::setLyricsBackgroundMode,
                             onAdjustLyricsOffsetMs = mainViewModel::setLyricsOffsetMs,
-                            onMinimize = { isPlayerExpanded = false },
+                            onMinimize = { animatePlayerExpanded(false, 0f) },
+                            onMinimizeDragDelta = { dy ->
+                                playerExpandJob?.cancel()
+                                isPlayerExpandedTarget = false
+                                val nextFrac = (playerExpandAnim.value - dy / latestDragTravelPx).coerceIn(0f, 1f)
+                                coroutineScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                    playerExpandAnim.snapTo(nextFrac)
+                                }
+                            },
+                            onMinimizeDragEnd = { velocityY ->
+                                val shouldMinimize = playerExpandAnim.value < 0.72f || velocityY > 850f
+                                val initVel = (-velocityY / latestDragTravelPx).coerceIn(-6f, 6f)
+                                animatePlayerExpanded(!shouldMinimize, initVel)
+                            },
                             onPlayPause = mainViewModel::togglePlayPause,
                             onNext = mainViewModel::skipNext,
                             onPrevious = mainViewModel::skipPrevious,
@@ -738,11 +1061,21 @@ fun NivakApp(
                             onCycleRepeat = mainViewModel::cycleRepeatMode,
                             onSetRepeatMode = mainViewModel::setRepeatMode,
                             onToggleLike = mainViewModel::toggleLike,
+                            onDownloadCurrentSong = addonViewModel::downloadCurrentSong,
+                            onRevertToOriginalStream = mainViewModel::revertCurrentToOriginalStream,
+                            onRevertToOriginalThumbnail = mainViewModel::revertToOriginalThumbnail,
                             onPlayNext = mainViewModel::playNext,
                             onAddToQueue = mainViewModel::addToQueue,
                             onAddToPlaylist = mainViewModel::openAddToPlaylistSheet,
                             onShowSongInfo = mainViewModel::openSongInfo,
-                            onGoToArtist = { artist -> navController.navigate("artist/${Uri.encode(artist)}") },
+                            onGoToArtist = { artist ->
+                                val isOnline = mainViewModel.playbackState.value.currentSong?.id?.let { it < 0L } == true
+                                if (isOnline) {
+                                    addonViewModel.openYtArtistByName(artist)
+                                } else {
+                                    navController.navigate("artist/${Uri.encode(artist)}")
+                                }
+                            },
                             onGoToAlbum = { key -> navController.navigate("album/${Uri.encode(key)}") },
                             onMoveQueueItem = mainViewModel::moveQueueItem,
                             onRemoveQueueItem = mainViewModel::removeQueueItem,
@@ -753,6 +1086,8 @@ fun NivakApp(
                             onCancelSleepTimer = mainViewModel::cancelSleepTimer,
                             onImportLrc = mainViewModel::importLrcForCurrentSong,
                             onRefreshLyricsFromLrcLib = mainViewModel::refreshLyricsFromLrcLib,
+                            onSelectLyricsSource = mainViewModel::selectLyricsSource,
+                            onSelectAudioOutputDevice = mainViewModel::selectAudioOutputDevice,
                             onSongDeletedFromSystem = mainViewModel::removeSongAfterSystemDelete,
                             onDeleteSongLegacy = mainViewModel::deleteSongLegacy,
                             onShowMessage = mainViewModel::showMessage
@@ -762,7 +1097,20 @@ fun NivakApp(
                         playbackState = playbackState,
                         lyrics = lyrics,
                         settings = playerSettings,
-                        actions = playerActions
+                        actions = playerActions,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                scaleX = currentScale
+                                scaleY = currentScale
+                                translationX = tx
+                                translationY = ty
+                                alpha = playerAlpha
+                                if (unscaledCorner > 0.5.dp) {
+                                    shape = RoundedCornerShape(unscaledCorner)
+                                    clip = true
+                                }
+                            }
                     )
                 }
 
@@ -831,24 +1179,39 @@ fun NivakApp(
                     )
                 }
 
-                albumModalState?.let { state ->
-                    AddonOnlineAlbumSheet(
-                        state = state,
-                        onDownloadWholeAlbum = {
-                            state.details?.let { details ->
-                                addonViewModel.openAlbumFormatPicker(state.addon, details)
+                ytMenuSong?.let { item ->
+                    androidx.activity.compose.BackHandler { addonViewModel.dismissYtSongMenu() }
+                    NivakContextMenu(
+                        expanded = true,
+                        onDismiss = addonViewModel::dismissYtSongMenu,
+                        title = item.title,
+                        actions = listOf(
+                            ContextMenuAction("Play next", Icons.AutoMirrored.Rounded.PlaylistPlay) {
+                                addonViewModel.playNextYtItem(item)
+                            },
+                            ContextMenuAction("Add to queue", Icons.AutoMirrored.Rounded.QueueMusic) {
+                                addonViewModel.addToQueueYtItem(item)
+                            },
+                            ContextMenuAction("Add to playlist", Icons.AutoMirrored.Rounded.PlaylistAdd, dividerBefore = true) {
+                                mainViewModel.showMessage("Added ${item.title}")
+                            },
+                            ContextMenuAction("Like", Icons.Rounded.FavoriteBorder) {
+                                mainViewModel.showMessage("Liked ${item.title}")
+                            },
+                            ContextMenuAction("Download", Icons.Rounded.Download, dividerBefore = true) {
+                                addonViewModel.downloadYtItem(item)
+                            },
+                            ContextMenuAction("Share", Icons.Rounded.Share) {
+                                addonViewModel.shareUrl(item.title, "https://music.youtube.com/watch?v=${item.id}")
                             }
-                        },
-                        onSelectTrack = addonViewModel::openTrackFormatPicker,
-                        onDismiss = addonViewModel::dismissAlbumModal
+                        )
                     )
                 }
 
-                formatPickerTarget?.let { target ->
-                    AddonFormatPickerSheet(
-                        target = target,
-                        onSelectFormat = addonViewModel::confirmFormatAndDownload,
-                        onDismiss = addonViewModel::dismissFormatPicker
+                if (showYtLogin) {
+                    YtMusicLoginScreen(
+                        onCaptured = addonViewModel::onYtSessionCaptured,
+                        onClose = addonViewModel::closeYtLogin
                     )
                 }
         }

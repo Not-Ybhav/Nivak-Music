@@ -90,6 +90,22 @@ class MultiSourceLyricsClient @Inject constructor(
         }
     }
 
+    /**
+     * Fetches lyrics directly from a single specific [LyricsProvider] with cleaned metadata.
+     */
+    suspend fun fetchFromProviderDirect(
+        provider: LyricsProvider,
+        title: String,
+        artist: String,
+        album: String?,
+        durationMs: Long
+    ): LyricsData? = runCatching {
+        val cleanTitle = cleanQuery(title)
+        val cleanArtist = if (artist.equals("Unknown Artist", ignoreCase = true)) "" else cleanQuery(artist)
+        val cleanAlbum = album?.takeIf { it.isNotBlank() && !it.equals("Unknown Album", ignoreCase = true) }
+        fetchFromProvider(provider, cleanTitle, cleanArtist, cleanAlbum, durationMs)
+    }.getOrNull()
+
     private suspend fun fetchFromProvider(
         provider: LyricsProvider,
         title: String,

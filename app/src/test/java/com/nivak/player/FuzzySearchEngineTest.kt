@@ -82,4 +82,27 @@ class FuzzySearchEngineTest {
         assertThat(results.map { it.id }).contains(7777L)
         assertThat(elapsedMs).isLessThan(500L)
     }
+
+    @Test
+    fun vowelVariantLalu_findsKeychainLaalu() {
+        val tracks = sampleLibrary + listOf(
+            Track(99, "Keychain Laalu", "Arpit Bala", "Keychain Laalu"),
+            Track(100, "Best Friend", "Arpit Bala", "Keychain Laalu"),
+            Track(101, "हमनवा मेरे", "Jubin Nautiyal", "Humnava Mere")
+        )
+        val engine = buildEngine(tracks)
+        val res = engine.search("keychain lalu")
+        assertThat(res).isNotEmpty()
+        assertThat(res.first().title).isEqualTo("Keychain Laalu")
+
+        val hindiRes = engine.search("हमनवा")
+        assertThat(hindiRes).isNotEmpty()
+        assertThat(hindiRes.first().title).isEqualTo("हमनवा मेरे")
+
+        val exactScore = FuzzySearchEngine.scoreTextPair("Keychain Laalu", "Keychain Laalu", "Arpit Bala")
+        val variantScore = FuzzySearchEngine.scoreTextPair("keychain lalu", "Keychain Laalu", "Arpit Bala")
+        val unrelatedScore = FuzzySearchEngine.scoreTextPair("keychain lalu", "Blinding Lights", "The Weeknd")
+        assertThat(exactScore).isGreaterThan(variantScore)
+        assertThat(variantScore).isGreaterThan(unrelatedScore + 40.0)
+    }
 }

@@ -4,556 +4,543 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
-import org.json.JSONArray
-import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.math.abs
 
 /**
- * Executes real search, album browsing, format discovery, and download URL resolution
- * for:
- *  - Native Jellyfin servers (self-hosted, installed directly from registry.json or manually)
- *  - Open Nivak JSON REST addons (custom user-created addons)
- *  - Companion-bridge-linked `.sflx` extensions
+ * Pure-HTTP BitChord addon client supporting:
+ *  - Ordered multi-addon search (`GET {base}/search?q=...&title=...&artist=...&quality=...`)
+ *  - Stream resolution (`GET {base}/stream/{trackId}?quality=...`) with `track.streamURL` fallback
+ *  - Automatic ordered fallback across enabled sources with track-length tolerance matching
+ *  - `429 Retry-After` backoff, honest `401 WWW-Authenticate: BitChord` detection, DRM refusal.
  */
 @Singleton
 class AddonClient @Inject constructor(
     private val addonRepository: AddonRepository,
-    private val sflxRuntime: SflxRuntimeEngine
+    private val ytMusicClient: com.nivak.player.data.ytmusic.YtMusicClient,
+    private val sourceManager: com.nivak.player.data.sources.SourceManager
 ) {
+    private val quietUntilByAddon = ConcurrentHashMap<String, Long>()
 
-    private data class JellyfinSession(
-        val baseUrl: String,
-        val token: String,
-        val userId: String
-    )
-
-    private val jellyfinSessions = ConcurrentHashMap<String, JellyfinSession>()
-
-    suspend fun searchAll(addons: List<InstalledAddon>, query: String): AddonSearchResults = coroutineScope {
+    suspend fun searchAll(
+        addons: List<BitChordAddon>,
+        query: String,
+        preferredAddonId: String? = null,
+        cancelFlag: AtomicBoolean = AtomicBoolean(false)
+    ): AddonSearchResults = withContext(Dispatchers.IO) {
         val cleanQuery = query.trim()
-        if (cleanQuery.isBlank()) return@coroutineScope AddonSearchResults()
+        if (cleanQuery.isBlank() || cancelFlag.get()) return@withContext AddonSearchResults()
 
-        val active = addons.filter { it.enabled && it.capabilities.search && it.isRunnable }
+        val active = addons.filter { it.enabled && !it.requiresBitChordAuth }
         if (active.isEmpty()) {
-            return@coroutineScope AddonSearchResults(
-                errors = listOf("No active runnable addons configured. Open Settings → Addons to enable or configure one.")
-            )
+            // YouTube Music provides direct search & playback with zero addons required!
+            return@withContext AddonSearchResults()
         }
 
-        val deferred = active.map { addon ->
-            async(Dispatchers.IO) {
-                runCatching { searchSingle(addon, cleanQuery) }
-                    .getOrElse { AddonSearchResults(errors = listOf("${addon.displayName}: ${it.message ?: "Search failed"}")) }
-            }
+        val ordered = if (!preferredAddonId.isNullOrBlank()) {
+            active.filter { it.id == preferredAddonId }.ifEmpty { active }
+        } else {
+            active
         }
-        val all = deferred.awaitAll()
-        AddonSearchResults(
-            tracks = all.flatMap { it.tracks },
-            albums = all.flatMap { it.albums },
-            errors = all.flatMap { it.errors }
-        )
-    }
 
-    private suspend fun searchSingle(addon: InstalledAddon, query: String): AddonSearchResults {
-        return when (addon.sourceType) {
-            AddonSourceType.JELLYFIN -> searchJellyfin(addon, query)
-            AddonSourceType.NIVAK_JSON -> searchRestAddon(addon, effectiveEndpoints(addon), query)
-            AddonSourceType.SFLX_MANIFEST -> {
-                if (addon.bridgeUrl.isNotBlank()) {
-                    searchRestAddon(addon, effectiveEndpoints(addon), query)
-                } else {
-                    val script = addonRepository.ensureScriptCached(addon)
-                        ?: return AddonSearchResults(
-                            errors = listOf("${addon.displayName}: Could not load extension script (index.js). Try tapping Update in Settings → Addons.")
-                        )
-                    sflxRuntime.search(addon, script, query)
+        val errors = mutableListOf<String>()
+        for (addon in ordered) {
+            if (cancelFlag.get()) return@withContext AddonSearchResults()
+            when (val res = searchSingle(addon, cleanQuery)) {
+                is AddonResult.Success -> {
+                    if (res.data.isNotEmpty()) {
+                        return@withContext AddonSearchResults(tracks = res.data)
+                    }
+                }
+                is AddonResult.Error -> {
+                    errors.add("${addon.displayName}: ${res.message}")
+                    if (res.code == 401 || res.code == 403) {
+                        val st = if (res.code == 401) AddonHealthStatus.AUTH_REQUIRED else AddonHealthStatus.ERROR
+                        addonRepository.recordHealthFailure(addon.id, st, res.message)
+                    }
                 }
             }
         }
+
+        AddonSearchResults(tracks = emptyList(), errors = errors.distinct().take(2))
     }
 
-    suspend fun fetchAlbumDetails(addon: InstalledAddon, album: AddonSearchAlbum): AddonResult<AddonAlbumDetails> =
-        withContext(Dispatchers.IO) {
-            if (addon.sourceType == AddonSourceType.SFLX_MANIFEST && addon.bridgeUrl.isBlank()) {
-                val script = addonRepository.ensureScriptCached(addon)
-                    ?: return@withContext AddonResult.Error("Could not load script for ${addon.displayName}.")
-                return@withContext sflxRuntime.fetchAlbumDetails(addon, script, album)
-            }
-            runCatching {
-                when (addon.sourceType) {
-                    AddonSourceType.JELLYFIN -> fetchJellyfinAlbum(addon, album)
-                    AddonSourceType.NIVAK_JSON, AddonSourceType.SFLX_MANIFEST ->
-                        fetchRestAlbum(addon, effectiveEndpoints(addon), album)
-                }
+    suspend fun searchSingle(
+        addon: BitChordAddon,
+        query: String,
+        title: String = "",
+        artist: String = ""
+    ): AddonResult<List<AddonSearchTrack>> = withContext(Dispatchers.IO) {
+        val params = buildParams(addon, title = title, artist = artist)
+        params["q"] = query.trim()
+        val url = buildUrl(addon.baseUrl, listOf("search"), params)
+        when (val bodyRes = getWithBackoff(addon, url, timeoutMs = 15_000)) {
+            is AddonResult.Success -> runCatching {
+                BitChordParser.parseSearchResponse(addon, bodyRes.data)
             }.fold(
                 onSuccess = { AddonResult.Success(it) },
-                onFailure = { AddonResult.Error(it.message ?: "Failed to load album") }
+                onFailure = { AddonResult.Error("Malformed search JSON from ${addon.displayName}") }
+            )
+            is AddonResult.Error -> bodyRes
+        }
+    }
+
+    suspend fun resolveStream(
+        addon: BitChordAddon,
+        trackId: String,
+        fallbackStreamUrl: String? = null,
+        fallbackFormat: String = ""
+    ): AddonResult<AddonResolvedStream> = withContext(Dispatchers.IO) {
+        val params = buildParams(addon)
+        val url = buildUrl(addon.baseUrl, listOf("stream", trackId), params)
+        when (val bodyRes = getWithBackoff(addon, url, timeoutMs = 25_000)) {
+            is AddonResult.Success -> {
+                val stream = runCatching { BitChordParser.parseStreamResponse(addon, trackId, bodyRes.data) }
+                    .getOrNull()
+                when {
+                    stream != null && stream.url.isNotBlank() && !stream.isEncrypted ->
+                        AddonResult.Success(stream)
+                    stream != null && stream.isEncrypted ->
+                        AddonResult.Error("${addon.displayName} returned a DRM-protected stream.")
+                    !fallbackStreamUrl.isNullOrBlank() ->
+                        AddonResult.Success(
+                            AddonResolvedStream(
+                                url = fallbackStreamUrl,
+                                addonId = addon.id,
+                                addonName = addon.displayName,
+                                trackId = trackId,
+                                format = fallbackFormat,
+                                codec = fallbackFormat.lowercase()
+                            )
+                        )
+                    else -> AddonResult.Error(stream?.error ?: "No playable stream URL returned by ${addon.displayName}.")
+                }
+            }
+            is AddonResult.Error -> {
+                if (!fallbackStreamUrl.isNullOrBlank()) {
+                    AddonResult.Success(
+                        AddonResolvedStream(
+                            url = fallbackStreamUrl,
+                            addonId = addon.id,
+                            addonName = addon.displayName,
+                            trackId = trackId,
+                            format = fallbackFormat,
+                            codec = fallbackFormat.lowercase()
+                        )
+                    )
+                } else bodyRes
+            }
+        }
+    }
+
+    /**
+     * Resolves the highest-quality playable stream for [track], trying its origin addon first
+     * and then walking the rest of [orderedAddons] in user-defined order while enforcing
+     * [toleranceSec] track-length matching.
+     */
+    suspend fun resolveBestStreamWithFallback(
+        orderedAddons: List<BitChordAddon>,
+        track: AddonSearchTrack,
+        toleranceSec: Int,
+        requireDownloadsAllowed: Boolean = false
+    ): AddonResult<Pair<AddonSearchTrack, AddonResolvedStream>> = withContext(Dispatchers.IO) {
+        val origin = orderedAddons.firstOrNull { it.id == track.addonId && it.enabled && !it.requiresBitChordAuth }
+        val others = orderedAddons.filter {
+            it.enabled && !it.requiresBitChordAuth && it.id != track.addonId &&
+                (!requireDownloadsAllowed || it.allowDownloads)
+        }
+        val candidates = buildList {
+            if (origin != null && (!requireDownloadsAllowed || origin.allowDownloads)) add(origin)
+            addAll(others)
+        }
+        if (candidates.isEmpty()) {
+            return@withContext AddonResult.Error(
+                if (requireDownloadsAllowed) "No enabled addon allows downloads."
+                else "No enabled addon available."
             )
         }
 
-    suspend fun fetchTrackFormats(addon: InstalledAddon, track: AddonSearchTrack): List<AddonFormatOption> =
-        withContext(Dispatchers.IO) {
-            if (track.availableFormats.isNotEmpty()) return@withContext track.availableFormats
-            if (addon.sourceType == AddonSourceType.JELLYFIN) {
-                return@withContext addon.qualityOptions.ifEmpty { defaultJellyfinFormats() }
-            }
-            val ep = effectiveEndpoints(addon)
-            if (ep.formatsUrl.isNotBlank()) {
-                val url = substituteUrl(ep.formatsUrl, mapOf("id" to track.trackId, "addon" to addon.id))
-                val text = runCatching { httpGet(url, authHeaders(addon)) }.getOrNull()
-                if (!text.isNullOrBlank()) {
-                    val parsed = runCatching {
-                        val trimmed = text.trim()
-                        val arr = if (trimmed.startsWith("[")) JSONArray(trimmed)
-                        else JSONObject(trimmed).let { it.optJSONArray("formats") ?: it.optJSONArray("qualityOptions") }
-                        AddonParser.parseQualityOptions(arr)
-                    }.getOrDefault(emptyList())
-                    if (parsed.isNotEmpty()) return@withContext parsed
-                }
-            }
-            addon.qualityOptions.ifEmpty {
-                listOf(AddonFormatOption(id = "ORIGINAL", label = "Original", description = "Default format"))
-            }
-        }
-
-    suspend fun resolveDownload(
-        addon: InstalledAddon,
-        track: AddonSearchTrack,
-        format: AddonFormatOption
-    ): AddonResult<AddonResolvedDownload> = withContext(Dispatchers.IO) {
-        runCatching {
-            when (addon.sourceType) {
-                AddonSourceType.JELLYFIN -> resolveJellyfinDownload(addon, track, format)
-                AddonSourceType.NIVAK_JSON, AddonSourceType.SFLX_MANIFEST ->
-                    resolveRestDownload(addon, effectiveEndpoints(addon), track, format)
-            }
-        }.fold(
-            onSuccess = { AddonResult.Success(it) },
-            onFailure = { AddonResult.Error(it.message ?: "Failed to resolve download URL") }
-        )
-    }
-
-    suspend fun runAction(addon: InstalledAddon, action: String): AddonResult<String> = withContext(Dispatchers.IO) {
-        when {
-            addon.sourceType == AddonSourceType.JELLYFIN && action == "clearSession" -> {
-                jellyfinSessions.remove(addon.id)
-                AddonResult.Success("Saved Jellyfin session cleared.")
-            }
-            addon.sourceType == AddonSourceType.JELLYFIN && action == "testConnection" -> {
-                runCatching {
-                    jellyfinSessions.remove(addon.id)
-                    val s = ensureJellyfinSession(addon)
-                    AddonResult.Success("Connected to ${s.baseUrl}!")
-                }.getOrElse { AddonResult.Error(it.message ?: "Connection failed") }
-            }
-            else -> {
-                if (addon.sourceType == AddonSourceType.SFLX_MANIFEST && addon.bridgeUrl.isBlank()) {
-                    val script = addonRepository.ensureScriptCached(addon)
-                        ?: return@withContext AddonResult.Error("Could not load script for ${addon.displayName}.")
-                    return@withContext sflxRuntime.runCustomAction(addon, script, action)
-                }
-                val health = effectiveEndpoints(addon).healthUrl
-                if (health.isBlank()) {
-                    AddonResult.Success("Addon settings saved.")
-                } else {
-                    runCatching {
-                        httpGet(health, authHeaders(addon))
-                        AddonResult.Success("Connected successfully!")
-                    }.getOrElse { AddonResult.Error(it.message ?: "Health check failed") }
-                }
-            }
-        }
-    }
-
-    // ── Generic Nivak JSON REST Addon Protocol (also used by Companion Bridge) ──
-
-    private fun effectiveEndpoints(addon: InstalledAddon): AddonEndpoints {
-        if (addon.endpoints != null && addon.endpoints.searchUrl.isNotBlank()) return addon.endpoints
-        val b = addon.bridgeUrl.trim().trimEnd('/')
-        if (b.isBlank()) return AddonEndpoints()
-        return AddonEndpoints(
-            searchUrl = "$b/search?addon=${enc(addon.id)}&q={query}",
-            albumUrl = "$b/album?addon=${enc(addon.id)}&id={id}",
-            formatsUrl = "$b/formats?addon=${enc(addon.id)}&id={id}",
-            resolveUrl = "$b/resolve?addon=${enc(addon.id)}&id={id}&format={format}",
-            healthUrl = "$b/health"
-        )
-    }
-
-    private fun authHeaders(addon: InstalledAddon): Map<String, String> {
-        val key = addon.settingsValues["api_key"].orEmpty().trim()
-        if (key.isBlank()) return emptyMap()
-        return mapOf(
-            "Authorization" to "Bearer $key",
-            "X-API-Key" to key
-        )
-    }
-
-    private fun searchRestAddon(addon: InstalledAddon, ep: AddonEndpoints, query: String): AddonSearchResults {
-        val url = if ("{query}" in ep.searchUrl) {
-            substituteUrl(ep.searchUrl, mapOf("query" to query, "addon" to addon.id))
-        } else {
-            val sep = if ("?" in ep.searchUrl) "&" else "?"
-            "${ep.searchUrl}${sep}q=${enc(query)}"
-        }
-        val body = httpGet(url, authHeaders(addon)).trim()
-        val tracks = mutableListOf<AddonSearchTrack>()
-        val albums = mutableListOf<AddonSearchAlbum>()
-
-        if (body.startsWith("[")) {
-            val arr = JSONArray(body)
-            for (i in 0 until arr.length()) {
-                parseRestTrack(addon, arr.optJSONObject(i) ?: continue)?.let(tracks::add)
-            }
-        } else {
-            val root = JSONObject(body)
-            val tArr = root.optJSONArray("tracks") ?: root.optJSONArray("songs") ?: root.optJSONArray("results")
-            if (tArr != null) {
-                for (i in 0 until tArr.length()) {
-                    parseRestTrack(addon, tArr.optJSONObject(i) ?: continue)?.let(tracks::add)
-                }
-            }
-            val aArr = root.optJSONArray("albums")
-            if (aArr != null) {
-                for (i in 0 until aArr.length()) {
-                    parseRestAlbum(addon, aArr.optJSONObject(i) ?: continue)?.let(albums::add)
-                }
-            }
-        }
-        return AddonSearchResults(tracks = tracks, albums = albums)
-    }
-
-    private fun fetchRestAlbum(addon: InstalledAddon, ep: AddonEndpoints, album: AddonSearchAlbum): AddonAlbumDetails {
-        if (ep.albumUrl.isBlank()) error("${addon.displayName} does not expose an album endpoint.")
-        val url = substituteUrl(ep.albumUrl, mapOf("id" to album.albumId, "addon" to addon.id))
-        val root = JSONObject(httpGet(url, authHeaders(addon)))
-        val tArr = root.optJSONArray("tracks") ?: root.optJSONArray("songs") ?: JSONArray()
-        val tracks = buildList {
-            for (i in 0 until tArr.length()) {
-                val parsed = parseRestTrack(addon, tArr.optJSONObject(i) ?: continue) ?: continue
-                add(
-                    parsed.copy(
-                        album = parsed.album.ifBlank { album.title },
-                        albumId = parsed.albumId ?: album.albumId,
-                        artworkUrl = parsed.artworkUrl ?: album.artworkUrl,
-                        trackNumber = if (parsed.trackNumber > 0) parsed.trackNumber else i + 1
-                    )
-                )
-            }
-        }
-        val formats = AddonParser.parseQualityOptions(root.optJSONArray("formats") ?: root.optJSONArray("qualityOptions"))
-            .ifEmpty { album.availableFormats }
-            .ifEmpty { addon.qualityOptions }
-        return AddonAlbumDetails(
-            album = album.copy(trackCount = tracks.size, availableFormats = formats),
-            tracks = tracks
-        )
-    }
-
-    private fun resolveRestDownload(
-        addon: InstalledAddon,
-        ep: AddonEndpoints,
-        track: AddonSearchTrack,
-        format: AddonFormatOption
-    ): AddonResolvedDownload {
-        if (ep.resolveUrl.isBlank()) error("${addon.displayName} does not expose a download/resolve endpoint.")
-        val url = substituteUrl(
-            ep.resolveUrl,
-            mapOf("id" to track.trackId, "format" to format.id, "quality" to format.id, "addon" to addon.id)
-        )
-        val root = JSONObject(httpGet(url, authHeaders(addon)))
-        val streamUrl = root.optString("url")
-            .ifBlank { root.optString("downloadUrl") }
-            .ifBlank { root.optString("download_url") }
-            .ifBlank { error("Addon did not return a download URL.") }
-        val headersObj = root.optJSONObject("headers")
-        val headers = buildMap {
-            if (headersObj != null) {
-                val keys = headersObj.keys()
-                while (keys.hasNext()) {
-                    val k = keys.next()
-                    put(k, headersObj.optString(k))
-                }
-            }
-        }
-        val ext = root.optString("extension")
-            .ifBlank { root.optString("ext") }
-            .ifBlank { format.containerExt }
-            .ifBlank { "flac" }
-            .trimStart('.')
-        return AddonResolvedDownload(
-            url = streamUrl,
-            fileName = root.optString("fileName").ifBlank { root.optString("filename") }.takeIf { it.isNotBlank() },
-            mimeType = root.optString("mimeType").ifBlank { AddonParser.mimeTypeForExtension(ext) },
-            extension = ext,
-            headers = headers,
-            expectedBytes = root.optLong("sizeBytes", root.optLong("size", 0L))
-        )
-    }
-
-    private fun parseRestTrack(addon: InstalledAddon, o: JSONObject): AddonSearchTrack? {
-        val id = o.optString("id").ifBlank { o.optString("trackId") }.trim()
-        val title = o.optString("title").ifBlank { o.optString("name") }.trim()
-        if (id.isBlank() || title.isBlank()) return null
-        val durationMs = when {
-            o.has("durationMs") -> o.optLong("durationMs")
-            o.has("duration_ms") -> o.optLong("duration_ms")
-            o.has("duration") -> o.optLong("duration").let { if (it in 1..2000) it * 1000L else it }
-            else -> 0L
-        }
-        val formats = AddonParser.parseQualityOptions(o.optJSONArray("formats") ?: o.optJSONArray("qualityOptions"))
-        return AddonSearchTrack(
-            addonId = addon.id,
-            addonName = addon.displayName,
-            trackId = id,
-            title = title,
-            artist = o.optString("artist").ifBlank { o.optString("artists") }.ifBlank { "Unknown Artist" },
-            album = o.optString("album"),
-            albumId = o.optString("albumId").ifBlank { o.optString("album_id") }.takeIf { it.isNotBlank() },
-            artworkUrl = o.optString("artworkUrl")
-                .ifBlank { o.optString("coverUrl") }
-                .ifBlank { o.optString("cover") }
-                .takeIf { it.isNotBlank() },
-            durationMs = durationMs,
-            year = o.optInt("year", 0),
-            trackNumber = o.optInt("trackNumber", o.optInt("track", 0)),
-            isLossless = o.optBoolean("isLossless", formats.any { it.isLossless }),
-            availableFormats = formats
-        )
-    }
-
-    private fun parseRestAlbum(addon: InstalledAddon, o: JSONObject): AddonSearchAlbum? {
-        val id = o.optString("id").ifBlank { o.optString("albumId") }.trim()
-        val title = o.optString("title").ifBlank { o.optString("name") }.trim()
-        if (id.isBlank() || title.isBlank()) return null
-        val formats = AddonParser.parseQualityOptions(o.optJSONArray("formats") ?: o.optJSONArray("qualityOptions"))
-        return AddonSearchAlbum(
-            addonId = addon.id,
-            addonName = addon.displayName,
-            albumId = id,
-            title = title,
-            artist = o.optString("artist").ifBlank { "Unknown Artist" },
-            artworkUrl = o.optString("artworkUrl")
-                .ifBlank { o.optString("coverUrl") }
-                .ifBlank { o.optString("cover") }
-                .takeIf { it.isNotBlank() },
-            year = o.optInt("year", 0),
-            trackCount = o.optInt("trackCount", o.optInt("tracksCount", 0)),
-            availableFormats = formats
-        )
-    }
-
-    // ── Built-in Native Jellyfin Server Adapter ──
-
-    private fun ensureJellyfinSession(addon: InstalledAddon): JellyfinSession {
-        val baseUrl = addon.settingsValues["server_url"].orEmpty().trim().trimEnd('/').removeSuffix("/web")
-        if (baseUrl.isBlank()) error("Set your Jellyfin Server URL in addon settings.")
-        val cached = jellyfinSessions[addon.id]
-        if (cached != null && cached.baseUrl == baseUrl) return cached
-
-        val apiKey = addon.settingsValues["api_key"].orEmpty().trim()
-        val username = addon.settingsValues["username"].orEmpty().trim()
-        val password = addon.settingsValues["password"].orEmpty()
-
-        val authHeader = """MediaBrowser Client="NivakPlayer", Device="Android", DeviceId="nivak-${addon.id}", Version="1.0.0""""
-
-        val session = if (apiKey.isNotBlank()) {
-            val usersArr = JSONArray(httpGet("$baseUrl/Users", mapOf("X-Emby-Token" to apiKey, "X-Emby-Authorization" to authHeader)))
-            val userObj = (0 until usersArr.length()).mapNotNull { usersArr.optJSONObject(it) }
-                .firstOrNull { username.isBlank() || it.optString("Name").equals(username, true) }
-                ?: error("No matching Jellyfin user found for API key.")
-            JellyfinSession(baseUrl = baseUrl, token = apiKey, userId = userObj.optString("Id"))
-        } else {
-            if (username.isBlank()) error("Enter Jellyfin Username or API key in addon settings.")
-            val payload = JSONObject().put("Username", username).put("Pw", password).toString()
-            val resp = JSONObject(
-                httpPostJson("$baseUrl/Users/AuthenticateByName", payload, mapOf("X-Emby-Authorization" to authHeader))
-            )
-            val token = resp.optString("AccessToken")
-            val userId = resp.optJSONObject("User")?.optString("Id").orEmpty()
-            if (token.isBlank() || userId.isBlank()) error("Jellyfin login returned invalid credentials.")
-            JellyfinSession(baseUrl = baseUrl, token = token, userId = userId)
-        }
-        jellyfinSessions[addon.id] = session
-        return session
-    }
-
-    private fun searchJellyfin(addon: InstalledAddon, query: String): AddonSearchResults {
-        val s = ensureJellyfinSession(addon)
-        val headers = mapOf("X-Emby-Token" to s.token)
-        val url = "${s.baseUrl}/Users/${s.userId}/Items?searchTerm=${enc(query)}&IncludeItemTypes=Audio,MusicAlbum&Recursive=true&Limit=40&Fields=ProductionYear,MediaSources,PrimaryImageAspectRatio,RunTimeTicks,AlbumArtist"
-        val items = JSONObject(httpGet(url, headers)).optJSONArray("Items") ?: JSONArray()
-
-        val tracks = mutableListOf<AddonSearchTrack>()
-        val albums = mutableListOf<AddonSearchAlbum>()
-        for (i in 0 until items.length()) {
-            val item = items.optJSONObject(i) ?: continue
-            val type = item.optString("Type")
-            val id = item.optString("Id")
-            val title = item.optString("Name")
-            val artUrl = "${s.baseUrl}/Items/$id/Images/Primary?maxWidth=600&quality=90&api_key=${enc(s.token)}"
-            if (type.equals("MusicAlbum", true)) {
-                albums.add(
-                    AddonSearchAlbum(
-                        addonId = addon.id,
-                        addonName = addon.displayName,
-                        albumId = id,
-                        title = title,
-                        artist = item.optString("AlbumArtist").ifBlank { "Unknown Artist" },
-                        artworkUrl = artUrl,
-                        year = item.optInt("ProductionYear", 0),
-                        trackCount = item.optInt("ChildCount", 0),
-                        availableFormats = addon.qualityOptions.ifEmpty { defaultJellyfinFormats() }
-                    )
-                )
+        var lastErr = "No playable stream found."
+        for (addon in candidates) {
+            val matchedTrack = if (addon.id == track.addonId) {
+                track
             } else {
-                tracks.add(parseJellyfinTrack(addon, s, item))
+                findMatchingTrack(addon, track, toleranceSec)
+            } ?: continue
+
+            when (val res = resolveStream(addon, matchedTrack.trackId, matchedTrack.streamUrl, matchedTrack.format)) {
+                is AddonResult.Success -> return@withContext AddonResult.Success(matchedTrack to res.data)
+                is AddonResult.Error -> lastErr = "${addon.displayName}: ${res.message}"
             }
         }
-        return AddonSearchResults(tracks = tracks, albums = albums)
+        AddonResult.Error(lastErr)
     }
 
-    private fun fetchJellyfinAlbum(addon: InstalledAddon, album: AddonSearchAlbum): AddonAlbumDetails {
-        val s = ensureJellyfinSession(addon)
-        val url = "${s.baseUrl}/Users/${s.userId}/Items?ParentId=${enc(album.albumId)}&IncludeItemTypes=Audio&SortBy=ParentIndexNumber,IndexNumber&Fields=ProductionYear,MediaSources,RunTimeTicks,AlbumArtist"
-        val items = JSONObject(httpGet(url, mapOf("X-Emby-Token" to s.token))).optJSONArray("Items") ?: JSONArray()
-        val tracks = buildList {
-            for (i in 0 until items.length()) {
-                val item = items.optJSONObject(i) ?: continue
-                add(parseJellyfinTrack(addon, s, item))
-            }
-        }
-        return AddonAlbumDetails(
-            album = album.copy(trackCount = tracks.size, availableFormats = addon.qualityOptions.ifEmpty { defaultJellyfinFormats() }),
-            tracks = tracks
-        )
-    }
-
-    private fun parseJellyfinTrack(addon: InstalledAddon, s: JellyfinSession, item: JSONObject): AddonSearchTrack {
-        val id = item.optString("Id")
-        val artistsArr = item.optJSONArray("Artists")
-        val artist = if (artistsArr != null && artistsArr.length() > 0) artistsArr.optString(0)
-        else item.optString("AlbumArtist").ifBlank { "Unknown Artist" }
-        val durationMs = item.optLong("RunTimeTicks", 0L) / 10_000L
-        val albumId = item.optString("AlbumId").takeIf { it.isNotBlank() }
-        val imgId = albumId ?: id
-        val container = item.optJSONArray("MediaSources")?.optJSONObject(0)?.optString("Container").orEmpty()
-        return AddonSearchTrack(
-            addonId = addon.id,
-            addonName = addon.displayName,
-            trackId = id,
-            title = item.optString("Name"),
-            artist = artist,
-            album = item.optString("Album"),
-            albumId = albumId,
-            artworkUrl = "${s.baseUrl}/Items/$imgId/Images/Primary?maxWidth=600&quality=90&api_key=${enc(s.token)}",
-            durationMs = durationMs,
-            year = item.optInt("ProductionYear", 0),
-            trackNumber = item.optInt("IndexNumber", 0),
-            isLossless = container.lowercase() in setOf("flac", "alac", "wav", "aiff"),
-            availableFormats = addon.qualityOptions.ifEmpty { defaultJellyfinFormats() }
-        )
-    }
-
-    private fun resolveJellyfinDownload(
-        addon: InstalledAddon,
+    /**
+     * Collects all playable download candidates across enabled addons that allow downloads
+     * (so [AddonDownloadManager] can prefer real progressive FLAC/M4A files over manifests
+     * and fall back seamlessly if any server refuses).
+     */
+    suspend fun resolveDownloadCandidates(
+        orderedAddons: List<BitChordAddon>,
         track: AddonSearchTrack,
-        format: AddonFormatOption
-    ): AddonResolvedDownload {
-        val s = ensureJellyfinSession(addon)
-        val headers = mapOf("X-Emby-Token" to s.token)
-        return when (format.id.uppercase()) {
-            "ORIGINAL" -> AddonResolvedDownload(
-                url = "${s.baseUrl}/Items/${enc(track.trackId)}/Download?api_key=${enc(s.token)}",
-                extension = format.containerExt.ifBlank { if (track.isLossless) "flac" else "mp3" },
-                headers = headers
+        toleranceSec: Int
+    ): List<Pair<AddonSearchTrack, AddonResolvedStream>> = coroutineScope {
+        val origin = orderedAddons.firstOrNull {
+            it.id == track.addonId && it.enabled && !it.requiresBitChordAuth && it.allowDownloads
+        }
+        val others = orderedAddons.filter {
+            it.enabled && !it.requiresBitChordAuth && it.id != track.addonId && it.allowDownloads
+        }
+        val candidates = buildList {
+            if (origin != null) add(origin)
+            addAll(others)
+        }
+        val addonHits = candidates.map { addon ->
+            async(Dispatchers.IO) {
+                val matched = if (addon.id == track.addonId) track else findMatchingTrack(addon, track, toleranceSec)
+                if (matched == null) return@async null
+                val res = resolveStream(addon, matched.trackId, matched.streamUrl, matched.format)
+                (res as? AddonResult.Success)?.let { matched to it.data }
+            }
+        }.awaitAll().filterNotNull()
+        if (addonHits.isNotEmpty()) return@coroutineScope addonHits
+
+        // Fallback to built-in YouTube Music source so downloads work even without addons
+        val videoId = if (track.addonId.isBlank() && track.trackId.matches(Regex("""^[A-Za-z0-9_-]{11}$"""))) {
+            track.trackId
+        } else {
+            ytMusicClient.findVideoId(track.title, track.artist)
+        }
+        val builtIn = videoId?.let { sourceManager.resolveBuiltInStream(it).getOrNull() }
+        if (builtIn != null) {
+            listOf(
+                track.copy(addonId = "ytmusic", trackId = builtIn.trackId) to AddonResolvedStream(
+                    url = builtIn.url,
+                    addonId = "ytmusic",
+                    addonName = builtIn.sourceName,
+                    trackId = builtIn.trackId,
+                    format = builtIn.codec.lowercase(),
+                    qualityLabel = "${builtIn.codec} • ${builtIn.bitrateKbps} kbps",
+                    codec = builtIn.codec.lowercase(),
+                    mimeType = builtIn.mimeType,
+                    sampleRateHz = builtIn.sampleRateHz,
+                    bitrateKbps = builtIn.bitrateKbps,
+                    isLossless = false
+                )
             )
-            "MP3_320" -> AddonResolvedDownload(
-                url = "${s.baseUrl}/Audio/${enc(track.trackId)}/universal?userId=${enc(s.userId)}&audioCodec=mp3&container=mp3&transcodingContainer=mp3&audioBitRate=320000&maxStreamingBitrate=320000&static=false&api_key=${enc(s.token)}",
-                extension = "mp3",
-                mimeType = "audio/mpeg",
-                headers = headers
-            )
-            "MP3_192" -> AddonResolvedDownload(
-                url = "${s.baseUrl}/Audio/${enc(track.trackId)}/universal?userId=${enc(s.userId)}&audioCodec=mp3&container=mp3&transcodingContainer=mp3&audioBitRate=192000&maxStreamingBitrate=192000&static=false&api_key=${enc(s.token)}",
-                extension = "mp3",
-                mimeType = "audio/mpeg",
-                headers = headers
-            )
-            "OPUS_128" -> AddonResolvedDownload(
-                url = "${s.baseUrl}/Audio/${enc(track.trackId)}/universal?userId=${enc(s.userId)}&audioCodec=opus&container=opus&transcodingContainer=ogg&audioBitRate=128000&maxStreamingBitrate=128000&static=false&api_key=${enc(s.token)}",
-                extension = "opus",
-                mimeType = "audio/opus",
-                headers = headers
-            )
-            else -> AddonResolvedDownload(
-                url = "${s.baseUrl}/Items/${enc(track.trackId)}/Download?api_key=${enc(s.token)}",
-                extension = format.containerExt.ifBlank { "flac" },
-                headers = headers
-            )
+        } else emptyList()
+    }
+
+    /**
+     * Resolves an immediate playable YouTube Music stream via [SourceManager] / NewPipeExtractor
+     * (zero addons required!).
+     */
+    suspend fun resolveDirectYtMusicStream(
+        track: AddonSearchTrack
+    ): AddonResult<Pair<AddonSearchTrack, AddonResolvedStream>> = withContext(Dispatchers.IO) {
+        val videoId = if (track.addonId.isBlank() && track.trackId.matches(Regex("""^[A-Za-z0-9_-]{11}$"""))) {
+            track.trackId
+        } else {
+            ytMusicClient.findVideoId(track.title, track.artist)
+        } ?: return@withContext AddonResult.Error("Could not find \"${track.title}\" on YouTube Music.")
+
+        val streamRes = sourceManager.resolveBuiltInStream(videoId)
+        streamRes.fold(
+            onSuccess = { builtIn ->
+                val resolved = AddonResolvedStream(
+                    url = com.nivak.player.data.sources.SourceManager.lazyStreamUri(builtIn.trackId),
+                    addonId = "ytmusic",
+                    addonName = builtIn.sourceName,
+                    trackId = builtIn.trackId,
+                    format = builtIn.codec.lowercase(),
+                    qualityLabel = "${builtIn.codec} • ${builtIn.bitrateKbps} kbps",
+                    codec = builtIn.codec.lowercase(),
+                    mimeType = builtIn.mimeType,
+                    sampleRateHz = builtIn.sampleRateHz,
+                    bitrateKbps = builtIn.bitrateKbps,
+                    isLossless = false
+                )
+                AddonResult.Success(track.copy(addonId = "ytmusic", trackId = builtIn.trackId) to resolved)
+            },
+            onFailure = { err ->
+                AddonResult.Error(err.message ?: "Could not load audio stream for \"${track.title}\".")
+            }
+        )
+    }
+
+    /**
+     * Background upgrade lookup across enabled Nivak addons only — returns a higher-quality
+     * (lossless / hi-res) stream when available, or null if none match.
+     */
+    suspend fun resolveAddonUpgradeStream(
+        orderedAddons: List<BitChordAddon>,
+        track: AddonSearchTrack,
+        toleranceSec: Int
+    ): Pair<AddonSearchTrack, AddonResolvedStream>? = coroutineScope {
+        val active = orderedAddons.filter { it.enabled && !it.requiresBitChordAuth }
+        if (active.isEmpty()) return@coroutineScope null
+        val pending = active.map { addon ->
+            async(Dispatchers.IO) {
+                val matched = if (addon.id == track.addonId && track.addonId.isNotBlank()) track
+                else findMatchingTrack(addon, track, toleranceSec)
+                if (matched == null) return@async null
+                val res = resolveStream(addon, matched.trackId, matched.streamUrl, matched.format)
+                (res as? AddonResult.Success)?.let { matched to it.data }
+            }
+        }.toMutableList()
+        try {
+            var bestFallback: Pair<AddonSearchTrack, AddonResolvedStream>? = null
+            while (pending.isNotEmpty()) {
+                val (winner, result) = select { pending.forEach { d -> d.onAwait { d to it } } }
+                pending.remove(winner)
+                if (result != null) {
+                    if (result.second.isLossless) return@coroutineScope result
+                    if (bestFallback == null || result.second.bitrateKbps > bestFallback.second.bitrateKbps) {
+                        bestFallback = result
+                    }
+                }
+            }
+            bestFallback
+        } finally {
+            pending.forEach { it.cancel() }
         }
     }
 
-    private fun defaultJellyfinFormats(): List<AddonFormatOption> = listOf(
-        AddonFormatOption("ORIGINAL", "Original", "Unchanged file from server (e.g. FLAC)", isLossless = true),
-        AddonFormatOption("MP3_320", "MP3 320 kbps", "Transcoded by server", codec = "MP3", bitrateKbps = 320, containerExt = "mp3"),
-        AddonFormatOption("MP3_192", "MP3 192 kbps", "Transcoded by server", codec = "MP3", bitrateKbps = 192, containerExt = "mp3"),
-        AddonFormatOption("OPUS_128", "Opus 128 kbps", "Transcoded by server", codec = "OPUS", bitrateKbps = 128, containerExt = "opus")
-    )
+    /**
+     * Races ALL enabled Nivak addons in parallel to play any online song from the
+     * highest-quality, fastest responding source (prefers lossless/hi-res when fast!).
+     */
+    suspend fun resolveFastestBestStream(
+        orderedAddons: List<BitChordAddon>,
+        track: AddonSearchTrack,
+        toleranceSec: Int
+    ): AddonResult<Pair<AddonSearchTrack, AddonResolvedStream>> = coroutineScope {
+        val active = orderedAddons.filter { it.enabled && !it.requiresBitChordAuth }
+        if (active.isNotEmpty()) {
+            val pending = active.map { addon ->
+                async(Dispatchers.IO) {
+                    val matched = if (addon.id == track.addonId) track else findMatchingTrack(addon, track, toleranceSec)
+                    if (matched == null) return@async null
+                    val res = resolveStream(addon, matched.trackId, matched.streamUrl, matched.format)
+                    (res as? AddonResult.Success)?.let { matched to it.data }
+                }
+            }.toMutableList()
 
-    private fun substituteUrl(template: String, values: Map<String, String>): String {
-        var out = template
-        values.forEach { (k, v) -> out = out.replace("{$k}", enc(v)) }
-        return out
+            try {
+                var firstLossyFallback: Pair<AddonSearchTrack, AddonResolvedStream>? = null
+                while (pending.isNotEmpty()) {
+                    val (winnerDeferred, result) = select {
+                        pending.forEach { d -> d.onAwait { d to it } }
+                    }
+                    pending.remove(winnerDeferred)
+                    if (result != null) {
+                        val (_, stream) = result
+                        if (stream.isLossless) {
+                            return@coroutineScope AddonResult.Success(result)
+                        }
+                        if (firstLossyFallback == null) {
+                            firstLossyFallback = result
+                        }
+                    }
+                }
+                if (firstLossyFallback != null) {
+                    return@coroutineScope AddonResult.Success(firstLossyFallback)
+                }
+            } finally {
+                pending.forEach { it.cancel() }
+            }
+        }
+
+        // Seamless built-in YouTube Music fallback (zero addons required — addons only upgrade to Hi-Res Lossless!)
+        val direct = resolveDirectYtMusicStream(track)
+        if (direct is AddonResult.Success) return@coroutineScope direct
+        AddonResult.Error((direct as? AddonResult.Error)?.message ?: "Could not load audio stream for \"${track.title}\".")
     }
 
-    private fun enc(value: String): String = URLEncoder.encode(value, "UTF-8")
+    private suspend fun findMatchingTrack(
+        addon: BitChordAddon,
+        target: AddonSearchTrack,
+        toleranceSec: Int
+    ): AddonSearchTrack? {
+        val primaryArtist = target.artist.split(",", "&", "feat.", "ft.").firstOrNull()?.trim().orEmpty()
+        val cleanTitle = cleanQueryTitle(target.title, primaryArtist)
+        val q = "$cleanTitle $primaryArtist".trim()
+        val searchRes = searchSingle(addon, q, title = cleanTitle, artist = primaryArtist)
+        val list = (searchRes as? AddonResult.Success)?.data ?: return null
 
-    private fun httpGet(url: String, headers: Map<String, String>): String {
-        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            connectTimeout = 12_000
-            readTimeout = 20_000
-            instanceFollowRedirects = true
-            setRequestProperty("User-Agent", "NivakPlayer/1.0")
-            headers.forEach { (k, v) -> setRequestProperty(k, v) }
+        return list.mapNotNull { cand ->
+            val score = scoreMatch(target, cand, toleranceSec)
+            if (score >= 70) cand to score else null
+        }.maxByOrNull { (_, score) -> score }?.first
+    }
+
+    private fun buildParams(addon: BitChordAddon, title: String = "", artist: String = ""): LinkedHashMap<String, String> {
+        val params = LinkedHashMap<String, String>()
+        addon.settingsDefaults.forEach { (k, v) -> if (k.isNotBlank() && v.isNotBlank()) params[k] = v }
+        val quality = addon.pickedQuality?.takeIf { it.isNotBlank() }
+            ?: addon.qualityOptions.firstOrNull()?.value
+            ?: "LOSSLESS"
+        params[BitChordParser.QUALITY_KEY] = quality
+        if (title.isNotBlank()) params["title"] = title.trim()
+        if (artist.isNotBlank()) params["artist"] = artist.trim()
+        return params
+    }
+
+    private fun buildUrl(base: String, segments: List<String>, params: Map<String, String>): String {
+        val cleanBase = base.trimEnd('/')
+        val path = segments.joinToString("/") { encPath(it) }
+        val query = params.entries.joinToString("&") { (k, v) -> "${enc(k)}=${enc(v)}" }
+        return if (query.isNotEmpty()) "$cleanBase/$path?$query" else "$cleanBase/$path"
+    }
+
+    private fun enc(v: String): String = URLEncoder.encode(v, "UTF-8")
+    private fun encPath(v: String): String = URLEncoder.encode(v, "UTF-8").replace("+", "%20")
+
+    private suspend fun getWithBackoff(
+        addon: BitChordAddon,
+        url: String,
+        timeoutMs: Int
+    ): AddonResult<String> {
+        var attempt = 0
+        while (true) {
+            val wait = (quietUntilByAddon[addon.id] ?: 0L) - System.currentTimeMillis()
+            if (wait > 0L) delay(wait.coerceAtMost(8_000L))
+
+            val resp = executeGet(url, timeoutMs)
+            when {
+                resp.code in 200..299 && resp.body.isNotBlank() ->
+                    return AddonResult.Success(resp.body)
+                resp.code == 401 && resp.wwwAuth.trimStart().startsWith("BitChord", ignoreCase = true) ->
+                    return AddonResult.Error("Requires addon verification (HTTP 401)", code = 401)
+                resp.code == 404 ->
+                    return AddonResult.Error("Track not found on ${addon.displayName}", code = 404)
+                resp.code == 429 && attempt < 2 -> {
+                    val retrySec = resp.retryAfter?.toDoubleOrNull()
+                    val backoffMs = if (retrySec != null) (retrySec * 1000).toLong() else (500L shl attempt)
+                    quietUntilByAddon[addon.id] = System.currentTimeMillis() + backoffMs.coerceIn(500L, 8_000L)
+                    attempt++
+                }
+                resp.code == 429 ->
+                    return AddonResult.Error("${addon.displayName} is rate-limiting requests (HTTP 429)", code = 429)
+                resp.code > 0 ->
+                    return AddonResult.Error("HTTP ${resp.code}", code = resp.code)
+                else ->
+                    return AddonResult.Error(resp.error.ifBlank { "Could not reach ${addon.displayName}" })
+            }
         }
+    }
+
+    private data class HttpResp(val code: Int, val body: String, val wwwAuth: String, val retryAfter: String?, val error: String)
+
+    private fun executeGet(url: String, timeoutMs: Int): HttpResp {
+        var conn: HttpURLConnection? = null
         return try {
+            conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = timeoutMs
+                readTimeout = timeoutMs
+                instanceFollowRedirects = true
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("User-Agent", "Nivak/1.0 (Addon Client)")
+            }
             val code = conn.responseCode
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-            if (code !in 200..299) error("HTTP $code: ${body.take(120).ifBlank { conn.responseMessage }}")
-            body
+            HttpResp(
+                code = code,
+                body = body,
+                wwwAuth = conn.getHeaderField("WWW-Authenticate").orEmpty(),
+                retryAfter = conn.getHeaderField("Retry-After"),
+                error = if (code !in 200..299) "HTTP $code" else ""
+            )
+        } catch (e: Throwable) {
+            val msg = e.message?.trim()?.takeIf { it.isNotBlank() && !it.equals("null", true) } ?: "Connection error"
+            HttpResp(0, "", "", null, msg)
         } finally {
-            conn.disconnect()
+            conn?.disconnect()
         }
     }
 
-    private fun httpPostJson(url: String, jsonBody: String, headers: Map<String, String>): String {
-        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
-            doOutput = true
-            connectTimeout = 12_000
-            readTimeout = 20_000
-            setRequestProperty("Content-Type", "application/json")
-            setRequestProperty("User-Agent", "NivakPlayer/1.0")
-            headers.forEach { (k, v) -> setRequestProperty(k, v) }
+    companion object {
+        fun cleanQueryTitle(rawTitle: String, primaryArtist: String = ""): String {
+            var cleaned = rawTitle
+                .replace(Regex("""\(feat\..*?\)|\(ft\..*?\)|\[.*?]|\((?:official|lyrics?|audio|music video|video|reel edit|slowed|reverb|sped up|8d|lo-?fi|cover|unplugged|live|from )[^)]*\)""", RegexOption.IGNORE_CASE), " ")
+                .replace(Regex("""\b(?:official video|official audio|lyric video|full song|reel edit|slowed|reverb|sped up|8d audio)\b""", RegexOption.IGNORE_CASE), " ")
+                .replace(Regex("""\s+"""), " ")
+                .trim()
+            if (primaryArtist.isNotBlank() && cleaned.length > primaryArtist.length + 3 &&
+                cleaned.endsWith(primaryArtist, ignoreCase = true)
+            ) {
+                cleaned = cleaned.dropLast(primaryArtist.length).trim(' ', '-', '|', '•')
+            }
+            return cleaned.ifBlank { rawTitle.trim() }
         }
-        return try {
-            conn.outputStream.use { it.write(jsonBody.toByteArray(Charsets.UTF_8)) }
-            val code = conn.responseCode
-            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-            if (code !in 200..299) error("HTTP $code: ${body.take(120).ifBlank { conn.responseMessage }}")
-            body
-        } finally {
-            conn.disconnect()
+
+        fun scoreMatch(target: AddonSearchTrack, candidate: AddonSearchTrack, toleranceSec: Int): Int {
+            // Enforce track-length tolerance strictly when both durations are known
+            if (target.durationSec > 0 && candidate.durationSec > 0) {
+                val diff = abs(target.durationSec - candidate.durationSec)
+                if (diff > toleranceSec.coerceAtLeast(1)) return -1
+            }
+
+            var score = 0
+            val tt = normalize(target.title)
+            val ct = normalize(candidate.title)
+            if (tt.isNotBlank() && ct.isNotBlank()) {
+                val titleScore = when {
+                    tt == ct -> 100
+                    ct.contains(tt) || tt.contains(ct) -> 60
+                    else -> {
+                        val tw = tt.split(" ").filter { it.length > 1 }.toSet()
+                        val cw = ct.split(" ").filter { it.length > 1 }.toSet()
+                        if (tw.isNotEmpty()) ((tw.intersect(cw).size.toFloat() / tw.size) * 50).toInt() else 0
+                    }
+                }
+                if (titleScore < 35) return -1
+                score += titleScore
+            }
+
+            val ta = normalize(target.artist)
+            val ca = normalize(candidate.artist)
+            val tPrimary = normalize(target.artist.split(",", "&", "feat.", "ft.").firstOrNull().orEmpty())
+            val hasKnownArtist = ta.isNotBlank() && !ta.contains("unknown artist")
+            if (hasKnownArtist && ca.isNotBlank()) {
+                val tWords = tPrimary.split(" ").filter { it.length > 1 }.toSet()
+                val cWords = ca.split(" ").filter { it.length > 1 }.toSet()
+                val wordOverlap = tWords.isNotEmpty() && cWords.isNotEmpty() && tWords.intersect(cWords).isNotEmpty()
+                val artistScore = when {
+                    ta == ca -> 55
+                    tPrimary.isNotBlank() && (ca.contains(tPrimary) || ta.contains(ca)) -> 40
+                    wordOverlap -> 25
+                    else -> -1
+                }
+                if (artistScore < 0) return -1
+                score += artistScore
+            }
+
+            if (target.durationSec > 0 && candidate.durationSec > 0) {
+                val diff = abs(target.durationSec - candidate.durationSec)
+                if (diff <= 1) score += 25 else if (diff <= 3) score += 15
+            }
+
+            // Slight bonus for lossless / hi-res candidates
+            if (candidate.isHiRes) score += 12 else if (candidate.isLossless) score += 8
+            return score
         }
+
+        private fun normalize(raw: String): String = cleanQueryTitle(raw).lowercase()
+            .replace(Regex("""[^\p{L}\p{N}\s]"""), " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
     }
 }

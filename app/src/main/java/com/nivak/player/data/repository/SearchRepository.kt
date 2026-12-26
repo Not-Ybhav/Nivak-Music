@@ -70,8 +70,8 @@ class SearchRepository @Inject constructor(
 
     suspend fun saveRecentSearch(query: String) {
         val cleaned = query.trim()
-        if (cleaned.length < 2) return
-        searchDao.upsertRecentSearch(RecentSearchEntity(query = cleaned, timestamp = System.currentTimeMillis()))
+        if (cleaned.isEmpty()) return
+        searchDao.upsertUniqueRecentSearch(RecentSearchEntity(query = cleaned, timestamp = System.currentTimeMillis()))
     }
 
     suspend fun deleteRecentSearch(query: String) {

@@ -1,0 +1,1150 @@
+package com.nivak.player.ui.ytmusic
+
+import android.graphics.Bitmap
+import android.graphics.drawable.BitmapDrawable
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
+import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.automirrored.rounded.Sort
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.StarBorder
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.core.graphics.ColorUtils
+import androidx.palette.graphics.Palette
+import coil.ImageLoader
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import com.nivak.player.data.ytmusic.YtMusicArtistPage
+import com.nivak.player.data.ytmusic.YtMusicCollectionPage
+import com.nivak.player.data.ytmusic.YtMusicItem
+import com.nivak.player.data.ytmusic.YtMusicItemKind
+import com.nivak.player.ui.components.AlbumArt
+import com.nivak.player.ui.components.AnimatedArtistHeaderVideo
+import com.nivak.player.ui.components.ContextMenuAction
+import com.nivak.player.ui.components.NivakContextMenu
+import com.nivak.player.ui.theme.pressableScale
+import com.nivak.player.util.FormatUtils
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+private enum class OnlineSortOrder(val label: String) {
+    DEFAULT("Default"),
+    NAME("Name"),
+    LENGTH("Length"),
+    RELEASE_DATE("Release date")
+}
+
+internal data class ExtractedPageColors(
+    val dominantBg: Color,
+    val dominantHighlight: Color,
+    val playAccent: Color,
+    val playIconInk: Color
+)
+
+/**
+ * Extracts a rich solid dominant color + bright accent play button color directly from artwork:
+ *  - Bright colorful covers (e.g. cyan/red) keep their hue saturated cleanly in dark mode (`L=0.14..0.24`)
+ *    so the entire tracklist and lower sections sit on solid color rather than cutting off to black.
+ *  - Neutral/monochrome art (e.g. Daft Punk) resolves cleanly to a deep warm charcoal + white Play button.
+ */
+internal fun buildExtractedPageColors(bgRgb: Int, accentRgb: Int?): ExtractedPageColors {
+    val hsl = FloatArray(3)
+    ColorUtils.colorToHSL(bgRgb, hsl)
+    val isNeutral = hsl[1] < 0.14f
+    val targetBgHsl = hsl.copyOf().apply {
+        this[1] = if (isNeutral) (this[1] * 0.6f).coerceAtMost(0.10f) else this[1].coerceIn(0.32f, 0.72f)
+        this[2] = if (isNeutral) 0.13f else this[2].coerceIn(0.14f, 0.24f)
+    }
+    val dominantColor = Color(ColorUtils.HSLToColor(targetBgHsl))
+
+    val highlightHsl = targetBgHsl.copyOf().apply {
+        this[2] = (this[2] + 0.08f).coerceAtMost(0.34f)
+    }
+    val highlightColor = Color(ColorUtils.HSLToColor(highlightHsl))
+
+    var playAccent = Color.White
+    if (accentRgb != null) {
+        val accentHsl = FloatArray(3)
+        ColorUtils.colorToHSL(accentRgb, accentHsl)
+        if (accentHsl[1] >= 0.28f) {
+            accentHsl[1] = accentHsl[1].coerceIn(0.55f, 0.88f)
+            accentHsl[2] = 0.74f
+            playAccent = Color(ColorUtils.HSLToColor(accentHsl))
+        }
+    }
+
+    return ExtractedPageColors(
+        dominantBg = dominantColor,
+        dominantHighlight = highlightColor,
+        playAccent = playAccent,
+        playIconInk = Color.Black
+    )
+}
+
+@Composable
+internal fun rememberExtractedPageColors(
+    imageUrl: String?,
+    fallbackBg: Color = Color(0xFF211E1B),
+    overrideBgColor: Color? = null
+): ExtractedPageColors {
+    val context = LocalContext.current
+    var paletteColors by remember(imageUrl) {
+        mutableStateOf(
+            ExtractedPageColors(
+                dominantBg = fallbackBg,
+                dominantHighlight = brightenColor(fallbackBg, 1.35f),
+                playAccent = Color.White,
+                playIconInk = Color.Black
+            )
+        )
+    }
+
+    LaunchedEffect(imageUrl) {
+        if (imageUrl.isNullOrBlank()) return@LaunchedEffect
+        val resolved = withContext(Dispatchers.IO) {
+            runCatching {
+                val req = ImageRequest.Builder(context)
+                    .data(imageUrl)
+                    .allowHardware(false)
+                    .size(128)
+                    .build()
+                val drawable = ImageLoader(context).execute(req).drawable as? BitmapDrawable ?: return@runCatching null
+                val bmp: Bitmap = drawable.bitmap
+                val pal = Palette.from(bmp).generate()
+
+                val bgCandidate = pal.darkVibrantSwatch?.rgb
+                    ?: pal.vibrantSwatch?.rgb
+                    ?: pal.dominantSwatch?.rgb
+                    ?: pal.mutedSwatch?.rgb
+                    ?: pal.darkMutedSwatch?.rgb
+                    ?: fallbackBg.toArgb()
+
+                val accentSwatch = pal.lightVibrantSwatch ?: pal.vibrantSwatch
+                buildExtractedPageColors(bgCandidate, accentSwatch?.rgb)
+            }.getOrNull()
+        }
+        if (resolved != null) paletteColors = resolved
+    }
+
+    val effective = remember(paletteColors, overrideBgColor) {
+        if (overrideBgColor != null) {
+            buildExtractedPageColors(overrideBgColor.toArgb(), null).copy(
+                playAccent = paletteColors.playAccent,
+                playIconInk = paletteColors.playIconInk
+            )
+        } else {
+            paletteColors
+        }
+    }
+
+    val animBg by animateColorAsState(effective.dominantBg, tween(550), label = "page_dom_bg")
+    val animHighlight by animateColorAsState(effective.dominantHighlight, tween(550), label = "page_dom_hi")
+    val animPlay by animateColorAsState(effective.playAccent, tween(550), label = "page_play_acc")
+    return ExtractedPageColors(
+        dominantBg = animBg,
+        dominantHighlight = animHighlight,
+        playAccent = animPlay,
+        playIconInk = effective.playIconInk
+    )
+}
+
+@Composable
+internal fun ArtistHeroTitleOrLogo(
+    artistName: String,
+    logoUrl: String?,
+    modifier: Modifier = Modifier
+) {
+    var logoLoadFailed by remember(logoUrl) { mutableStateOf(false) }
+    if (!logoUrl.isNullOrBlank() && !logoLoadFailed) {
+        AsyncImage(
+            model = logoUrl,
+            contentDescription = artistName,
+            contentScale = ContentScale.Fit,
+            onError = { logoLoadFailed = true },
+            modifier = modifier
+                .fillMaxWidth(0.74f)
+                .heightIn(min = 38.dp, max = 76.dp)
+        )
+    } else {
+        Text(
+            text = artistName,
+            style = MaterialTheme.typography.displaySmall,
+            fontWeight = FontWeight.Bold,
+            color = Color.White,
+            textAlign = TextAlign.Center,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = modifier
+        )
+    }
+}
+
+private fun brightenColor(color: Color, factor: Float): Color = Color(
+    red = (color.red * factor).coerceIn(0f, 1f),
+    green = (color.green * factor).coerceIn(0f, 1f),
+    blue = (color.blue * factor).coerceIn(0f, 1f),
+    alpha = 1f
+)
+
+/**
+ * Full-screen blended Playlist / Album / Genre / Mix page matching the reference images:
+ *  - Continuous **solid** artwork-extracted dominant color covering the entire scrollable screen
+ *    (no fade to pitch-black, zero transparency bleed-through)
+ *  - Centered hero cover gently blending into the dominant backdrop
+ *  - Frosted sticky top header that fades in cleanly when scrolled
+ *  - Search-in-playlist, Sort (Name / Length / Release date), More (⋮), Shuffle, White Play pill, Save (+)
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun OnlinePlaylistPageScreen(
+    page: YtMusicCollectionPage,
+    isLoading: Boolean,
+    onBack: () -> Unit,
+    onPlayTrack: (YtMusicItem, List<YtMusicItem>) -> Unit,
+    onShufflePlay: (List<YtMusicItem>) -> Unit,
+    onPlayNext: (YtMusicItem) -> Unit,
+    onAddToQueue: (YtMusicItem) -> Unit,
+    onDownloadTrack: (YtMusicItem) -> Unit,
+    onDownloadAll: (List<YtMusicItem>) -> Unit,
+    onShareUrl: (String, String) -> Unit,
+    onOpenArtist: (String) -> Unit,
+    onLikeTrack: (YtMusicItem) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    BackHandler { onBack() }
+    val palette = rememberExtractedPageColors(page.artworkUrl, Color(0xFF2B1214))
+    val listState = rememberLazyListState()
+    val isScrolled by remember {
+        derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 180 }
+    }
+    val topBarBgAlpha by animateFloatAsState(if (isScrolled) 0.90f else 0f, tween(220), label = "pl_bar_alpha")
+
+    var showSearch by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+    var sortOrder by remember { mutableStateOf(OnlineSortOrder.DEFAULT) }
+    var showSortMenu by remember { mutableStateOf(false) }
+    var showMoreMenu by remember { mutableStateOf(false) }
+    var subscribed by remember { mutableStateOf(false) }
+    var menuTrack by remember { mutableStateOf<YtMusicItem?>(null) }
+
+    val displayedTracks = remember(page.tracks, searchQuery, sortOrder) {
+        val filtered = if (searchQuery.isBlank()) page.tracks
+        else page.tracks.filter {
+            it.title.contains(searchQuery, true) || it.artist.contains(searchQuery, true)
+        }
+        when (sortOrder) {
+            OnlineSortOrder.DEFAULT -> filtered
+            OnlineSortOrder.NAME -> filtered.sortedBy { it.title.lowercase() }
+            OnlineSortOrder.LENGTH -> filtered.sortedByDescending { it.durationSec }
+            OnlineSortOrder.RELEASE_DATE -> filtered.reversed()
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(palette.dominantBg)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {}
+            )
+    ) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(bottom = 164.dp)
+        ) {
+            item(key = "hero") {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(376.dp)
+                ) {
+                    if (!page.artworkUrl.isNullOrBlank()) {
+                        AsyncImage(
+                            model = page.artworkUrl,
+                            contentDescription = page.title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        Box(modifier = Modifier.fillMaxSize().background(palette.dominantHighlight))
+                    }
+                    // Smooth full-bleed cover art melt straight into solid dominantBg
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    colorStops = arrayOf(
+                                        0.0f to Color.Black.copy(alpha = 0.24f),
+                                        0.36f to Color.Transparent,
+                                        0.62f to palette.dominantBg.copy(alpha = 0.62f),
+                                        0.85f to palette.dominantBg.copy(alpha = 0.94f),
+                                        1.0f to palette.dominantBg
+                                    )
+                                )
+                            )
+                    )
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .padding(horizontal = 24.dp, vertical = 14.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = page.title,
+                            style = MaterialTheme.typography.headlineMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                            textAlign = TextAlign.Center,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (page.artist.isNotBlank()) {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = page.artist,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = Color.White.copy(alpha = 0.90f),
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.clickable { onOpenArtist(page.artist) }
+                            )
+                        }
+                        if (page.subtitle.isNotBlank()) {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = page.subtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color.White.copy(alpha = 0.72f),
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(16.dp))
+                        // Shuffle | Large Play pill | Save (+) circle
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(16.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.White.copy(alpha = 0.14f))
+                                    .border(0.75.dp, Color.White.copy(alpha = 0.20f), CircleShape)
+                                    .pressableScale(0.9f)
+                                    .clickable(enabled = displayedTracks.isNotEmpty()) { onShufflePlay(displayedTracks) },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Rounded.Shuffle, contentDescription = "Shuffle", tint = Color.White, modifier = Modifier.size(22.dp))
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(palette.playAccent)
+                                    .pressableScale(0.94f)
+                                    .clickable(enabled = displayedTracks.isNotEmpty()) {
+                                        onPlayTrack(displayedTracks.first(), displayedTracks)
+                                    }
+                                    .padding(horizontal = 32.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = palette.playIconInk, modifier = Modifier.size(22.dp))
+                                Text("Play", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = palette.playIconInk)
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.White.copy(alpha = 0.14f))
+                                    .border(0.75.dp, Color.White.copy(alpha = 0.20f), CircleShape)
+                                    .pressableScale(0.9f)
+                                    .clickable { subscribed = !subscribed },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    if (subscribed) Icons.Rounded.Star else Icons.Rounded.Add,
+                                    contentDescription = "Save",
+                                    tint = if (subscribed) Color(0xFFFFD54F) else Color.White,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (showSearch) {
+                item(key = "search_bar") {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = { Text("Search in playlist…", color = Color.White.copy(alpha = 0.55f)) },
+                        leadingIcon = { Icon(Icons.Rounded.Search, null, tint = Color.White.copy(alpha = 0.75f)) },
+                        trailingIcon = {
+                            IconButton(onClick = { searchQuery = ""; showSearch = false }) {
+                                Icon(Icons.Rounded.Close, null, tint = Color.White.copy(alpha = 0.75f))
+                            }
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(999.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = Color.White.copy(alpha = 0.12f),
+                            unfocusedContainerColor = Color.White.copy(alpha = 0.08f),
+                            focusedBorderColor = Color.White.copy(alpha = 0.35f),
+                            unfocusedBorderColor = Color.Transparent,
+                            focusedTextColor = Color.White,
+                            unfocusedTextColor = Color.White
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 8.dp)
+                    )
+                }
+            }
+
+            if (isLoading) {
+                item(key = "loading") {
+                    Box(modifier = Modifier.fillMaxWidth().padding(48.dp), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(color = Color.White)
+                    }
+                }
+            } else {
+                itemsIndexed(displayedTracks, key = { idx, t -> "pl_${t.id}_$idx" }) { idx, track ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .combinedClickable(
+                                onClick = { onPlayTrack(track, displayedTracks) },
+                                onLongClick = { menuTrack = track }
+                            )
+                            .padding(start = 20.dp, end = 6.dp, top = 11.dp, bottom = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "${idx + 1}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color.White.copy(alpha = 0.65f),
+                            modifier = Modifier.width(30.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = track.title,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = track.artist,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color.White.copy(alpha = 0.68f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (track.durationSec > 0) {
+                            Text(
+                                text = FormatUtils.formatDuration(track.durationSec * 1000L),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color.White.copy(alpha = 0.68f),
+                                modifier = Modifier.padding(end = 2.dp)
+                            )
+                        }
+                        IconButton(onClick = { menuTrack = track }) {
+                            Icon(Icons.Rounded.MoreVert, contentDescription = "More", tint = Color.White.copy(alpha = 0.72f), modifier = Modifier.size(19.dp))
+                        }
+                    }
+                }
+            }
+        }
+
+        // Top floating / sticky frosted bar: Back | Search | Sort | More
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(palette.dominantBg.copy(alpha = topBarBgAlpha))
+        ) {
+            Column(modifier = Modifier.fillMaxWidth().statusBarsPadding()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.14f))
+                            .border(0.75.dp, Color.White.copy(alpha = 0.18f), CircleShape)
+                            .pressableScale(0.88f)
+                            .clickable(onClick = onBack),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = Color.White, modifier = Modifier.size(20.dp))
+                    }
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Color.White.copy(alpha = 0.14f))
+                            .border(0.75.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(999.dp))
+                            .padding(horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(onClick = { showSearch = !showSearch }, modifier = Modifier.size(38.dp)) {
+                            Icon(Icons.Rounded.Search, contentDescription = "Search in playlist", tint = Color.White, modifier = Modifier.size(20.dp))
+                        }
+                        Box {
+                            IconButton(onClick = { showSortMenu = true }, modifier = Modifier.size(38.dp)) {
+                                Icon(Icons.AutoMirrored.Rounded.Sort, contentDescription = "Sort", tint = Color.White, modifier = Modifier.size(20.dp))
+                            }
+                            DropdownMenu(expanded = showSortMenu, onDismissRequest = { showSortMenu = false }) {
+                                OnlineSortOrder.entries.forEach { order ->
+                                    DropdownMenuItem(
+                                        text = { Text(order.label + if (order == sortOrder) "  ✓" else "") },
+                                        onClick = { sortOrder = order; showSortMenu = false }
+                                    )
+                                }
+                            }
+                        }
+                        Box {
+                            IconButton(onClick = { showMoreMenu = true }, modifier = Modifier.size(38.dp)) {
+                                Icon(Icons.Rounded.MoreVert, contentDescription = "More", tint = Color.White, modifier = Modifier.size(20.dp))
+                            }
+                            DropdownMenu(expanded = showMoreMenu, onDismissRequest = { showMoreMenu = false }) {
+                                DropdownMenuItem(
+                                    text = { Text("Add all to queue") },
+                                    leadingIcon = { Icon(Icons.AutoMirrored.Rounded.QueueMusic, null) },
+                                    onClick = {
+                                        showMoreMenu = false
+                                        displayedTracks.forEach(onAddToQueue)
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Download all") },
+                                    leadingIcon = { Icon(Icons.Rounded.Download, null) },
+                                    onClick = {
+                                        showMoreMenu = false
+                                        onDownloadAll(displayedTracks)
+                                    }
+                                )
+                                if (page.artist.isNotBlank()) {
+                                    DropdownMenuItem(
+                                        text = { Text("Go to artist") },
+                                        leadingIcon = { Icon(Icons.Rounded.Person, null) },
+                                        onClick = { showMoreMenu = false; onOpenArtist(page.artist) }
+                                    )
+                                }
+                                DropdownMenuItem(
+                                    text = { Text(if (subscribed) "Subscribed" else "Subscribe") },
+                                    leadingIcon = { Icon(if (subscribed) Icons.Rounded.Star else Icons.Rounded.StarBorder, null) },
+                                    onClick = { subscribed = !subscribed; showMoreMenu = false }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Share") },
+                                    leadingIcon = { Icon(Icons.Rounded.Share, null) },
+                                    onClick = {
+                                        showMoreMenu = false
+                                        val url = "https://music.youtube.com/playlist?list=${page.browseId.removePrefix("VL")}"
+                                        onShareUrl(page.title, url)
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+                if (isScrolled) {
+                    HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+                }
+            }
+        }
+
+        menuTrack?.let { track ->
+            NivakContextMenu(
+                expanded = true,
+                onDismiss = { menuTrack = null },
+                title = track.title,
+                actions = listOf(
+                    ContextMenuAction("Play next", Icons.AutoMirrored.Rounded.PlaylistPlay) { onPlayNext(track) },
+                    ContextMenuAction("Add to queue", Icons.AutoMirrored.Rounded.QueueMusic) { onAddToQueue(track) },
+                    ContextMenuAction("Add to playlist", Icons.AutoMirrored.Rounded.PlaylistAdd, dividerBefore = true) { onLikeTrack(track) },
+                    ContextMenuAction("Like", Icons.Rounded.FavoriteBorder) { onLikeTrack(track) },
+                    ContextMenuAction("Go to artist", Icons.Rounded.Person) { onOpenArtist(track.artist) },
+                    ContextMenuAction("Download", Icons.Rounded.Download, dividerBefore = true) { onDownloadTrack(track) },
+                    ContextMenuAction("Share", Icons.Rounded.Share) {
+                        onShareUrl(track.title, "https://music.youtube.com/watch?v=${track.id}")
+                    }
+                )
+            )
+        }
+    }
+}
+
+/**
+ * Full-screen blended Artist page matching the user's 4 reference screenshots (`Daft Punk` & `Nanku`):
+ *  - Full-bleed artist hero image smoothly melting directly into a **solid extracted dominant color**
+ *    that continues seamlessly down the entire page behind Top songs, Albums, Singles & EPs, and About
+ *  - Artwork-matched accent circular Play button (e.g. bright pastel cyan for Nanku, crisp white for neutral)
+ *  - Frosted glass Featured Latest Release card (`Recent Album` / `Recent Single` + `+` button)
+ *  - Top songs (4-row horizontal track columns)
+ *  - Albums, Singles & EPs, Featured on, Playlists, Fans might also like (with `Show all`)
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun OnlineArtistPageScreen(
+    page: YtMusicArtistPage,
+    isLoading: Boolean,
+    userAvatarUrl: String? = null,
+    onBack: () -> Unit,
+    onPlayTrack: (YtMusicItem, List<YtMusicItem>) -> Unit,
+    onShufflePlay: (List<YtMusicItem>) -> Unit,
+    onPlayNext: (YtMusicItem) -> Unit,
+    onAddToQueue: (YtMusicItem) -> Unit,
+    onDownloadTrack: (YtMusicItem) -> Unit,
+    onOpenItem: (YtMusicItem) -> Unit,
+    onShareUrl: (String, String) -> Unit,
+    onLikeTrack: (YtMusicItem) -> Unit,
+    animatedArtistCanvasEnabled: Boolean = true,
+    animatedArtworkOnMobileData: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    BackHandler { onBack() }
+    var videoBgColor by remember(page.name) { mutableStateOf<Color?>(null) }
+    var artistLogoUrl by remember(page.name) { mutableStateOf<String?>(null) }
+    val palette = rememberExtractedPageColors(
+        imageUrl = page.bannerUrl,
+        fallbackBg = Color(0xFF1E1C19),
+        overrideBgColor = videoBgColor
+    )
+    val listState = rememberLazyListState()
+    val isHeroVisible by remember {
+        derivedStateOf { listState.firstVisibleItemIndex == 0 }
+    }
+    val isScrolled by remember {
+        derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 220 }
+    }
+    val topBarBgAlpha by animateFloatAsState(if (isScrolled) 0.90f else 0f, tween(220), label = "art_bar_alpha")
+
+    var subscribed by remember { mutableStateOf(false) }
+    var menuTrack by remember { mutableStateOf<YtMusicItem?>(null) }
+
+    val featuredRelease = remember(page.shelves) {
+        val preferredShelf = page.shelves.firstOrNull {
+            it.title.contains("album", true) || it.title.contains("single", true)
+        } ?: page.shelves.firstOrNull { !it.isSongList }
+        val first = preferredShelf?.items?.firstOrNull()
+        if (first != null) {
+            val isSingle = preferredShelf.title.contains("single", true) ||
+                first.subtitle.contains("single", true)
+            first to (if (isSingle) "Recent Single" else "Recent Album")
+        } else null
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(palette.dominantBg)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {}
+            )
+    ) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(bottom = 148.dp)
+        ) {
+            item(key = "artist_hero") {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(390.dp)
+                        .clipToBounds()
+                ) {
+                    if (!page.bannerUrl.isNullOrBlank()) {
+                        AsyncImage(
+                            model = page.bannerUrl,
+                            contentDescription = page.name,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        Box(modifier = Modifier.fillMaxSize().background(palette.dominantHighlight))
+                    }
+                    AnimatedArtistHeaderVideo(
+                        artistName = page.name,
+                        enabled = animatedArtistCanvasEnabled,
+                        allowMobileData = animatedArtworkOnMobileData,
+                        isHeroVisible = isHeroVisible,
+                        onLogoResolved = { artistLogoUrl = it },
+                        onVideoColorExtracted = { videoBgColor = it },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    // Melt seamlessly from the artist video/photo directly into solid dominantBg
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    colorStops = arrayOf(
+                                        0.0f to Color.Black.copy(alpha = 0.24f),
+                                        0.30f to Color.Transparent,
+                                        0.52f to palette.dominantBg.copy(alpha = 0.44f),
+                                        0.74f to palette.dominantBg.copy(alpha = 0.84f),
+                                        0.90f to palette.dominantBg.copy(alpha = 0.98f),
+                                        1.0f to palette.dominantBg
+                                    )
+                                )
+                            )
+                    )
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .padding(horizontal = 24.dp, vertical = 14.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        ArtistHeroTitleOrLogo(
+                            artistName = page.name,
+                            logoUrl = artistLogoUrl
+                        )
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(18.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(46.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.White.copy(alpha = 0.14f))
+                                    .border(0.75.dp, Color.White.copy(alpha = 0.22f), CircleShape)
+                                    .pressableScale(0.9f)
+                                    .clickable(enabled = page.topSongs.isNotEmpty()) { onShufflePlay(page.topSongs) },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Rounded.Shuffle, contentDescription = "Shuffle", tint = Color.White, modifier = Modifier.size(21.dp))
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(62.dp)
+                                    .clip(CircleShape)
+                                    .background(palette.playAccent)
+                                    .pressableScale(0.92f)
+                                    .clickable(enabled = page.topSongs.isNotEmpty()) {
+                                        onPlayTrack(page.topSongs.first(), page.topSongs)
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Rounded.PlayArrow, contentDescription = "Play", tint = palette.playIconInk, modifier = Modifier.size(32.dp))
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(46.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.White.copy(alpha = 0.14f))
+                                    .border(0.75.dp, Color.White.copy(alpha = 0.22f), CircleShape)
+                                    .pressableScale(0.9f)
+                                    .clickable { subscribed = !subscribed },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    if (subscribed) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                                    contentDescription = "Subscribe",
+                                    tint = if (subscribed) Color(0xFFFFD54F) else Color.White,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Featured Latest Release card (e.g. "Single • 2024 / Veridis Quo / Recent Single (+)")
+            if (!isLoading && featuredRelease != null) {
+                val (releaseItem, badgeLabel) = featuredRelease
+                item(key = "featured_release") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 10.dp)
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(Color.White.copy(alpha = 0.08f))
+                            .border(0.75.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(20.dp))
+                            .pressableScale(0.97f)
+                            .clickable { onOpenItem(releaseItem) }
+                            .padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        AlbumArt(
+                            artworkUri = releaseItem.artworkUrl,
+                            seed = releaseItem.title,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.size(72.dp)
+                        )
+                        Spacer(modifier = Modifier.width(14.dp))
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            if (releaseItem.subtitle.isNotBlank()) {
+                                Text(
+                                    text = releaseItem.subtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color.White.copy(alpha = 0.72f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Text(
+                                text = releaseItem.title,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = badgeLabel,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color.White.copy(alpha = 0.65f)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.12f))
+                                .border(0.75.dp, Color.White.copy(alpha = 0.18f), CircleShape)
+                                .clickable { onOpenItem(releaseItem) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Rounded.Add, contentDescription = "Open release", tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(19.dp))
+                        }
+                    }
+                }
+            }
+
+            if (isLoading) {
+                item(key = "loading") {
+                    Box(modifier = Modifier.fillMaxWidth().padding(48.dp), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(color = Color.White)
+                    }
+                }
+            } else {
+                // Top songs — horizontal 4-row track columns
+                if (page.topSongs.isNotEmpty()) {
+                    item(key = "top_songs_hdr") {
+                        Text(
+                            text = "Top songs",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                            modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 10.dp)
+                        )
+                    }
+                    val cols = page.topSongs.chunked(4)
+                    item(key = "top_songs_cols") {
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 20.dp),
+                            horizontalArrangement = Arrangement.spacedBy(16.dp)
+                        ) {
+                            items(cols.size) { ci ->
+                                Column(
+                                    modifier = Modifier.width(304.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    cols[ci].forEach { song ->
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .combinedClickable(
+                                                    onClick = { onPlayTrack(song, page.topSongs) },
+                                                    onLongClick = { menuTrack = song }
+                                                )
+                                                .padding(vertical = 2.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            AlbumArt(artworkUri = song.artworkUrl, seed = song.title, shape = RoundedCornerShape(9.dp), modifier = Modifier.size(50.dp))
+                                            Spacer(modifier = Modifier.width(12.dp))
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(song.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                Text(song.artist.ifBlank { page.name }, style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.70f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            }
+                                            IconButton(onClick = { menuTrack = song }, modifier = Modifier.size(34.dp)) {
+                                                Icon(Icons.Rounded.MoreVert, contentDescription = "More", tint = Color.White.copy(alpha = 0.72f), modifier = Modifier.size(18.dp))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Albums, Singles & EPs, Featured on, Playlists, Fans might also like
+                page.shelves.forEachIndexed { idx, shelf ->
+                    item(key = "as_hdr_$idx") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 20.dp, end = 20.dp, top = 26.dp, bottom = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = shelf.title,
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                            if (shelf.items.size > 3) {
+                                Text(
+                                    text = "Show all",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = palette.playAccent,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { shelf.items.firstOrNull()?.let(onOpenItem) }
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                    }
+                    item(key = "as_row_$idx") {
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 20.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            items(shelf.items, key = { "asi_${idx}_${it.id}" }) { item ->
+                                Column(
+                                    modifier = Modifier
+                                        .width(142.dp)
+                                        .pressableScale(0.94f)
+                                        .clickable { onOpenItem(item) }
+                                ) {
+                                    AlbumArt(
+                                        artworkUri = item.artworkUrl,
+                                        seed = item.title,
+                                        shape = if (item.kind == YtMusicItemKind.ARTIST) CircleShape else RoundedCornerShape(14.dp),
+                                        modifier = Modifier.fillMaxWidth().aspectRatio(1f)
+                                    )
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Text(item.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(item.subtitle.ifBlank { item.artist }, style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.68f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // About the artist
+                if (page.description.isNotBlank() || page.subscribers.isNotBlank() || page.monthlyListeners.isNotBlank()) {
+                    item(key = "about_artist") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 26.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text("About the artist", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = Color.White)
+                            if (page.description.isNotBlank()) {
+                                Text(
+                                    text = page.description,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = Color.White.copy(alpha = 0.80f),
+                                    maxLines = 4,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (page.subscribers.isNotBlank()) {
+                                    Text(
+                                        text = page.subscribers,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = Color.White,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(Color.White.copy(alpha = 0.14f))
+                                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                                    )
+                                }
+                                if (page.monthlyListeners.isNotBlank()) {
+                                    Text(
+                                        text = page.monthlyListeners,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = Color.White,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(Color.White.copy(alpha = 0.14f))
+                                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Top floating / sticky frosted bar: Back | [Share | Avatar]
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(palette.dominantBg.copy(alpha = topBarBgAlpha))
+        ) {
+            Column(modifier = Modifier.fillMaxWidth().statusBarsPadding()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.14f))
+                            .border(0.75.dp, Color.White.copy(alpha = 0.18f), CircleShape)
+                            .pressableScale(0.88f)
+                            .clickable(onClick = onBack),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = Color.White, modifier = Modifier.size(20.dp))
+                    }
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Color.White.copy(alpha = 0.14f))
+                            .border(0.75.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(999.dp))
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .pressableScale(0.88f)
+                                .clickable {
+                                    onShareUrl(page.name, "https://music.youtube.com/channel/${page.browseId}")
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Rounded.Share, contentDescription = "Share artist", tint = Color.White, modifier = Modifier.size(18.dp))
+                        }
+                        if (!userAvatarUrl.isNullOrBlank()) {
+                            AlbumArt(
+                                artworkUri = userAvatarUrl,
+                                seed = "YT",
+                                shape = CircleShape,
+                                modifier = Modifier.size(30.dp)
+                            )
+                        }
+                    }
+                }
+                if (isScrolled) {
+                    HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+                }
+            }
+        }
+
+        menuTrack?.let { track ->
+            NivakContextMenu(
+                expanded = true,
+                onDismiss = { menuTrack = null },
+                title = track.title,
+                actions = listOf(
+                    ContextMenuAction("Play next", Icons.AutoMirrored.Rounded.PlaylistPlay) { onPlayNext(track) },
+                    ContextMenuAction("Add to queue", Icons.AutoMirrored.Rounded.QueueMusic) { onAddToQueue(track) },
+                    ContextMenuAction("Add to playlist", Icons.AutoMirrored.Rounded.PlaylistAdd, dividerBefore = true) { onLikeTrack(track) },
+                    ContextMenuAction("Like", Icons.Rounded.FavoriteBorder) { onLikeTrack(track) },
+                    ContextMenuAction("Download", Icons.Rounded.Download, dividerBefore = true) { onDownloadTrack(track) },
+                    ContextMenuAction("Share", Icons.Rounded.Share) {
+                        onShareUrl(track.title, "https://music.youtube.com/watch?v=${track.id}")
+                    }
+                )
+            )
+        }
+    }
+}

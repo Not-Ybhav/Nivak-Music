@@ -36,6 +36,7 @@ import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOff
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.ThumbUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -110,12 +111,26 @@ fun LibraryScreen(
     onOpenAlbum: (Album) -> Unit,
     onOpenArtist: (Artist) -> Unit,
     onOpenFolder: (FolderItem) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    ytSignedIn: Boolean = false,
+    ytLikedCount: Int = 0,
+    ytPlaylists: List<com.nivak.player.data.ytmusic.YtMusicItem> = emptyList(),
+    onOpenYtLiked: () -> Unit = {},
+    onOpenYtPlaylist: (com.nivak.player.data.ytmusic.YtMusicItem) -> Unit = {}
 ) {
     val tokens = NivakThemeTokens.colors
     var showCreateDialog by remember { mutableStateOf(false) }
     var showSortMenu by remember { mutableStateOf(false) }
     var showManageFoldersDialog by remember { mutableStateOf(false) }
+    val filteredYtPlaylists = remember(ytPlaylists) {
+        ytPlaylists.filterNot { pl ->
+            val bid = pl.browseId.orEmpty().uppercase()
+            val pid = pl.id.uppercase()
+            val t = pl.title.trim().lowercase()
+            bid == "VLLM" || bid == "LM" || bid == "VLLD" || pid == "VLLM" || pid == "LM" ||
+                t == "liked music" || t == "liked songs" || t == "your likes"
+        }
+    }
 
     Column(
         modifier = modifier
@@ -224,6 +239,7 @@ fun LibraryScreen(
                     }
 
                     item(key = "playlists_carousel") {
+                        val effectiveLikedCount = if (ytSignedIn && ytLikedCount > 0) ytLikedCount else likedSongs.size
                         LazyRow(
                             contentPadding = PaddingValues(horizontal = 20.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -231,21 +247,11 @@ fun LibraryScreen(
                             item(key = "sq_liked") {
                                 RoundedSquareActionCard(
                                     title = "Liked Music",
-                                    subtitle = if (likedSongs.size == 1) "1 song" else "${likedSongs.size} songs",
-                                    icon = Icons.Rounded.Favorite,
-                                    gradientColors = listOf(Color(0xFFC084FC), Color(0xFF7C3AED)),
+                                    subtitle = if (effectiveLikedCount == 1) "1 song" else "$effectiveLikedCount songs",
+                                    icon = Icons.Rounded.ThumbUp,
+                                    gradientColors = listOf(Color(0xFF8B5CF6), Color(0xFFEC4899)),
                                     iconTint = Color.White,
-                                    onClick = onOpenLiked
-                                )
-                            }
-                            item(key = "sq_favorites") {
-                                RoundedSquareActionCard(
-                                    title = "Favorites",
-                                    subtitle = if (favoriteSongs.size == 1) "1 top track" else "${favoriteSongs.size} top tracks",
-                                    icon = Icons.Rounded.Star,
-                                    gradientColors = listOf(Color(0xFFF59E0B), Color(0xFFB45309)),
-                                    iconTint = Color.White,
-                                    onClick = onOpenFavorites
+                                    onClick = { if (ytSignedIn) onOpenYtLiked() else onOpenLiked() }
                                 )
                             }
                             items(playlists, key = { "sq_pl_${it.id}" }) { playlist ->
@@ -257,6 +263,56 @@ fun LibraryScreen(
                             }
                             item(key = "sq_new_pl") {
                                 CreatePlaylistSquareCard(onClick = { showCreateDialog = true })
+                            }
+                        }
+                    }
+
+                    // ── Synced YouTube Music Playlists (duplicate Liked Music / LM auto-playlists excluded) ──
+                    if (ytSignedIn && filteredYtPlaylists.isNotEmpty()) {
+                        item(key = "yt_lib_hdr") {
+                            Text(
+                                text = "YouTube Music",
+                                style = MaterialTheme.typography.titleLarge,
+                                color = tokens.textPrimary,
+                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp)
+                            )
+                        }
+                        item(key = "yt_lib_row") {
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 20.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                items(filteredYtPlaylists, key = { "yt_sq_pl_${it.browseId ?: it.id}" }) { pl ->
+                                    Column(
+                                        modifier = Modifier
+                                            .width(126.dp)
+                                            .pressableScale(pressedScale = 0.94f)
+                                            .clickable { onOpenYtPlaylist(pl) }
+                                    ) {
+                                        AlbumArt(
+                                            artworkUri = pl.artworkUrl,
+                                            seed = pl.title,
+                                            shape = RoundedCornerShape(18.dp),
+                                            modifier = Modifier.size(126.dp)
+                                        )
+                                        Spacer(modifier = Modifier.height(6.dp))
+                                        Text(
+                                            text = pl.title,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = tokens.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = pl.subtitle.ifBlank { "YT Playlist" },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = tokens.textMuted,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

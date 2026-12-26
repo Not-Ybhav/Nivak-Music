@@ -153,6 +153,11 @@ data class AppSettings(
     val progressBarStyle: ProgressBarStyle = ProgressBarStyle.WAVY,
     val musicChangeTransition: MusicChangeTransition = MusicChangeTransition.SHATTER,
     val animatedArtworkEnabled: Boolean = true,
+    val animatedArtistCanvasEnabled: Boolean = true,
+    val animatedArtworkOnMobileData: Boolean = false,
+    val spotifyCanvasDisabled: Boolean = true,
+    val spotifyCanvasPrioritize: Boolean = false,
+    val spotifyCanvasAutoHideControls: Boolean = true,
     val dynamicColor: Boolean = false,
     val reducedEffects: Boolean = false,
     val linearProgressBar: Boolean = false,
@@ -186,7 +191,11 @@ data class AppSettings(
     val telegramPreferLossless: Boolean = true,
     val telegramDetectFakeLossless: Boolean = true,
     val addonDownloadDirUri: String = "",
-    val addonDownloadDirLabel: String = ""
+    val addonDownloadDirLabel: String = "",
+    val defaultToAddonSearch: Boolean = false,
+    val addonTrackLengthToleranceSec: Int = 5,
+    val builtInYtMusicEnabled: Boolean = true,
+    val showSpeedDial: Boolean = true
 )
 
 data class SleepTimerState(
@@ -196,11 +205,27 @@ data class SleepTimerState(
     val totalMillis: Long = 0L
 )
 
+data class AudioPipelineTelemetry(
+    val inputMimeType: String? = null,
+    val inputSampleRateHz: Int = 0,
+    val inputChannelCount: Int = 0,
+    val inputBitDepth: Int = 0,
+    val inputBitrateBps: Int = 0,
+    val decoderName: String? = null,
+    val sinkSampleRateHz: Int = 0,
+    val sinkEncodingLabel: String? = null,
+    val sinkChannelCount: Int = 0,
+    val sinkOffload: Boolean = false,
+    val sinkBufferSizeBytes: Int = 0,
+    val audioSessionId: Int = 0
+)
+
 data class PlaybackUiState(
     val currentSong: Song? = null,
     val queue: List<Song> = emptyList(),
     val currentIndex: Int = -1,
     val isPlaying: Boolean = false,
+    val isUpgradingQuality: Boolean = false,
     val isAutoMixing: Boolean = false,
     val autoMixProgress: Float = 0f,
     val autoMixHint: String = "",
@@ -212,6 +237,9 @@ data class PlaybackUiState(
     val shuffleEnabled: Boolean = false,
     val repeatMode: RepeatModeState = RepeatModeState.OFF,
     val sleepTimer: SleepTimerState = SleepTimerState(),
+    val audioPipeline: AudioPipelineTelemetry = AudioPipelineTelemetry(),
+    val preferredOutputDeviceId: Int? = null,
+    val originalThumbnailSongIds: Set<Long> = emptySet(),
     val statusMessage: String? = null
 )
 

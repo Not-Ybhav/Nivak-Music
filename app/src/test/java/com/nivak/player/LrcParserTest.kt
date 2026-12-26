@@ -81,4 +81,29 @@ class LrcParserTest {
         assertThat(parsed.hasLyrics).isFalse()
         assertThat(parsed.source).isEqualTo(LyricsSource.NONE)
     }
+
+    @Test
+    fun mergesHindiSyllableSpansInTtmlWithoutDisassemblingWords() {
+        val ttml = """
+            <tt xmlns="http://www.w3.org/ns/ttml">
+              <body><div>
+                <p begin="00:05.000" end="00:07.500">
+                  <span begin="00:05.000" end="00:05.400">हम</span><span begin="00:05.400" end="00:05.800">न</span><span begin="00:05.800" end="00:06.200">वा</span> <span begin="00:06.300" end="00:06.900">मे</span><span begin="00:06.900" end="00:07.500">रे</span>
+                </p>
+              </div></body>
+            </tt>
+        """.trimIndent()
+        val lines = com.nivak.player.domain.lyrics.TtmlParser.parse(ttml)
+        assertThat(lines).hasSize(1)
+        assertThat(lines[0].words.map { it.text }).containsExactly("हमनवा", "मेरे").inOrder()
+        assertThat(lines[0].words[0].startMs).isEqualTo(5_000L)
+        assertThat(lines[0].words[0].endMs).isEqualTo(6_200L)
+    }
+
+    @Test
+    fun mergesHindiEnhancedLrcSyllablesWithoutSpaces() {
+        val raw = "[00:10.00]<00:10.00>ते<00:10.30>री <00:10.50>मे<00:10.80>री\n[00:12.00]अगली"
+        val parsed = LrcParser.parse(raw, LyricsSource.LRCLIB_SYNCED)
+        assertThat(parsed.syncedLines[0].words.map { it.text }).containsExactly("तेरी", "मेरी").inOrder()
+    }
 }

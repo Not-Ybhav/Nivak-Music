@@ -43,6 +43,11 @@ class SettingsDataStore @Inject constructor(
         val PROGRESS_BAR_STYLE = stringPreferencesKey("progress_bar_style")
         val MUSIC_TRANSITION = stringPreferencesKey("music_transition")
         val ANIMATED_ARTWORK = booleanPreferencesKey("animated_artwork_enabled")
+        val ANIMATED_ARTIST_CANVAS = booleanPreferencesKey("animated_artist_canvas_enabled")
+        val ANIMATED_ARTWORK_MOBILE_DATA = booleanPreferencesKey("animated_artwork_mobile_data")
+        val SPOTIFY_CANVAS_DISABLED = booleanPreferencesKey("spotify_canvas_disabled")
+        val SPOTIFY_CANVAS_PRIORITIZE = booleanPreferencesKey("spotify_canvas_prioritize")
+        val SPOTIFY_CANVAS_AUTO_HIDE = booleanPreferencesKey("spotify_canvas_auto_hide_controls")
         val DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color")
         val REDUCED_EFFECTS = booleanPreferencesKey("reduced_effects")
         val LINEAR_PROGRESS = booleanPreferencesKey("linear_progress")
@@ -77,6 +82,12 @@ class SettingsDataStore @Inject constructor(
         val TG_DETECT_FAKE_LOSSLESS = booleanPreferencesKey("tg_detect_fake_lossless")
         val ADDON_DOWNLOAD_URI = stringPreferencesKey("addon_download_uri")
         val ADDON_DOWNLOAD_LABEL = stringPreferencesKey("addon_download_label")
+        val DEFAULT_TO_ADDON_SEARCH = booleanPreferencesKey("default_to_addon_search")
+        val ADDON_LENGTH_TOLERANCE_SEC = intPreferencesKey("addon_length_tolerance_sec")
+        val BUILTIN_YT_MUSIC_ENABLED = booleanPreferencesKey("builtin_yt_music_enabled")
+        val SHOW_SPEED_DIAL = booleanPreferencesKey("show_speed_dial")
+        val READ_ANNOUNCEMENT_IDS = stringSetPreferencesKey("read_announcement_ids")
+        val NOTIFIED_ANNOUNCEMENT_IDS = stringSetPreferencesKey("notified_announcement_ids")
     }
 
     val settings: Flow<AppSettings> = context.settingsDataStore.data.map { prefs ->
@@ -133,6 +144,11 @@ class SettingsDataStore @Inject constructor(
             progressBarStyle = progressBarStyle,
             musicChangeTransition = transition,
             animatedArtworkEnabled = prefs[Keys.ANIMATED_ARTWORK] ?: true,
+            animatedArtistCanvasEnabled = prefs[Keys.ANIMATED_ARTIST_CANVAS] ?: true,
+            animatedArtworkOnMobileData = prefs[Keys.ANIMATED_ARTWORK_MOBILE_DATA] ?: false,
+            spotifyCanvasDisabled = prefs[Keys.SPOTIFY_CANVAS_DISABLED] ?: true,
+            spotifyCanvasPrioritize = prefs[Keys.SPOTIFY_CANVAS_PRIORITIZE] ?: false,
+            spotifyCanvasAutoHideControls = prefs[Keys.SPOTIFY_CANVAS_AUTO_HIDE] ?: true,
             dynamicColor = prefs[Keys.DYNAMIC_COLOR] ?: false,
             reducedEffects = prefs[Keys.REDUCED_EFFECTS] ?: false,
             linearProgressBar = progressBarStyle == ProgressBarStyle.LINEAR,
@@ -166,7 +182,11 @@ class SettingsDataStore @Inject constructor(
             telegramPreferLossless = prefs[Keys.TG_PREFER_LOSSLESS] ?: true,
             telegramDetectFakeLossless = prefs[Keys.TG_DETECT_FAKE_LOSSLESS] ?: true,
             addonDownloadDirUri = prefs[Keys.ADDON_DOWNLOAD_URI] ?: "",
-            addonDownloadDirLabel = prefs[Keys.ADDON_DOWNLOAD_LABEL] ?: ""
+            addonDownloadDirLabel = prefs[Keys.ADDON_DOWNLOAD_LABEL] ?: "",
+            defaultToAddonSearch = prefs[Keys.DEFAULT_TO_ADDON_SEARCH] ?: false,
+            addonTrackLengthToleranceSec = (prefs[Keys.ADDON_LENGTH_TOLERANCE_SEC] ?: 5).coerceIn(1, 20),
+            builtInYtMusicEnabled = prefs[Keys.BUILTIN_YT_MUSIC_ENABLED] ?: true,
+            showSpeedDial = prefs[Keys.SHOW_SPEED_DIAL] ?: true
         )
     }
 
@@ -212,6 +232,26 @@ class SettingsDataStore @Inject constructor(
 
     suspend fun setAnimatedArtworkEnabled(enabled: Boolean) {
         context.settingsDataStore.edit { prefs -> prefs[Keys.ANIMATED_ARTWORK] = enabled }
+    }
+
+    suspend fun setAnimatedArtistCanvasEnabled(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs -> prefs[Keys.ANIMATED_ARTIST_CANVAS] = enabled }
+    }
+
+    suspend fun setAnimatedArtworkOnMobileData(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs -> prefs[Keys.ANIMATED_ARTWORK_MOBILE_DATA] = enabled }
+    }
+
+    suspend fun setSpotifyCanvasDisabled(disabled: Boolean) {
+        context.settingsDataStore.edit { prefs -> prefs[Keys.SPOTIFY_CANVAS_DISABLED] = disabled }
+    }
+
+    suspend fun setSpotifyCanvasPrioritize(prioritize: Boolean) {
+        context.settingsDataStore.edit { prefs -> prefs[Keys.SPOTIFY_CANVAS_PRIORITIZE] = prioritize }
+    }
+
+    suspend fun setSpotifyCanvasAutoHideControls(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs -> prefs[Keys.SPOTIFY_CANVAS_AUTO_HIDE] = enabled }
     }
 
     suspend fun setMusicChangeTransition(transition: MusicChangeTransition) {
@@ -370,6 +410,62 @@ class SettingsDataStore @Inject constructor(
         context.settingsDataStore.edit { prefs ->
             prefs[Keys.ADDON_DOWNLOAD_URI] = uri
             prefs[Keys.ADDON_DOWNLOAD_LABEL] = label
+        }
+    }
+
+    suspend fun setDefaultToAddonSearch(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.DEFAULT_TO_ADDON_SEARCH] = enabled
+        }
+    }
+
+    suspend fun setAddonTrackLengthToleranceSec(seconds: Int) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.ADDON_LENGTH_TOLERANCE_SEC] = seconds.coerceIn(1, 20)
+        }
+    }
+
+    suspend fun setBuiltInYtMusicEnabled(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.BUILTIN_YT_MUSIC_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setShowSpeedDial(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.SHOW_SPEED_DIAL] = enabled
+        }
+    }
+
+    val readAnnouncementIds: Flow<Set<String>> = context.settingsDataStore.data.map { prefs ->
+        prefs[Keys.READ_ANNOUNCEMENT_IDS] ?: emptySet()
+    }
+
+    val notifiedAnnouncementIds: Flow<Set<String>> = context.settingsDataStore.data.map { prefs ->
+        prefs[Keys.NOTIFIED_ANNOUNCEMENT_IDS] ?: emptySet()
+    }
+
+    suspend fun markAnnouncementRead(id: String) {
+        if (id.isBlank()) return
+        context.settingsDataStore.edit { prefs ->
+            val current = prefs[Keys.READ_ANNOUNCEMENT_IDS] ?: emptySet()
+            prefs[Keys.READ_ANNOUNCEMENT_IDS] = current + id
+        }
+    }
+
+    suspend fun markAnnouncementsRead(ids: Set<String>) {
+        if (ids.isEmpty()) return
+        context.settingsDataStore.edit { prefs ->
+            val current = prefs[Keys.READ_ANNOUNCEMENT_IDS] ?: emptySet()
+            prefs[Keys.READ_ANNOUNCEMENT_IDS] = current + ids
+        }
+    }
+
+    suspend fun addNotifiedAnnouncementIds(ids: Set<String>) {
+        if (ids.isEmpty()) return
+        context.settingsDataStore.edit { prefs ->
+            val current = prefs[Keys.NOTIFIED_ANNOUNCEMENT_IDS] ?: emptySet()
+            prefs[Keys.NOTIFIED_ANNOUNCEMENT_IDS] = current + ids
         }
     }
 }

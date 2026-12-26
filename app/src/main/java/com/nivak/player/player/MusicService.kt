@@ -1,24 +1,39 @@
 package com.nivak.player.player
 
 import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
+import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
+import androidx.media3.datasource.cache.SimpleCache
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DecoderCounters
+import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.upstream.DefaultAllocator
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionResult
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
@@ -30,6 +45,7 @@ import com.nivak.player.data.preferences.SettingsDataStore
 import com.nivak.player.data.streaming.TdLibManager
 import com.nivak.player.data.repository.MusicRepository
 import com.nivak.player.domain.model.AppSettings
+import com.nivak.player.domain.model.AudioPipelineTelemetry
 import com.nivak.player.domain.model.RepeatModeState
 import com.nivak.player.domain.model.Song
 import dagger.hilt.android.AndroidEntryPoint
@@ -56,6 +72,11 @@ class MusicService : MediaSessionService() {
     @Inject lateinit var equalizerManager: EqualizerManager
     @Inject lateinit var tdLibManager: TdLibManager
     @Inject lateinit var autoMixStateHolder: AutoMixStateHolder
+    @Inject lateinit var audioPipelineStateHolder: AudioPipelineStateHolder
+    @Inject lateinit var onlineStreamPrefetcher: com.nivak.player.data.addons.OnlineStreamPrefetcher
+    @Inject lateinit var sourceManager: com.nivak.player.data.sources.SourceManager
+
+    private val playerPipelineSnapshots = java.util.IdentityHashMap<ExoPlayer, AudioPipelineTelemetry>()
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var mediaSession: MediaSession? = null
@@ -67,10 +88,15 @@ class MusicService : MediaSessionService() {
     private var currentSettings: AppSettings = AppSettings()
     private var autoMixMonitorJob: Job? = null
     private var crossfadeJob: Job? = null
+    private var audioManager: AudioManager? = null
+    private var audioModeChangedListener: Any? = null
     private var isCrossfading = false
+    private var isUpgradingStreamSwap = false
+    private var qualityUpgradeSwapJob: Job? = null
     private var crossfadeGeneration = 0L
     private var pausedAtEndDuringCrossfade = false
     private var activeCrossfadeIncoming: ExoPlayer? = null
+    private var streamDiskCache: SimpleCache? = null
     private var eqAttachJob: Job? = null
     private var standbyPreparedMediaId: String? = null
     private var standbyPreparedIndex: Int = C.INDEX_UNSET
@@ -80,9 +106,29 @@ class MusicService : MediaSessionService() {
     private val activeListener = object : Player.Listener {
         override fun onAudioSessionIdChanged(audioSessionId: Int) {
             attachEq(audioSessionId)
+            audioPipelineStateHolder.updateSessionId(audioSessionId)
         }
 
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            if (playWhenReady && isCallActiveOrRinging()) {
+                pauseAllForInterruption()
+                return
+            }
+            if (!playWhenReady && (
+                    reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS ||
+                        reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY
+                    )
+            ) {
+                if (isCrossfading) {
+                    abortCrossfade(restoreVolume = true)
+                }
+                runCatching {
+                    if (standbyPlayer.playWhenReady || standbyPlayer.isPlaying) {
+                        standbyPlayer.pause()
+                    }
+                }
+                return
+            }
             if (!isCrossfading) return
             if (!playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM) {
                 // Outgoing player hit pauseAtEndOfMediaItems sentinel — NEVER abort! Finish into incoming track.
@@ -120,6 +166,9 @@ class MusicService : MediaSessionService() {
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
+            if (playbackState == Player.STATE_READY) {
+                ensureTelemetryPopulated(activePlayer)
+            }
             if (playbackState == Player.STATE_ENDED && isCrossfading) {
                 val outgoing = activePlayer
                 val incoming = activeCrossfadeIncoming
@@ -155,8 +204,14 @@ class MusicService : MediaSessionService() {
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-            if (!isCrossfading) {
+            if (!isCrossfading && !isUpgradingStreamSwap) {
                 clearStandby()
+            }
+            if (mediaItem == null) {
+                playerPipelineSnapshots[activePlayer] = AudioPipelineTelemetry(audioSessionId = activePlayer.audioSessionId.coerceAtLeast(0))
+                audioPipelineStateHolder.resetTrackTelemetry(keepSessionId = true)
+            } else {
+                ensureTelemetryPopulated(activePlayer)
             }
         }
     }
@@ -181,11 +236,16 @@ class MusicService : MediaSessionService() {
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
             .build()
 
-        activePlayer = buildExoPlayer(handleAudioFocus = false)
+        audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        registerCallStateMonitor()
+
+        activePlayer = buildExoPlayer(handleAudioFocus = true)
         standbyPlayer = buildExoPlayer(handleAudioFocus = false)
 
         activePlayer.addListener(activeListener)
         standbyPlayer.addListener(standbyListener)
+        attachPipelineAnalytics(activePlayer)
+        attachPipelineAnalytics(standbyPlayer)
 
         val notificationProvider = DefaultMediaNotificationProvider.Builder(this)
             .setChannelId(NivakApplication.PLAYBACK_CHANNEL_ID)
@@ -224,7 +284,125 @@ class MusicService : MediaSessionService() {
             }
         }
 
+        serviceScope.launch {
+            audioPipelineStateHolder.preferredOutputDeviceId.collect { devId ->
+                val deviceInfo = if (devId == null) null else {
+                    runCatching {
+                        val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                        am?.getDevices(AudioManager.GET_DEVICES_OUTPUTS)?.firstOrNull { it.id == devId }
+                    }.getOrNull()
+                }
+                runCatching { activePlayer.setPreferredAudioDevice(deviceInfo) }
+                runCatching { standbyPlayer.setPreferredAudioDevice(deviceInfo) }
+            }
+        }
+
         startAutoMixMonitor()
+    }
+
+    private fun attachPipelineAnalytics(player: ExoPlayer) {
+        player.addAnalyticsListener(object : AnalyticsListener {
+            private fun updateSnap(block: (AudioPipelineTelemetry) -> AudioPipelineTelemetry) {
+                val updated = block(playerPipelineSnapshots[player] ?: AudioPipelineTelemetry())
+                playerPipelineSnapshots[player] = updated
+                if (player === activePlayer) {
+                    audioPipelineStateHolder.setSnapshot(updated)
+                }
+            }
+
+            override fun onAudioSessionIdChanged(
+                eventTime: AnalyticsListener.EventTime,
+                audioSessionId: Int
+            ) {
+                updateSnap { it.copy(audioSessionId = audioSessionId.coerceAtLeast(0)) }
+            }
+
+            override fun onAudioDecoderInitialized(
+                eventTime: AnalyticsListener.EventTime,
+                decoderName: String,
+                initializedTimestampMs: Long,
+                initializationDurationMs: Long
+            ) {
+                updateSnap { it.copy(decoderName = decoderName.takeIf { d -> d.isNotBlank() }) }
+            }
+
+            @Deprecated("Deprecated in Java")
+            override fun onAudioDecoderInitialized(
+                eventTime: AnalyticsListener.EventTime,
+                decoderName: String,
+                initializationDurationMs: Long
+            ) {
+                updateSnap { it.copy(decoderName = decoderName.takeIf { d -> d.isNotBlank() }) }
+            }
+
+            override fun onAudioInputFormatChanged(
+                eventTime: AnalyticsListener.EventTime,
+                format: Format,
+                decoderReuseEvaluation: DecoderReuseEvaluation?
+            ) {
+                val bitDepth = AudioPipelineStateHolder.pcmEncodingBitDepth(format.pcmEncoding)
+                updateSnap {
+                    it.copy(
+                        inputMimeType = format.sampleMimeType?.takeIf { m -> m.isNotBlank() },
+                        inputSampleRateHz = format.sampleRate.coerceAtLeast(0),
+                        inputChannelCount = format.channelCount.coerceAtLeast(0),
+                        inputBitDepth = bitDepth,
+                        inputBitrateBps = format.bitrate.coerceAtLeast(0)
+                    )
+                }
+            }
+
+            override fun onAudioTrackInitialized(
+                eventTime: AnalyticsListener.EventTime,
+                audioTrackConfig: AudioSink.AudioTrackConfig
+            ) {
+                updateSnap {
+                    it.copy(
+                        sinkSampleRateHz = audioTrackConfig.sampleRate.coerceAtLeast(0),
+                        sinkEncodingLabel = AudioPipelineStateHolder.audioTrackEncodingLabel(audioTrackConfig.encoding),
+                        sinkChannelCount = AudioPipelineStateHolder.channelConfigToCount(audioTrackConfig.channelConfig),
+                        sinkOffload = audioTrackConfig.offload,
+                        sinkBufferSizeBytes = audioTrackConfig.bufferSize.coerceAtLeast(0)
+                    )
+                }
+            }
+
+            override fun onAudioTrackReleased(
+                eventTime: AnalyticsListener.EventTime,
+                audioTrackConfig: AudioSink.AudioTrackConfig
+            ) {
+                updateSnap {
+                    it.copy(
+                        sinkSampleRateHz = 0,
+                        sinkEncodingLabel = null,
+                        sinkChannelCount = 0,
+                        sinkOffload = false,
+                        sinkBufferSizeBytes = 0
+                    )
+                }
+            }
+
+            override fun onAudioDisabled(
+                eventTime: AnalyticsListener.EventTime,
+                counters: DecoderCounters
+            ) {
+                updateSnap { prev ->
+                    AudioPipelineTelemetry(audioSessionId = prev.audioSessionId)
+                }
+            }
+        })
+    }
+
+    private fun getOrCreateStreamCache(): SimpleCache? {
+        streamDiskCache?.let { return it }
+        return runCatching {
+            val cacheDir = java.io.File(cacheDir, "nivak_stream_cache")
+            SimpleCache(
+                cacheDir,
+                LeastRecentlyUsedCacheEvictor(128L * 1024L * 1024L),
+                StandaloneDatabaseProvider(this)
+            ).also { streamDiskCache = it }
+        }.getOrNull()
     }
 
     private fun buildExoPlayer(handleAudioFocus: Boolean): ExoPlayer {
@@ -232,27 +410,127 @@ class MusicService : MediaSessionService() {
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
             .setEnableDecoderFallback(true)
 
-        val defaultFactory = DefaultDataSource.Factory(this)
+        // Instant-start buffering thresholds (250ms initial playback instead of default 2500ms)
+        val loadControl = DefaultLoadControl.Builder()
+            .setAllocator(DefaultAllocator(true, C.DEFAULT_BUFFER_SEGMENT_SIZE))
+            .setBufferDurationsMs(
+                12_000, // minBufferMs
+                45_000, // maxBufferMs
+                250,    // bufferForPlaybackMs
+                900     // bufferForPlaybackAfterRebufferMs
+            )
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .build()
+
+        val httpFactory = androidx.media3.datasource.DefaultHttpDataSource.Factory()
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(6_000)
+            .setReadTimeoutMs(10_000)
+        val upstreamFactory: DataSource.Factory = getOrCreateStreamCache()?.let { cache ->
+            CacheDataSource.Factory()
+                .setCache(cache)
+                .setUpstreamDataSourceFactory(httpFactory)
+                .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+        } ?: httpFactory
+        val defaultFactory = DefaultDataSource.Factory(this, upstreamFactory)
         val tdLibFactory = TdLibDataSource.Factory(tdLibManager)
         val routingFactory = DataSource.Factory {
             val defaultSource = defaultFactory.createDataSource()
             val tdLibSource = tdLibFactory.createDataSource()
             object : DataSource {
                 private var active: DataSource? = null
+                private var activeLazyVideoId: String? = null
+                private var currentDataSpec: androidx.media3.datasource.DataSpec? = null
+
                 override fun addTransferListener(transferListener: androidx.media3.datasource.TransferListener) {
                     defaultSource.addTransferListener(transferListener)
                     tdLibSource.addTransferListener(transferListener)
                 }
+
                 override fun open(dataSpec: androidx.media3.datasource.DataSpec): Long {
-                    val chosen = if (dataSpec.uri.scheme == "tdlib") tdLibSource else defaultSource
-                    active = chosen
-                    return chosen.open(dataSpec)
+                    val uri = dataSpec.uri
+                    val scheme = uri.scheme
+                    if (scheme == "tdlib") {
+                        active = tdLibSource
+                        activeLazyVideoId = null
+                        currentDataSpec = null
+                        return tdLibSource.open(dataSpec)
+                    }
+                    if (scheme == com.nivak.player.data.sources.SourceManager.LAZY_YT_SCHEME || scheme == "ytmusic") {
+                        val videoId = when (scheme) {
+                            "ytmusic" -> uri.host?.takeIf { it.isNotBlank() } ?: uri.lastPathSegment.orEmpty()
+                            else -> uri.lastPathSegment.orEmpty()
+                        }
+                        activeLazyVideoId = videoId
+                        currentDataSpec = dataSpec
+                        return openResolvedLazy(videoId, dataSpec, forceRefresh = false)
+                    }
+                    activeLazyVideoId = null
+                    currentDataSpec = null
+                    val extraHeaders = com.nivak.player.data.addons.StreamTransportRegistry.headersFor(uri.toString())
+                    active = defaultSource
+                    return if (extraHeaders.isNotEmpty() && scheme?.startsWith("http") == true) {
+                        defaultSource.open(
+                            dataSpec.buildUpon()
+                                .setHttpRequestHeaders(dataSpec.httpRequestHeaders + extraHeaders)
+                                .build()
+                        )
+                    } else {
+                        defaultSource.open(dataSpec)
+                    }
                 }
-                override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
-                    active?.read(buffer, offset, length) ?: C.RESULT_END_OF_INPUT
+
+                private fun openResolvedLazy(
+                    videoId: String,
+                    dataSpec: androidx.media3.datasource.DataSpec,
+                    forceRefresh: Boolean
+                ): Long {
+                    val stream = kotlinx.coroutines.runBlocking {
+                        sourceManager.resolveBuiltInStream(videoId, forceRefresh = forceRefresh)
+                    }.getOrElse { err ->
+                        throw java.io.IOException(err.message ?: "Failed to resolve stream for $videoId", err)
+                    }
+                    val targetSpec = dataSpec.buildUpon()
+                        .setUri(Uri.parse(stream.url))
+                        .setKey("yt_${videoId}_${stream.codec}_${stream.bitrateKbps}")
+                        .setHttpRequestHeaders(dataSpec.httpRequestHeaders + stream.headers)
+                        .build()
+                    active = defaultSource
+                    return try {
+                        defaultSource.open(targetSpec)
+                    } catch (e: androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException) {
+                        if (!forceRefresh && (e.responseCode == 403 || e.responseCode == 404 || e.responseCode == 410)) {
+                            runCatching { defaultSource.close() }
+                            sourceManager.invalidateBuiltInStream(videoId)
+                            openResolvedLazy(videoId, dataSpec, forceRefresh = true)
+                        } else {
+                            throw e
+                        }
+                    }
+                }
+
+                override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                    val src = active ?: return C.RESULT_END_OF_INPUT
+                    return try {
+                        src.read(buffer, offset, length)
+                    } catch (e: androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException) {
+                        val vid = activeLazyVideoId
+                        val spec = currentDataSpec
+                        if (vid != null && spec != null && (e.responseCode == 403 || e.responseCode == 410)) {
+                            runCatching { src.close() }
+                            sourceManager.invalidateBuiltInStream(vid)
+                            openResolvedLazy(vid, spec, forceRefresh = true)
+                            src.read(buffer, offset, length)
+                        } else {
+                            throw e
+                        }
+                    }
+                }
+
                 override fun getUri(): android.net.Uri? = active?.uri
                 override fun getResponseHeaders(): Map<String, List<String>> =
                     active?.responseHeaders ?: emptyMap()
+
                 override fun close() {
                     active?.close()
                     active = null
@@ -262,6 +540,7 @@ class MusicService : MediaSessionService() {
 
         return ExoPlayer.Builder(this, renderersFactory)
             .setMediaSourceFactory(DefaultMediaSourceFactory(routingFactory))
+            .setLoadControl(loadControl)
             .setAudioAttributes(audioAttributes, handleAudioFocus)
             .setHandleAudioBecomingNoisy(handleAudioFocus)
             .setWakeMode(C.WAKE_MODE_LOCAL)
@@ -316,7 +595,7 @@ class MusicService : MediaSessionService() {
                 }
                 delay(nextDelayMs)
                 runCatching {
-                    if (isCrossfading) return@runCatching
+                    if (isCrossfading || isUpgradingStreamSwap) return@runCatching
                     val fadeSec = effectiveFadeSeconds(currentSettings)
                     if (fadeSec <= 0) {
                         if (standbyPreparedMediaId != null) clearStandby()
@@ -369,9 +648,44 @@ class MusicService : MediaSessionService() {
 
                     val nextItem = activePlayer.getMediaItemAt(nextIndex)
                     val queueSig = computeQueueSignature(activePlayer)
+                    val nextUri = nextItem.localConfiguration?.uri?.toString().orEmpty()
+                    val reachedMidway = durationMs > 0L && positionMs >= (durationMs / 2L)
+
+                    // Midway online queue prefetch: resolve next placeholder ytmusic:// item from
+                    // the fastest highest-quality BitChord addon BEFORE AutoMix blend window arrives!
+                    if (onlineStreamPrefetcher.isUnresolvedOnlineUri(nextUri) &&
+                        (reachedMidway || remainingMs <= fadeWindowMs + 25_000L)
+                    ) {
+                        val meta = nextItem.mediaMetadata
+                        val placeholderId = nextItem.mediaId.toLongOrNull() ?: 0L
+                        val targetIndex = nextIndex
+                        autoMixStateHolder.updateStatusText("Prefetching next…")
+                        serviceScope.launch(Dispatchers.IO) {
+                            val resolved = onlineStreamPrefetcher.resolveOnlineItem(
+                                placeholderId = placeholderId,
+                                title = meta.title?.toString().orEmpty(),
+                                artist = meta.artist?.toString().orEmpty(),
+                                album = meta.albumTitle?.toString().orEmpty(),
+                                durationMs = 0L,
+                                artworkUrl = meta.artworkUri?.toString(),
+                                sourceKey = nextUri
+                            ) ?: return@launch
+                            kotlinx.coroutines.withContext(Dispatchers.Main) {
+                                if (targetIndex in 0 until activePlayer.mediaItemCount &&
+                                    activePlayer.getMediaItemAt(targetIndex).mediaId == nextItem.mediaId
+                                ) {
+                                    activePlayer.replaceMediaItem(targetIndex, resolved.toMediaItem())
+                                    val newSig = computeQueueSignature(activePlayer)
+                                    prepareStandby(targetIndex, resolved.id.toString(), newSig)
+                                }
+                            }
+                        }
+                        return@runCatching
+                    }
 
                     // Pre-load & buffer upcoming track onto standbyPlayer well ahead of blend window
-                    if (remainingMs <= fadeWindowMs + 10_000L &&
+                    if (!onlineStreamPrefetcher.isUnresolvedOnlineUri(nextUri) &&
+                        (reachedMidway || remainingMs <= fadeWindowMs + 15_000L) &&
                         (standbyPreparedMediaId != nextItem.mediaId || standbyQueueSignature != queueSig || standbyPreparedIndex != nextIndex)
                     ) {
                         prepareStandby(nextIndex, nextItem.mediaId, queueSig)
@@ -494,7 +808,11 @@ class MusicService : MediaSessionService() {
         }
     }
 
-    private fun completeRoleSwap(oldActive: ExoPlayer, newActive: ExoPlayer) {
+    private fun completeRoleSwap(
+        oldActive: ExoPlayer,
+        newActive: ExoPlayer,
+        preservePlayWhenReady: Boolean = true
+    ) {
         // Safe swap order adapted from Obsidian Music CrossfadeEngine:
         // 1. Mark non-crossfading first so re-entrant callbacks cannot double-swap.
         // 2. Sync playback mode & volume onto newActive, transfer listeners & MediaSession.
@@ -515,12 +833,21 @@ class MusicService : MediaSessionService() {
 
             newActive.repeatMode = oldActive.repeatMode
             newActive.shuffleModeEnabled = oldActive.shuffleModeEnabled
-            newActive.pauseAtEndOfMediaItems = false
+            val shouldPauseAtEnd = !currentSettings.gaplessPlayback &&
+                !currentSettings.autoMixEnabled &&
+                currentSettings.crossfadeSeconds == 0
+            newActive.pauseAtEndOfMediaItems = shouldPauseAtEnd
             newActive.volume = 1f
-            newActive.playWhenReady = true
-            if (newActive.playbackState == Player.STATE_READY && !newActive.isPlaying) {
+            newActive.playWhenReady = preservePlayWhenReady
+            if (preservePlayWhenReady && newActive.playbackState == Player.STATE_READY && !newActive.isPlaying) {
                 newActive.play()
             }
+
+            // Transfer Android AudioFocus & noisy-output handling strictly to the newly active player
+            oldActive.setAudioAttributes(audioAttributes, false)
+            oldActive.setHandleAudioBecomingNoisy(false)
+            newActive.setAudioAttributes(audioAttributes, true)
+            newActive.setHandleAudioBecomingNoisy(true)
 
             newActive.addListener(activeListener)
             oldActive.addListener(standbyListener)
@@ -534,6 +861,14 @@ class MusicService : MediaSessionService() {
 
             mediaSession?.setPlayer(newActive)
             autoMixStateHolder.markSwapped()
+            val swappedSnapshot = (playerPipelineSnapshots[newActive] ?: AudioPipelineTelemetry())
+                .let { snap ->
+                    val sid = newActive.audioSessionId.coerceAtLeast(0)
+                    if (sid > 0 && snap.audioSessionId <= 0) snap.copy(audioSessionId = sid) else snap
+                }
+            playerPipelineSnapshots[newActive] = swappedSnapshot
+            audioPipelineStateHolder.setSnapshot(swappedSnapshot)
+            ensureTelemetryPopulated(newActive)
             android.util.Log.d("NivakAutoMix", "Swapped active player to ${newActive.currentMediaItem?.mediaId}")
 
             val newSessionId = newActive.audioSessionId
@@ -598,8 +933,195 @@ class MusicService : MediaSessionService() {
         }
     }
 
+    private fun ensureTelemetryPopulated(player: ExoPlayer) {
+        val current = playerPipelineSnapshots[player] ?: AudioPipelineTelemetry()
+        val fmt = player.audioFormat
+        val sid = player.audioSessionId.coerceAtLeast(0)
+        val merged = current.copy(
+            inputMimeType = current.inputMimeType ?: fmt?.sampleMimeType?.takeIf { it.isNotBlank() },
+            inputSampleRateHz = if (current.inputSampleRateHz > 0) current.inputSampleRateHz else (fmt?.sampleRate?.coerceAtLeast(0) ?: 0),
+            inputChannelCount = if (current.inputChannelCount > 0) current.inputChannelCount else (fmt?.channelCount?.coerceAtLeast(0) ?: 0),
+            inputBitDepth = if (current.inputBitDepth > 0) current.inputBitDepth else AudioPipelineStateHolder.pcmEncodingBitDepth(fmt?.pcmEncoding ?: C.ENCODING_INVALID),
+            inputBitrateBps = if (current.inputBitrateBps > 0) current.inputBitrateBps else (fmt?.bitrate?.coerceAtLeast(0) ?: 0),
+            audioSessionId = if (current.audioSessionId > 0) current.audioSessionId else sid
+        )
+        if (merged != current) {
+            playerPipelineSnapshots[player] = merged
+            if (player === activePlayer) {
+                audioPipelineStateHolder.setSnapshot(merged)
+            }
+        }
+    }
+
+    /**
+     * Pre-buffers the Hi-Res addon stream silently on [standbyPlayer] at the live playback offset
+     * while YouTube Music continues uninterrupted on [activePlayer], then swaps players smoothly
+     * with zero playback pause or progress-bar jump.
+     */
+    private fun performSeamlessQualityUpgrade(
+        targetSongId: Long,
+        upgradedItem: MediaItem,
+        resultFuture: SettableFuture<SessionResult>
+    ) {
+        qualityUpgradeSwapJob?.cancel()
+        qualityUpgradeSwapJob = serviceScope.launch {
+            var completed = false
+            fun finish(code: Int) {
+                if (!completed) {
+                    completed = true
+                    isUpgradingStreamSwap = false
+                    resultFuture.set(SessionResult(code))
+                }
+            }
+            try {
+                // Wait briefly if AutoMix crossfade is finishing
+                var waitCrossfade = 0
+                while (isCrossfading && waitCrossfade < 60 && isActive) {
+                    delay(50L)
+                    waitCrossfade++
+                }
+                if (isCrossfading) {
+                    finish(SessionResult.RESULT_ERROR_UNKNOWN)
+                    return@launch
+                }
+
+                val currentIdx = activePlayer.currentMediaItemIndex
+                val activeId = activePlayer.currentMediaItem?.mediaId?.toLongOrNull()
+                if (activeId != targetSongId || currentIdx !in 0 until activePlayer.mediaItemCount) {
+                    finish(SessionResult.RESULT_ERROR_UNKNOWN)
+                    return@launch
+                }
+
+                val items = MutableList(activePlayer.mediaItemCount) { idx -> activePlayer.getMediaItemAt(idx) }
+                items[currentIdx] = upgradedItem
+
+                val dur = activePlayer.duration
+                val liveAnchor = activePlayer.currentPosition.coerceAtLeast(0L)
+
+                // If active player is still resolving YT Music before emitting audio, swap directly with zero delay
+                if (activePlayer.playbackState != Player.STATE_READY && liveAnchor <= 250L) {
+                    val wasPlaying = activePlayer.playWhenReady
+                    activePlayer.setMediaItems(items, currentIdx, 0L)
+                    activePlayer.prepare()
+                    activePlayer.playWhenReady = wasPlaying
+                    finish(SessionResult.RESULT_SUCCESS)
+                    return@launch
+                }
+
+                isUpgradingStreamSwap = true
+                clearStandby()
+
+                val initialLookahead = (liveAnchor + 900L).let { p ->
+                    if (dur > 2500L) p.coerceAtMost(dur - 800L) else p
+                }
+
+                var upgradeStandbyError = false
+                val upgradeListener = object : Player.Listener {
+                    override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                        upgradeStandbyError = true
+                    }
+                }
+
+                standbyPlayer.stop()
+                standbyPlayer.clearMediaItems()
+                standbyPlayer.volume = 0f
+                standbyPlayer.playWhenReady = false
+                standbyPlayer.repeatMode = activePlayer.repeatMode
+                standbyPlayer.shuffleModeEnabled = activePlayer.shuffleModeEnabled
+                standbyPlayer.addListener(upgradeListener)
+                try {
+                    standbyPlayer.setMediaItems(items, currentIdx, initialLookahead)
+                    standbyPlayer.prepare()
+
+                    // Wait for Hi-Res URL to resolve + buffer silently in background while YT Music continues playing
+                    var elapsedWaitMs = 0L
+                    while (isActive && elapsedWaitMs < 16_000L) {
+                        if (activePlayer.currentMediaItem?.mediaId?.toLongOrNull() != targetSongId) {
+                            clearStandby()
+                            finish(SessionResult.RESULT_ERROR_UNKNOWN)
+                            return@launch
+                        }
+                        if (upgradeStandbyError) {
+                            clearStandby()
+                            finish(SessionResult.RESULT_ERROR_UNKNOWN)
+                            return@launch
+                        }
+                        if (standbyPlayer.playbackState == Player.STATE_READY) break
+                        delay(30L)
+                        elapsedWaitMs += 30L
+                    }
+                } finally {
+                    standbyPlayer.removeListener(upgradeListener)
+                }
+
+                if (standbyPlayer.playbackState != Player.STATE_READY) {
+                    clearStandby()
+                    finish(SessionResult.RESULT_ERROR_UNKNOWN)
+                    return@launch
+                }
+
+                // Re-align standby precisely to active playback millisecond
+                val nowPos = activePlayer.currentPosition.coerceAtLeast(0L)
+                val alignedTarget = (nowPos + 55L).let { p ->
+                    if (dur > 1000L) p.coerceAtMost(dur - 300L) else p
+                }
+                if (kotlin.math.abs(standbyPlayer.currentPosition - alignedTarget) > 140L) {
+                    standbyPlayer.seekTo(currentIdx, alignedTarget)
+                    var seekWait = 0L
+                    while (isActive && seekWait < 1200L && standbyPlayer.playbackState != Player.STATE_READY) {
+                        if (activePlayer.currentMediaItem?.mediaId?.toLongOrNull() != targetSongId) {
+                            clearStandby()
+                            finish(SessionResult.RESULT_ERROR_UNKNOWN)
+                            return@launch
+                        }
+                        delay(20L)
+                        seekWait += 20L
+                    }
+                }
+
+                if (activePlayer.currentMediaItem?.mediaId?.toLongOrNull() != targetSongId ||
+                    standbyPlayer.playbackState != Player.STATE_READY
+                ) {
+                    clearStandby()
+                    finish(SessionResult.RESULT_ERROR_UNKNOWN)
+                    return@launch
+                }
+
+                val outgoing = activePlayer
+                val incoming = standbyPlayer
+                val wasPlaying = outgoing.playWhenReady
+
+                if (wasPlaying) {
+                    incoming.volume = 0f
+                    incoming.playWhenReady = true
+                    incoming.play()
+                    // 45ms ultra-fast click-free gain handoff (inaudible transition, zero progress jump)
+                    val steps = 3
+                    for (s in 1..steps) {
+                        val t = s.toFloat() / steps.toFloat()
+                        outgoing.volume = cos(t * (PI / 2.0)).toFloat().coerceIn(0f, 1f)
+                        incoming.volume = sin(t * (PI / 2.0)).toFloat().coerceIn(0f, 1f)
+                        delay(15L)
+                    }
+                }
+
+                completeRoleSwap(
+                    oldActive = outgoing,
+                    newActive = incoming,
+                    preservePlayWhenReady = wasPlaying
+                )
+                finish(SessionResult.RESULT_SUCCESS)
+            } catch (_: Throwable) {
+                clearStandby()
+                finish(SessionResult.RESULT_ERROR_UNKNOWN)
+            }
+        }
+    }
+
     override fun onDestroy() {
+        unregisterCallStateMonitor()
         autoMixMonitorJob?.cancel()
+        qualityUpgradeSwapJob?.cancel()
         crossfadeJob?.cancel()
         eqAttachJob?.cancel()
         autoMixStateHolder.reset()
@@ -608,11 +1130,119 @@ class MusicService : MediaSessionService() {
         mediaSession = null
         runCatching { activePlayer.release() }
         runCatching { standbyPlayer.release() }
+        runCatching { streamDiskCache?.release() }
+        streamDiskCache = null
         serviceScope.cancel()
         super.onDestroy()
     }
 
+    private fun isCallActiveOrRinging(): Boolean {
+        val mode = runCatching { audioManager?.mode }.getOrNull() ?: return false
+        return mode == AudioManager.MODE_RINGTONE ||
+            mode == AudioManager.MODE_IN_CALL ||
+            mode == AudioManager.MODE_IN_COMMUNICATION
+    }
+
+    private fun pauseAllForInterruption() {
+        if (isCrossfading) {
+            abortCrossfade(restoreVolume = true)
+        }
+        runCatching {
+            if (activePlayer.playWhenReady || activePlayer.isPlaying) {
+                activePlayer.pause()
+            }
+        }
+        runCatching {
+            if (standbyPlayer.playWhenReady || standbyPlayer.isPlaying) {
+                standbyPlayer.pause()
+            }
+        }
+    }
+
+    private fun registerCallStateMonitor() {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+            val am = audioManager ?: return
+            val listener = AudioManager.OnModeChangedListener { mode ->
+                if (mode == AudioManager.MODE_RINGTONE ||
+                    mode == AudioManager.MODE_IN_CALL ||
+                    mode == AudioManager.MODE_IN_COMMUNICATION
+                ) {
+                    pauseAllForInterruption()
+                }
+            }
+            runCatching {
+                am.addOnModeChangedListener(mainExecutor, listener)
+                audioModeChangedListener = listener
+            }
+        }
+    }
+
+    private fun unregisterCallStateMonitor() {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+            val listener = audioModeChangedListener as? AudioManager.OnModeChangedListener ?: return
+            runCatching { audioManager?.removeOnModeChangedListener(listener) }
+            audioModeChangedListener = null
+        }
+    }
+
     private inner class NivakSessionCallback : MediaSession.Callback {
+
+        override fun onConnect(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo
+        ): MediaSession.ConnectionResult {
+            val sessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon()
+                .add(SessionCommand(COMMAND_SEAMLESS_QUALITY_UPGRADE, Bundle.EMPTY))
+                .build()
+            return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                .setAvailableSessionCommands(sessionCommands)
+                .build()
+        }
+
+        override fun onCustomCommand(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            customCommand: SessionCommand,
+            args: Bundle
+        ): ListenableFuture<SessionResult> {
+            if (customCommand.customAction == COMMAND_SEAMLESS_QUALITY_UPGRADE) {
+                val targetSongId = args.getLong(EXTRA_UPGRADED_MEDIA_ID, 0L)
+                val uri = args.getString(EXTRA_UPGRADED_URI).orEmpty()
+                if (targetSongId != 0L && uri.isNotBlank()) {
+                    val extras = Bundle().apply {
+                        putLong("song_id", targetSongId)
+                        putString("codec", args.getString(EXTRA_UPGRADED_CODEC).orEmpty())
+                        putInt("bitrate_kbps", args.getInt(EXTRA_UPGRADED_BITRATE, 0))
+                        putInt("sample_rate_hz", args.getInt(EXTRA_UPGRADED_SAMPLE_RATE, 0))
+                        putInt("bit_depth", args.getInt(EXTRA_UPGRADED_BIT_DEPTH, 0))
+                    }
+                    val metadata = MediaMetadata.Builder()
+                        .setTitle(args.getString(EXTRA_UPGRADED_TITLE).orEmpty())
+                        .setArtist(args.getString(EXTRA_UPGRADED_ARTIST).orEmpty())
+                        .setAlbumTitle(args.getString(EXTRA_UPGRADED_ALBUM).orEmpty())
+                        .setArtworkUri(args.getString(EXTRA_UPGRADED_ARTWORK)?.takeIf { it.isNotBlank() }?.let { Uri.parse(it) })
+                        .setExtras(extras)
+                        .build()
+                    val builder = MediaItem.Builder()
+                        .setMediaId(targetSongId.toString())
+                        .setUri(Uri.parse(uri))
+                        .setMediaMetadata(metadata)
+                    val declaredTransport = com.nivak.player.data.addons.StreamTransportRegistry.transportFor(uri)
+                    val pathLower = uri.substringBefore('?').lowercase()
+                    when {
+                        declaredTransport == "dash" || pathLower.endsWith(".mpd") || pathLower.contains("/dash/") ->
+                            builder.setMimeType(androidx.media3.common.MimeTypes.APPLICATION_MPD)
+                        declaredTransport == "hls" || pathLower.endsWith(".m3u8") || pathLower.contains("/hls/") ->
+                            builder.setMimeType(androidx.media3.common.MimeTypes.APPLICATION_M3U8)
+                    }
+                    val future = SettableFuture.create<SessionResult>()
+                    performSeamlessQualityUpgrade(targetSongId, builder.build(), future)
+                    return future
+                }
+                return Futures.immediateFuture(SessionResult(SessionResult.RESULT_ERROR_BAD_VALUE))
+            }
+            return super.onCustomCommand(session, controller, customCommand, args)
+        }
 
         override fun onPlaybackResumption(
             mediaSession: MediaSession,
@@ -659,6 +1289,18 @@ class MusicService : MediaSessionService() {
     }
 
     companion object {
+        const val COMMAND_SEAMLESS_QUALITY_UPGRADE = "nivak.command.SEAMLESS_QUALITY_UPGRADE"
+        const val EXTRA_UPGRADED_MEDIA_ID = "target_song_id"
+        const val EXTRA_UPGRADED_URI = "upgraded_uri"
+        const val EXTRA_UPGRADED_TITLE = "upgraded_title"
+        const val EXTRA_UPGRADED_ARTIST = "upgraded_artist"
+        const val EXTRA_UPGRADED_ALBUM = "upgraded_album"
+        const val EXTRA_UPGRADED_ARTWORK = "upgraded_artwork"
+        const val EXTRA_UPGRADED_CODEC = "upgraded_codec"
+        const val EXTRA_UPGRADED_BITRATE = "upgraded_bitrate"
+        const val EXTRA_UPGRADED_SAMPLE_RATE = "upgraded_sample_rate"
+        const val EXTRA_UPGRADED_BIT_DEPTH = "upgraded_bit_depth"
+
         fun Song.toMediaItem(): MediaItem {
             val extras = Bundle().apply {
                 putLong("song_id", id)
@@ -677,11 +1319,22 @@ class MusicService : MediaSessionService() {
                 .setExtras(extras)
                 .build()
 
-            return MediaItem.Builder()
+            val builder = MediaItem.Builder()
                 .setMediaId(id.toString())
                 .setUri(Uri.parse(contentUri))
                 .setMediaMetadata(metadata)
-                .build()
+
+            // Route HLS/DASH Hi-Res addon streams explicitly even on extensionless URLs
+            val declaredTransport = com.nivak.player.data.addons.StreamTransportRegistry.transportFor(contentUri)
+            val pathLower = contentUri.substringBefore('?').lowercase()
+            when {
+                declaredTransport == "dash" || pathLower.endsWith(".mpd") || pathLower.contains("/dash/") ->
+                    builder.setMimeType(androidx.media3.common.MimeTypes.APPLICATION_MPD)
+                declaredTransport == "hls" || pathLower.endsWith(".m3u8") || pathLower.contains("/hls/") ->
+                    builder.setMimeType(androidx.media3.common.MimeTypes.APPLICATION_M3U8)
+            }
+
+            return builder.build()
         }
     }
 }

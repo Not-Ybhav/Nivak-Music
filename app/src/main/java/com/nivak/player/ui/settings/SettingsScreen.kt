@@ -1,5 +1,7 @@
-package com.nivak.player.ui.settings
+﻿package com.nivak.player.ui.settings
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
@@ -33,19 +35,26 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.ExitToApp
+import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BlurOn
+import androidx.compose.material.icons.rounded.CellTower
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.Gradient
+import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.LinearScale
 import androidx.compose.material.icons.rounded.Lyrics
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Person
@@ -53,9 +62,11 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.SurroundSound
 import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.CloudQueue
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material.icons.rounded.Vibration
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -69,6 +80,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
@@ -87,6 +99,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -95,9 +108,17 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.nivak.player.BuildConfig
+import com.nivak.player.data.canvas.SpotifyCanvasAuthUiState
 import com.nivak.player.data.streaming.TdLibAuthStep
 import com.nivak.player.data.streaming.TdLibChatItem
 import com.nivak.player.data.streaming.TelegramAudioTrack
+import com.nivak.player.data.updates.AnnouncementsUiState
+import com.nivak.player.data.updates.ReleaseAsset
+import com.nivak.player.data.updates.UpdateUiState
 import com.nivak.player.ui.components.AlbumArt
 import com.nivak.player.util.FormatUtils
 import com.nivak.player.domain.model.AppSettings
@@ -122,7 +143,7 @@ import com.nivak.player.ui.theme.NivakSwitch
 import com.nivak.player.ui.theme.NivakThemeTokens
 import com.nivak.player.ui.theme.pressableScale
 
-private enum class SettingsPage { MAIN, PLAYBACK, APPEARANCE, STREAMING, ADDONS, EQUALIZER }
+private enum class SettingsPage { MAIN, PLAYBACK, APPEARANCE, SPOTIFY_CANVAS, STREAMING, ADDONS, EQUALIZER, APP_UPDATE, ANNOUNCEMENTS }
 
 /**
  * Fully theme-aware Obsidian-style Settings Hub & Sub-screens.
@@ -146,6 +167,14 @@ fun SettingsScreen(
     onLyricsBackgroundModeChange: (LyricsBackgroundMode) -> Unit,
     onProgressBarStyleChange: (ProgressBarStyle) -> Unit,
     onAnimatedArtworkChange: (Boolean) -> Unit,
+    onAnimatedArtistCanvasChange: (Boolean) -> Unit = {},
+    onAnimatedArtworkMobileDataChange: (Boolean) -> Unit = {},
+    spotifyCanvasAuth: SpotifyCanvasAuthUiState = SpotifyCanvasAuthUiState(),
+    onSpotifyCanvasDisabledChange: (Boolean) -> Unit = {},
+    onSpotifyCanvasPrioritizeChange: (Boolean) -> Unit = {},
+    onSpotifyCanvasAutoHideChange: (Boolean) -> Unit = {},
+    onSaveSpotifySpDc: (String) -> Unit = {},
+    onRemoveSpotifySpDc: () -> Unit = {},
     onMusicTransitionChange: (MusicChangeTransition) -> Unit,
     onDynamicColorChange: (Boolean) -> Unit,
     onReducedEffectsChange: (Boolean) -> Unit,
@@ -167,7 +196,14 @@ fun SettingsScreen(
     onClearLyricsCache: () -> Unit,
     onHapticsChange: (Boolean) -> Unit,
     onForceMaxRefreshRateChange: (Boolean) -> Unit = {},
+    onShowSpeedDialChange: (Boolean) -> Unit = {},
     onDefaultLibraryTabChange: (com.nivak.player.domain.model.LibraryFilter) -> Unit = {},
+    ytAccountLabel: String = "",
+    ytAccountHandle: String = "",
+    ytAvatarUrl: String? = null,
+    ytSignedIn: Boolean = false,
+    onOpenYtLogin: () -> Unit = {},
+    onSignOutYt: () -> Unit = {},
     telegramUiState: TelegramStreamUiState = TelegramStreamUiState(),
     onTelegramEnabledChange: (Boolean) -> Unit = {},
     onTelegramQualityChange: (preferLossless: Boolean, detectFakeLossless: Boolean) -> Unit = { _, _ -> },
@@ -183,10 +219,29 @@ fun SettingsScreen(
     onClearTelegramCache: () -> Unit = {},
     onLogOutTelegram: () -> Unit = {},
     addonsPageContent: (@Composable (onBack: () -> Unit) -> Unit)? = null,
+    openAnnouncementsNonce: Int = 0,
+    updateUiState: UpdateUiState = UpdateUiState(
+        currentVersionName = BuildConfig.VERSION_NAME,
+        currentVersionCode = BuildConfig.VERSION_CODE.toLong()
+    ),
+    onCheckForUpdates: () -> Unit = {},
+    onSelectUpdateAsset: (ReleaseAsset) -> Unit = {},
+    onDownloadAndVerifyUpdate: () -> Unit = {},
+    onInstallVerifiedUpdate: () -> Unit = {},
+    onRefreshInstallPermission: () -> Unit = {},
+    announcementsUiState: AnnouncementsUiState = AnnouncementsUiState(),
+    onCheckAnnouncements: () -> Unit = {},
+    onMarkAnnouncementRead: (String) -> Unit = {},
+    onMarkAllAnnouncementsRead: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val tokens = NivakThemeTokens.colors
-    var page by remember { mutableStateOf(SettingsPage.MAIN) }
+    var page by remember { mutableStateOf(if (openAnnouncementsNonce > 0) SettingsPage.ANNOUNCEMENTS else SettingsPage.MAIN) }
+    LaunchedEffect(openAnnouncementsNonce) {
+        if (openAnnouncementsNonce > 0) {
+            page = SettingsPage.ANNOUNCEMENTS
+        }
+    }
     var showNameDialog by remember { mutableStateOf(false) }
     var showFolderDialog by remember { mutableStateOf(false) }
     var showLyricsStyleDialog by remember { mutableStateOf(false) }
@@ -202,7 +257,11 @@ fun SettingsScreen(
     var showAboutDialog by remember { mutableStateOf(false) }
 
     BackHandler(enabled = page != SettingsPage.MAIN) {
-        page = if (page == SettingsPage.EQUALIZER) SettingsPage.PLAYBACK else SettingsPage.MAIN
+        page = when (page) {
+            SettingsPage.EQUALIZER -> SettingsPage.PLAYBACK
+            SettingsPage.SPOTIFY_CANVAS -> SettingsPage.APPEARANCE
+            else -> SettingsPage.MAIN
+        }
     }
 
     LaunchedEffect(page) {
@@ -265,48 +324,86 @@ fun SettingsScreen(
                                     .background(tokens.surfaceElevated)
                                     .border(0.75.dp, tokens.divider, RoundedCornerShape(22.dp))
                                     .pressableScale(pressedScale = 0.97f)
-                                    .clickable { showNameDialog = true }
+                                    .clickable(enabled = !ytSignedIn) { showNameDialog = true }
                                     .padding(horizontal = 16.dp, vertical = 14.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(48.dp)
-                                        .clip(CircleShape)
-                                        .background(
-                                            Brush.linearGradient(
-                                                listOf(tokens.accent, tokens.surfaceHighest)
+                                if (ytSignedIn && !ytAvatarUrl.isNullOrBlank()) {
+                                    com.nivak.player.ui.components.AlbumArt(
+                                        artworkUri = ytAvatarUrl,
+                                        seed = ytAccountLabel.ifBlank { "YT" },
+                                        shape = CircleShape,
+                                        modifier = Modifier.size(48.dp)
+                                    )
+                                } else {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .clip(CircleShape)
+                                            .background(
+                                                Brush.linearGradient(
+                                                    listOf(tokens.accent, tokens.surfaceHighest)
+                                                )
+                                            ),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        val display = if (ytSignedIn) ytAccountLabel else settings.userName
+                                        val initial = display.trim().firstOrNull()?.uppercaseChar()
+                                        if (initial != null) {
+                                            Text(
+                                                initial.toString(),
+                                                style = MaterialTheme.typography.titleLarge,
+                                                fontWeight = FontWeight.Bold,
+                                                color = tokens.onAccent
                                             )
-                                        ),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    val initial = settings.userName.trim().firstOrNull()?.uppercaseChar()
-                                    if (initial != null) {
-                                        Text(
-                                            initial.toString(),
-                                            style = MaterialTheme.typography.titleLarge,
-                                            fontWeight = FontWeight.Bold,
-                                            color = tokens.onAccent
-                                        )
-                                    } else {
-                                        Icon(Icons.Rounded.Person, null, tint = tokens.onAccent)
+                                        } else {
+                                            Icon(Icons.Rounded.Person, null, tint = tokens.onAccent)
+                                        }
                                     }
                                 }
                                 Spacer(modifier = Modifier.width(14.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = settings.userName.ifBlank { "Listener" },
+                                        text = if (ytSignedIn) ytAccountLabel.ifBlank { "Google Account" } else settings.userName.ifBlank { "Listener" },
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.Bold,
-                                        color = tokens.textPrimary
+                                        color = tokens.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = "@local-library",
+                                        text = if (ytSignedIn) {
+                                            ytAccountHandle.ifBlank { "YouTube Music â€¢ Connected" }
+                                        } else "@local-library",
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = tokens.textMuted
+                                        color = tokens.textMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
-                                Icon(Icons.Rounded.Edit, contentDescription = "Edit name", tint = tokens.textSecondary, modifier = Modifier.size(19.dp))
+                                if (ytSignedIn) {
+                                    IconButton(
+                                        onClick = onSignOutYt,
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .clip(CircleShape)
+                                            .background(tokens.iconCircleBg)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Rounded.ExitToApp,
+                                            contentDescription = "Sign out of YouTube Music",
+                                            tint = tokens.textPrimary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Edit,
+                                        contentDescription = "Edit name",
+                                        tint = tokens.textSecondary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
                             }
                             Spacer(modifier = Modifier.height(16.dp))
                         }
@@ -318,7 +415,18 @@ fun SettingsScreen(
                         item { FlatNavRow("Streaming") { page = SettingsPage.STREAMING } }
                         if (addonsPageContent != null) {
                             item { SubtleDivider() }
-                            item { FlatNavRow("Addons") { page = SettingsPage.ADDONS } }
+                            item { FlatNavRow("Sources & Addons") { page = SettingsPage.ADDONS } }
+                        }
+                        if (!ytSignedIn) {
+                            item { SubtleDivider() }
+                            item {
+                                IconSettingRow(
+                                    icon = Icons.Rounded.AccountCircle,
+                                    title = "Sign in with Google",
+                                    subtitle = "Optional â€¢ Sync YouTube Music Home, Liked Songs & Playlists",
+                                    onClick = onOpenYtLogin
+                                )
+                            }
                         }
                         item { SubtleDivider() }
                         item { FlatNavRow("Equalizer & DSP") { page = SettingsPage.EQUALIZER } }
@@ -347,10 +455,102 @@ fun SettingsScreen(
 
                         item { SectionCapHeader("MORE") }
                         item {
+                            val updateSubtitle = when {
+                                updateUiState.isChecking -> "Checking GitHub Releasesâ€¦"
+                                updateUiState.isUpdateAvailable && updateUiState.latestRelease != null ->
+                                    "Update available â€¢ ${updateUiState.latestRelease.tagName}"
+                                updateUiState.hasChecked && updateUiState.checkError == null ->
+                                    "v${updateUiState.currentVersionName} â€¢ Up to date"
+                                else -> "v${updateUiState.currentVersionName} â€¢ Tap to check"
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { page = SettingsPage.APP_UPDATE }
+                                    .padding(vertical = 12.dp, horizontal = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                CircularSettingIcon(Icons.Rounded.SystemUpdate)
+                                Spacer(modifier = Modifier.width(14.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("App update", style = MaterialTheme.typography.titleSmall, color = tokens.textPrimary)
+                                    Text(
+                                        updateSubtitle,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (updateUiState.isUpdateAvailable) tokens.accent else tokens.textMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                if (updateUiState.isUpdateAvailable) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(tokens.accent)
+                                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                                    ) {
+                                        Text(
+                                            "NEW",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = tokens.onAccent
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                }
+                                Icon(Icons.Rounded.ChevronRight, null, tint = tokens.textMuted, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                        item { SubtleDivider() }
+                        item {
+                            val unread = announcementsUiState.unreadCount
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { page = SettingsPage.ANNOUNCEMENTS }
+                                    .padding(vertical = 12.dp, horizontal = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                CircularSettingIcon(Icons.Rounded.NotificationsActive)
+                                Spacer(modifier = Modifier.width(14.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Announcements", style = MaterialTheme.typography.titleSmall, color = tokens.textPrimary)
+                                    Text(
+                                        if (unread > 0) "$unread unread notice${if (unread == 1) "" else "s"}" else "Release notices & news",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (unread > 0) tokens.accent else tokens.textMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                if (unread > 0) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(Color(0xFFEF4444))
+                                            .padding(horizontal = 7.dp, vertical = 2.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            unread.toString(),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color.White
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                }
+                                Icon(Icons.Rounded.ChevronRight, null, tint = tokens.textMuted, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                        item { SubtleDivider() }
+                        item {
                             IconSettingRow(
                                 icon = Icons.Rounded.Info,
                                 title = "About Nivak",
-                                subtitle = "V1.0.0 â€¢ Lossless player & multi-source lyrics",
+                                subtitle = "v${updateUiState.currentVersionName} â€¢ Lossless player & multi-source lyrics",
                                 onClick = { showAboutDialog = true }
                             )
                         }
@@ -388,7 +588,7 @@ fun SettingsScreen(
                             item {
                                 Column(modifier = Modifier.padding(horizontal = 4.dp, vertical = 10.dp)) {
                                     Text(
-                                        "Manual Crossfade â€¢ ${if (settings.crossfadeSeconds == 0) "Off" else "${settings.crossfadeSeconds}s"}",
+                                        "Manual Crossfade Ã¢â‚¬Â¢ ${if (settings.crossfadeSeconds == 0) "Off" else "${settings.crossfadeSeconds}s"}",
                                         style = MaterialTheme.typography.titleSmall,
                                         color = tokens.textPrimary
                                     )
@@ -431,7 +631,7 @@ fun SettingsScreen(
 
                 SettingsPage.APPEARANCE -> {
                     SubPageShell(title = "Appearance", onBack = { page = SettingsPage.MAIN }) {
-                        // â”€â”€ 1. APP COLORS & DISPLAY â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+                        // Ã¢â€â‚¬Ã¢â€â‚¬ 1. APP COLORS & DISPLAY Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬
                         item { SectionCapHeader("APP COLORS & DISPLAY") }
                         item {
                             IconValueRow(
@@ -476,6 +676,15 @@ fun SettingsScreen(
                             )
                         }
                         item {
+                            IconToggleRow(
+                                icon = Icons.Rounded.GridView,
+                                title = "Show Speed Dial",
+                                subtitle = if (settings.showSpeedDial) "Visible on Home screen" else "Hidden from Home screen",
+                                checked = settings.showSpeedDial,
+                                onCheckedChange = onShowSpeedDialChange
+                            )
+                        }
+                        item {
                             IconValueRow(
                                 icon = Icons.Rounded.LibraryMusic,
                                 title = "Default Library Tab",
@@ -497,7 +706,7 @@ fun SettingsScreen(
                             )
                         }
 
-                        // â”€â”€ 2. PLAYER â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+                        // Ã¢â€â‚¬Ã¢â€â‚¬ 2. PLAYER Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬
                         item { SectionCapHeader("PLAYER") }
                         item {
                             IconValueRow(
@@ -526,10 +735,42 @@ fun SettingsScreen(
                         item {
                             IconToggleRow(
                                 icon = Icons.Rounded.BlurOn,
-                                title = "Animated Album Artwork",
-                                subtitle = "Play looping motion covers when available",
+                                title = "Animated Song Covers",
+                                subtitle = "Play motion album covers in the player",
                                 checked = settings.animatedArtworkEnabled,
                                 onCheckedChange = onAnimatedArtworkChange
+                            )
+                        }
+                        item {
+                            IconToggleRow(
+                                icon = Icons.Rounded.Person,
+                                title = "Animated Artist Canvas",
+                                subtitle = "Play looping motion artwork on artist headers",
+                                checked = settings.animatedArtistCanvasEnabled,
+                                onCheckedChange = onAnimatedArtistCanvasChange
+                            )
+                        }
+                        item {
+                            val spotifyStatusText = when {
+                                spotifyCanvasAuth.loginExpired -> "Login expired"
+                                !settings.spotifyCanvasDisabled && spotifyCanvasAuth.hasCookie -> "On â€¢ Cookie saved"
+                                spotifyCanvasAuth.hasCookie -> "Off â€¢ Cookie saved"
+                                else -> "Off"
+                            }
+                            IconSettingRow(
+                                icon = Icons.Rounded.AutoAwesome,
+                                title = "Spotify Canvas",
+                                subtitle = spotifyStatusText,
+                                onClick = { page = SettingsPage.SPOTIFY_CANVAS }
+                            )
+                        }
+                        item {
+                            IconToggleRow(
+                                icon = Icons.Rounded.CellTower,
+                                title = "Canvas on Mobile Data",
+                                subtitle = "Stream motion artwork over metered cellular networks",
+                                checked = settings.animatedArtworkOnMobileData,
+                                onCheckedChange = onAnimatedArtworkMobileDataChange
                             )
                         }
                         item {
@@ -550,7 +791,7 @@ fun SettingsScreen(
                             )
                         }
 
-                        // â”€â”€ 3. LYRICS â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+                        // Ã¢â€â‚¬Ã¢â€â‚¬ 3. LYRICS Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬
                         item { SectionCapHeader("LYRICS") }
                         item {
                             PlainNavRow(
@@ -651,6 +892,41 @@ fun SettingsScreen(
                     }
                 }
 
+                SettingsPage.SPOTIFY_CANVAS -> {
+                    SpotifyCanvasSubPage(
+                        settings = settings,
+                        authState = spotifyCanvasAuth,
+                        onBack = { page = SettingsPage.APPEARANCE },
+                        onDisableCanvasChange = onSpotifyCanvasDisabledChange,
+                        onPrioritizeCanvasChange = onSpotifyCanvasPrioritizeChange,
+                        onAutoHideControlsChange = onSpotifyCanvasAutoHideChange,
+                        onSaveCookie = onSaveSpotifySpDc,
+                        onRemoveCookie = onRemoveSpotifySpDc
+                    )
+                }
+
+                SettingsPage.APP_UPDATE -> {
+                    AppUpdateSubPage(
+                        state = updateUiState,
+                        onBack = { page = SettingsPage.MAIN },
+                        onCheckForUpdates = onCheckForUpdates,
+                        onSelectAsset = onSelectUpdateAsset,
+                        onDownloadAndVerify = onDownloadAndVerifyUpdate,
+                        onInstallOrRequestPermission = onInstallVerifiedUpdate,
+                        onRefreshInstallPermission = onRefreshInstallPermission
+                    )
+                }
+
+                SettingsPage.ANNOUNCEMENTS -> {
+                    AnnouncementsSubPage(
+                        state = announcementsUiState,
+                        onBack = { page = SettingsPage.MAIN },
+                        onRefresh = onCheckAnnouncements,
+                        onMarkRead = onMarkAnnouncementRead,
+                        onMarkAllRead = onMarkAllAnnouncementsRead
+                    )
+                }
+
                 SettingsPage.EQUALIZER -> {
                     SubPageShell(title = "Equalizer & DSP", onBack = { page = SettingsPage.PLAYBACK }) {
                         item {
@@ -663,7 +939,7 @@ fun SettingsScreen(
                         }
                         item {
                             Column(modifier = Modifier.padding(vertical = 8.dp)) {
-                                Text("Bass Boost â€¢ ${settings.bassBoostStrength / 10}%", style = MaterialTheme.typography.titleSmall, color = tokens.textPrimary)
+                                Text("Bass Boost Ã¢â‚¬Â¢ ${settings.bassBoostStrength / 10}%", style = MaterialTheme.typography.titleSmall, color = tokens.textPrimary)
                                 Slider(
                                     value = settings.bassBoostStrength.toFloat(),
                                     onValueChange = { onBassBoostChange(it.toInt()) },
@@ -675,7 +951,7 @@ fun SettingsScreen(
                                         inactiveTrackColor = tokens.surfaceHighest
                                     )
                                 )
-                                Text("3D Spatial Virtualizer â€¢ ${settings.virtualizerStrength / 10}%", style = MaterialTheme.typography.titleSmall, color = tokens.textPrimary)
+                                Text("3D Spatial Virtualizer Ã¢â‚¬Â¢ ${settings.virtualizerStrength / 10}%", style = MaterialTheme.typography.titleSmall, color = tokens.textPrimary)
                                 Slider(
                                     value = settings.virtualizerStrength.toFloat(),
                                     onValueChange = { onVirtualizerChange(it.toInt()) },
@@ -1343,6 +1619,189 @@ private fun LyricsSourcesDialog(
 
 
 @Composable
+private fun SpotifyCanvasSubPage(
+    settings: AppSettings,
+    authState: SpotifyCanvasAuthUiState,
+    onBack: () -> Unit,
+    onDisableCanvasChange: (Boolean) -> Unit,
+    onPrioritizeCanvasChange: (Boolean) -> Unit,
+    onAutoHideControlsChange: (Boolean) -> Unit,
+    onSaveCookie: (String) -> Unit,
+    onRemoveCookie: () -> Unit
+) {
+    val tokens = NivakThemeTokens.colors
+    var cookieInput by remember { mutableStateOf("") }
+    var showCookieText by remember { mutableStateOf(false) }
+
+    SubPageShell(title = "Spotify Canvas", onBack = onBack) {
+        item {
+            val statusColor = when {
+                authState.loginExpired -> MaterialTheme.colorScheme.error
+                !settings.spotifyCanvasDisabled && authState.hasCookie -> tokens.accent
+                else -> tokens.textSecondary
+            }
+            val statusText = when {
+                authState.loginExpired -> "Login expired"
+                !settings.spotifyCanvasDisabled && authState.hasCookie -> "Active â€¢ sp_dc encrypted on device"
+                authState.hasCookie -> "Saved on device â€¢ Disable Canvas is ON"
+                else -> "Off â€¢ No Spotify requests until enabled and sp_dc is saved"
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(tokens.surfaceElevated)
+                    .border(
+                        width = 0.8.dp,
+                        color = if (authState.loginExpired) MaterialTheme.colorScheme.error.copy(alpha = 0.55f) else tokens.divider,
+                        shape = RoundedCornerShape(16.dp)
+                    )
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (authState.loginExpired) {
+                    Icon(
+                        imageVector = Icons.Rounded.WarningAmber,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                }
+                Text(
+                    text = statusText,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Medium,
+                    color = statusColor
+                )
+            }
+        }
+
+        item { SectionCapHeader("SPOTIFY SESSION (SP_DC)") }
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = cookieInput,
+                    onValueChange = { cookieInput = it },
+                    label = {
+                        Text(if (authState.hasCookie) "sp_dc cookie (saved encrypted)" else "sp_dc cookie")
+                    },
+                    placeholder = {
+                        Text(if (authState.hasCookie) "â€¢â€¢â€¢â€¢â€¢â€¢â€¢â€¢â€¢â€¢â€¢â€¢" else "Paste sp_dc value")
+                    },
+                    singleLine = true,
+                    visualTransformation = if (showCookieText) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { showCookieText = !showCookieText }) {
+                            Icon(
+                                imageVector = if (showCookieText) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                contentDescription = if (showCookieText) "Hide cookie" else "Show cookie"
+                            )
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Button(
+                        onClick = {
+                            val trimmed = cookieInput.trim()
+                            if (trimmed.isNotEmpty()) {
+                                onSaveCookie(trimmed)
+                                cookieInput = ""
+                                showCookieText = false
+                            }
+                        },
+                        enabled = cookieInput.isNotBlank(),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = tokens.primaryButtonBg,
+                            contentColor = tokens.primaryButtonFg
+                        ),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Save")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            cookieInput = ""
+                            showCookieText = false
+                            onRemoveCookie()
+                        },
+                        enabled = authState.hasCookie || cookieInput.isNotEmpty(),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Remove", color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            }
+        }
+
+        item { SectionCapHeader("HOW TO GET SP_DC") }
+        item {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(tokens.surfaceElevated)
+                    .border(0.75.dp, tokens.divider, RoundedCornerShape(16.dp))
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = "1. Open open.spotify.com in a desktop browser and sign in.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = tokens.textSecondary
+                )
+                Text(
+                    text = "2. Open DevTools -> Application -> Cookies -> open.spotify.com and copy the sp_dc value.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = tokens.textSecondary
+                )
+                Text(
+                    text = "3. Paste it above, tap Save, then turn Disable Canvas off. Your cookie is encrypted on this device and sent only to Spotify.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = tokens.textSecondary
+                )
+            }
+        }
+
+        item { SectionCapHeader("CANVAS OPTIONS") }
+        item {
+            IconToggleRow(
+                icon = Icons.Rounded.BlurOn,
+                title = "Disable Canvas",
+                subtitle = if (settings.spotifyCanvasDisabled) "On â€” no Spotify Canvas requests are sent" else "Off â€” fetch Spotify Canvas when playing",
+                checked = settings.spotifyCanvasDisabled,
+                onCheckedChange = onDisableCanvasChange
+            )
+        }
+        item {
+            IconToggleRow(
+                icon = Icons.Rounded.AutoAwesome,
+                title = "Prioritize Canvas",
+                subtitle = if (settings.spotifyCanvasPrioritize) "Prefer Spotify Canvas over Apple Music motion" else "Prefer Apple Music artwork first",
+                checked = settings.spotifyCanvasPrioritize,
+                onCheckedChange = onPrioritizeCanvasChange
+            )
+        }
+        item {
+            IconToggleRow(
+                icon = Icons.Rounded.Tune,
+                title = "Auto-hide controls (5s)",
+                subtitle = "Fade player controls after 5s while looping Canvas",
+                checked = settings.spotifyCanvasAutoHideControls,
+                onCheckedChange = onAutoHideControlsChange
+            )
+        }
+        item { Spacer(modifier = Modifier.height(150.dp)) }
+    }
+}
+
+@Composable
 private fun TelegramStreamingSubPage(
     settings: AppSettings,
     uiState: TelegramStreamUiState,
@@ -1401,7 +1860,7 @@ private fun TelegramStreamingSubPage(
                     color = tokens.textPrimary
                 )
                 Text(
-                    text = "Streams lossless audio directly from your Telegram account, channels, and Saved Messages using native TDLib — no 20 MB limit, no bots, and no third-party servers. Credentials stay strictly on this device.",
+                    text = "Streams lossless audio directly from your Telegram account, channels, and Saved Messages using native TDLib â€” no 20 MB limit, no bots, and no third-party servers. Credentials stay strictly on this device.",
                     style = MaterialTheme.typography.bodySmall,
                     color = tokens.textSecondary
                 )
@@ -1443,7 +1902,7 @@ private fun TelegramStreamingSubPage(
             }
         }
 
-        // ── Step 1: API Credentials & Connect ──
+        // â”€â”€ Step 1: API Credentials & Connect â”€â”€
         if (authStep == TdLibAuthStep.IDLE || authStep == TdLibAuthStep.ERROR || authStep == TdLibAuthStep.CONNECTING) {
             item { SectionCapHeader("TELEGRAM API CREDENTIALS") }
             item {
@@ -1488,7 +1947,7 @@ private fun TelegramStreamingSubPage(
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.weight(1f)
                         ) {
-                            Text(if (authStep == TdLibAuthStep.CONNECTING) "Connecting…" else "Connect TDLib", maxLines = 1)
+                            Text(if (authStep == TdLibAuthStep.CONNECTING) "Connectingâ€¦" else "Connect TDLib", maxLines = 1)
                         }
                         OutlinedButton(
                             onClick = { onSaveConfigOnly(apiId, apiHash, phone) },
@@ -1503,7 +1962,7 @@ private fun TelegramStreamingSubPage(
             }
         }
 
-        // ── Step 2: Phone Number ──
+        // â”€â”€ Step 2: Phone Number â”€â”€
         if (authStep == TdLibAuthStep.WAIT_PHONE) {
             item { SectionCapHeader("SIGN IN WITH PHONE") }
             item {
@@ -1528,7 +1987,7 @@ private fun TelegramStreamingSubPage(
             }
         }
 
-        // ── Step 3: OTP Verification Code ──
+        // â”€â”€ Step 3: OTP Verification Code â”€â”€
         if (authStep == TdLibAuthStep.WAIT_CODE) {
             item { SectionCapHeader("ENTER VERIFICATION CODE") }
             item {
@@ -1552,7 +2011,7 @@ private fun TelegramStreamingSubPage(
             }
         }
 
-        // ── Step 4: Optional 2FA Password ──
+        // â”€â”€ Step 4: Optional 2FA Password â”€â”€
         if (authStep == TdLibAuthStep.WAIT_PASSWORD) {
             item { SectionCapHeader("TWO-STEP VERIFICATION") }
             item {
@@ -1591,7 +2050,7 @@ private fun TelegramStreamingSubPage(
             }
         }
 
-        // ── Stream Quality Preferences ──
+        // â”€â”€ Stream Quality Preferences â”€â”€
         item { SectionCapHeader("STREAM QUALITY") }
         item {
             IconToggleRow(
@@ -1610,7 +2069,7 @@ private fun TelegramStreamingSubPage(
             )
         }
 
-        // ── Connected Account: Channels, Search, & FLAC List ──
+        // â”€â”€ Connected Account: Channels, Search, & FLAC List â”€â”€
         if (authStep == TdLibAuthStep.READY) {
             item { SectionCapHeader("YOUR CHANNELS & SAVED MESSAGES") }
             item {
@@ -1701,7 +2160,7 @@ private fun TelegramStreamingSubPage(
                     val durStr = if (track.durationSec > 0) FormatUtils.formatDuration(track.durationSec * 1000L) else ""
                     val badgeText = buildString {
                         append(track.codec)
-                        if (track.suspiciousUpsample) append(" • Low bitrate")
+                        if (track.suspiciousUpsample) append(" â€¢ Low bitrate")
                     }
                     Row(
                         modifier = Modifier
@@ -1739,7 +2198,7 @@ private fun TelegramStreamingSubPage(
                                 badgeText,
                                 durStr.takeIf { it.isNotBlank() },
                                 sizeMb.takeIf { it.isNotBlank() }
-                            ).joinToString(" • ")
+                            ).joinToString(" â€¢ ")
                             Text(
                                 text = meta,
                                 style = MaterialTheme.typography.labelSmall,
@@ -1753,6 +2212,427 @@ private fun TelegramStreamingSubPage(
             }
         }
 
+        item { Spacer(modifier = Modifier.height(150.dp)) }
+    }
+}
+
+@Composable
+private fun AppUpdateSubPage(
+    state: UpdateUiState,
+    onBack: () -> Unit,
+    onCheckForUpdates: () -> Unit,
+    onSelectAsset: (ReleaseAsset) -> Unit,
+    onDownloadAndVerify: () -> Unit,
+    onInstallOrRequestPermission: () -> Unit,
+    onRefreshInstallPermission: () -> Unit
+) {
+    val tokens = NivakThemeTokens.colors
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    androidx.compose.runtime.DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                onRefreshInstallPermission()
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+
+    SubPageShell(title = "App update", onBack = onBack) {
+        item {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(tokens.surfaceElevated)
+                    .border(0.75.dp, tokens.divider, RoundedCornerShape(18.dp))
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Installed: v${state.currentVersionName} (${state.currentVersionCode})",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = tokens.textPrimary
+                        )
+                        if (state.devicePrimaryAbi.isNotBlank()) {
+                            Text(
+                                text = "Device CPU: ${state.devicePrimaryAbi}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = tokens.textMuted
+                            )
+                        }
+                    }
+                    Button(
+                        onClick = onCheckForUpdates,
+                        enabled = !state.isChecking && !state.isDownloading,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = tokens.primaryButtonBg,
+                            contentColor = tokens.primaryButtonFg
+                        ),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        if (state.isChecking) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = tokens.primaryButtonFg
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                        }
+                        Text(if (state.isChecking) "Checkingâ€¦" else "Check for updates")
+                    }
+                }
+
+                if (!state.checkError.isNullOrBlank()) {
+                    Text(
+                        text = state.checkError,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                } else if (state.hasChecked && state.latestRelease != null && !state.isUpdateAvailable) {
+                    Text(
+                        text = "You are running the latest release (${state.latestRelease.tagName}).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = tokens.accent
+                    )
+                }
+            }
+        }
+
+        val release = state.latestRelease
+        if (release != null) {
+            item { SectionCapHeader("LATEST RELEASE â€¢ ${release.tagName}") }
+            item {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(tokens.surfaceElevated)
+                        .border(0.75.dp, tokens.divider, RoundedCornerShape(16.dp))
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "Changelog",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = tokens.textPrimary
+                    )
+                    Text(
+                        text = release.changelog,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = tokens.textSecondary
+                    )
+                }
+            }
+
+            if (release.assets.isNotEmpty()) {
+                item { SectionCapHeader("CHOOSE APK BUILD") }
+                item {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        itemsIndexed(release.assets, key = { _, a -> a.name }) { _, asset ->
+                            val isSelected = state.selectedAsset?.name == asset.name
+                            val isRecommended = release.matchedAsset?.name == asset.name
+                            val sizeMb = if (asset.sizeBytes > 0L) {
+                                String.format(java.util.Locale.US, " â€¢ %.1f MB", asset.sizeBytes / (1024.0 * 1024.0))
+                            } else ""
+                            val labelPrefix = when {
+                                asset.name.contains("arm64", true) -> "arm64-v8a"
+                                asset.name.contains("armeabi", true) -> "armeabi-v7a"
+                                asset.name.contains("x86_64", true) -> "x86_64"
+                                asset.name.contains("universal", true) -> "universal"
+                                else -> asset.name
+                            }
+                            FilterChip(
+                                selected = isSelected,
+                                onClick = { if (!state.isDownloading) onSelectAsset(asset) },
+                                label = {
+                                    Text(
+                                        text = if (isRecommended) "$labelPrefix (CPU)$sizeMb" else "$labelPrefix$sizeMb",
+                                        maxLines = 1
+                                    )
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (state.isDownloading) {
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        LinearProgressIndicator(
+                            progress = { state.downloadProgress },
+                            color = tokens.accent,
+                            trackColor = tokens.surfaceHighest,
+                            modifier = Modifier.fillMaxWidth().clip(CircleShape)
+                        )
+                        val dlMb = state.downloadedBytes / (1024.0 * 1024.0)
+                        val totMb = state.totalBytes / (1024.0 * 1024.0)
+                        Text(
+                            text = if (state.totalBytes > 0L) {
+                                String.format(java.util.Locale.US, "Downloading %.1f / %.1f MB (%.0f%%)", dlMb, totMb, state.downloadProgress * 100f)
+                            } else {
+                                String.format(java.util.Locale.US, "Downloading %.1f MBâ€¦", dlMb)
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = tokens.textSecondary
+                        )
+                    }
+                }
+            }
+
+            val summary = state.verificationSummary
+            if (summary != null) {
+                item {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(tokens.surfaceElevated)
+                            .border(
+                                0.8.dp,
+                                if (summary.allPassed) tokens.accent.copy(alpha = 0.55f) else MaterialTheme.colorScheme.error.copy(alpha = 0.55f),
+                                RoundedCornerShape(14.dp)
+                            )
+                            .padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = if (summary.allPassed) Icons.Rounded.Verified else Icons.Rounded.WarningAmber,
+                            contentDescription = null,
+                            tint = if (summary.allPassed) tokens.accent else MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = if (summary.allPassed) {
+                                "Verified: size, SHA-256, package ID, and signing key match."
+                            } else {
+                                summary.errorMessage ?: "Verification failed"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (summary.allPassed) tokens.textPrimary else MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            } else if (!state.verificationError.isNullOrBlank()) {
+                item {
+                    Text(
+                        text = state.verificationError,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+
+            if (state.selectedAsset != null) {
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (state.verifiedApkPath == null) {
+                            Button(
+                                onClick = onDownloadAndVerify,
+                                enabled = !state.isDownloading,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = tokens.primaryButtonBg,
+                                    contentColor = tokens.primaryButtonFg
+                                ),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Rounded.Download, null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Download & Verify ${state.selectedAsset.name}", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        } else if (state.needsInstallPermission) {
+                            Button(
+                                onClick = onInstallOrRequestPermission,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = tokens.primaryButtonBg,
+                                    contentColor = tokens.primaryButtonFg
+                                ),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Allow \"Install unknown apps\" to continue")
+                            }
+                        } else {
+                            Button(
+                                onClick = onInstallOrRequestPermission,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = tokens.primaryButtonBg,
+                                    contentColor = tokens.primaryButtonFg
+                                ),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Install Verified Update")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        item { Spacer(modifier = Modifier.height(150.dp)) }
+    }
+}
+
+@Composable
+private fun AnnouncementsSubPage(
+    state: AnnouncementsUiState,
+    onBack: () -> Unit,
+    onRefresh: () -> Unit,
+    onMarkRead: (String) -> Unit,
+    onMarkAllRead: () -> Unit
+) {
+    val tokens = NivakThemeTokens.colors
+    val context = LocalContext.current
+
+    SubPageShell(title = "Announcements", onBack = onBack) {
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Button(
+                    onClick = onRefresh,
+                    enabled = !state.isChecking,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = tokens.primaryButtonBg,
+                        contentColor = tokens.primaryButtonFg
+                    ),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    if (state.isChecking) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = tokens.primaryButtonFg
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                    }
+                    Text(if (state.isChecking) "Checkingâ€¦" else "Refresh")
+                }
+                if (state.unreadCount > 0) {
+                    OutlinedButton(
+                        onClick = onMarkAllRead,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Mark all read (${state.unreadCount})", color = tokens.textPrimary, maxLines = 1)
+                    }
+                }
+            }
+        }
+
+        if (!state.lastError.isNullOrBlank()) {
+            item {
+                Text(
+                    text = state.lastError,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
+        }
+
+        if (state.items.isEmpty() && !state.isChecking) {
+            item {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(tokens.surfaceElevated)
+                        .border(0.75.dp, tokens.divider, RoundedCornerShape(16.dp))
+                        .padding(18.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text("No announcements yet", style = MaterialTheme.typography.titleSmall, color = tokens.textPrimary)
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        "New announcements from Not-Ybhav/Nivak-Music appear here automatically.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = tokens.textMuted
+                    )
+                }
+            }
+        } else {
+            itemsIndexed(state.items, key = { _, item -> item.id }) { _, item ->
+                val isUnread = item.id !in state.readIds
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 5.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(if (isUnread) tokens.selectedRowBg else tokens.surfaceElevated)
+                        .border(
+                            0.75.dp,
+                            if (isUnread) tokens.accent.copy(alpha = 0.55f) else tokens.divider,
+                            RoundedCornerShape(16.dp)
+                        )
+                        .clickable { if (isUnread) onMarkRead(item.id) }
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (isUnread) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFFEF4444))
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                        }
+                        Text(
+                            text = item.title,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = tokens.textPrimary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (item.date.isNotBlank()) {
+                            Text(
+                                text = item.date,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = tokens.textMuted
+                            )
+                        }
+                    }
+                    Text(
+                        text = item.message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = tokens.textSecondary
+                    )
+                    if (!item.link.isNullOrBlank()) {
+                        OutlinedButton(
+                            onClick = {
+                                if (isUnread) onMarkRead(item.id)
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(Intent.ACTION_VIEW, Uri.parse(item.link))
+                                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    )
+                                }
+                            },
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Icon(Icons.Rounded.OpenInNew, null, modifier = Modifier.size(15.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Open link", color = tokens.textPrimary)
+                        }
+                    }
+                }
+            }
+        }
         item { Spacer(modifier = Modifier.height(150.dp)) }
     }
 }
