@@ -49,6 +49,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Check
@@ -69,6 +70,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -108,11 +110,15 @@ import com.nivak.player.ui.components.AnimatedArtworkOverlay
 import com.nivak.player.ui.components.AudioQualityBadge
 import com.nivak.player.ui.components.TransitioningArtworkStage
 import com.nivak.player.ui.components.scrubbableSeekGesture
+import com.nivak.player.ui.theme.AnimatedPlayPauseButton
 import com.nivak.player.ui.theme.AnimatedPlayPauseGlyph
+import com.nivak.player.ui.theme.AnimatedSkipButton
+import com.nivak.player.ui.theme.AnimatedSkipGlyph
 import com.nivak.player.ui.theme.NivakThemeTokens
 import com.nivak.player.ui.theme.pressableScale
 import com.nivak.player.ui.theme.rememberIsAppStarted
 import com.nivak.player.ui.theme.rememberNivakHaptics
+import com.nivak.player.ui.theme.stableStatusBarsPadding
 import com.nivak.player.util.FormatUtils
 import kotlin.math.PI
 import kotlin.math.abs
@@ -121,7 +127,7 @@ import kotlin.math.sin
 
 /**
  * Shared stateful rotation angle that advances smoothly while [isPlaying] is true
- * and freezes cleanly right where it is when paused (never snaps back to 0Â°).
+ * and freezes cleanly right where it is when paused (never snaps back to 0°).
  */
 @Composable
 private fun rememberPlayableRotation(isPlaying: Boolean, degreesPerSecond: Float = 26f): Float {
@@ -253,7 +259,7 @@ internal fun RetroPlayerLayout(
                     listOf(baseTint, lerpColor(baseTint, Color.Black, if (tokens.isDark) 0.24f else 0.08f))
                 )
             )
-            .statusBarsPadding()
+            .stableStatusBarsPadding()
             .navigationBarsPadding()
             .padding(horizontal = 22.dp, vertical = 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally
@@ -392,7 +398,8 @@ internal fun RetroPlayerLayout(
             modifier = Modifier
                 .clip(RoundedCornerShape(8.dp))
                 .background(btnSurface)
-                .clickable { actions.onShowSongInfo(song) }
+                .onGloballyPositioned { state.qualityAnchorInRoot = it.boundsInRoot().center }
+                .clickable { state.showQualitySheet = true }
                 .padding(horizontal = 10.dp, vertical = 4.dp)
         )
 
@@ -445,7 +452,18 @@ internal fun RetroPlayerLayout(
             }
         }
 
-        Spacer(modifier = Modifier.height(14.dp))
+        Spacer(modifier = Modifier.height(10.dp))
+
+        Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            com.nivak.player.ui.components.BestPartPill(
+                songId = song.id,
+                bestPartPositionMs = playbackState.bestPartPositionMs,
+                smoothPositionMs = smoothPositionMs,
+                isAutoMixing = playbackState.isAutoMixing,
+                onSeekTo = actions.onSeekTo,
+                isLightBackdrop = !tokens.isDark
+            )
+        }
 
         // Retro dual-rail tick-ruler progress scrubber with orange vertical needle
         RetroTickRulerScrubber(
@@ -484,42 +502,44 @@ internal fun RetroPlayerLayout(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Box(
+            AnimatedSkipButton(
+                isNext = false,
+                icon = Icons.Rounded.SkipPrevious,
+                contentDescription = "Previous",
+                tint = inkPrimary,
+                iconSize = 34.dp,
+                onClick = { haptics.click(); actions.onPrevious() },
                 modifier = Modifier
                     .weight(1f)
                     .height(84.dp)
                     .clip(RoundedCornerShape(16.dp))
                     .background(btnSurface)
-                    .pressableScale(pressedScale = 0.94f)
-                    .clickable { haptics.click(); actions.onPrevious() },
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(Icons.Rounded.SkipPrevious, contentDescription = "Previous", tint = inkPrimary, modifier = Modifier.size(34.dp))
-            }
-            Box(
+            )
+            AnimatedPlayPauseButton(
+                isPlaying = playbackState.isPlaying,
+                tint = inkPrimary,
+                size = 36.dp,
+                haloColor = inkPrimary,
+                containerColor = btnSurface,
+                onClick = { haptics.click(); actions.onPlayPause() },
+                modifier = Modifier
+                    .weight(1f)
+                    .height(84.dp)
+                    .clip(RoundedCornerShape(16.dp))
+            )
+            AnimatedSkipButton(
+                isNext = true,
+                icon = Icons.Rounded.SkipNext,
+                contentDescription = "Next",
+                tint = inkPrimary,
+                iconSize = 34.dp,
+                onClick = { haptics.click(); actions.onNext() },
                 modifier = Modifier
                     .weight(1f)
                     .height(84.dp)
                     .clip(RoundedCornerShape(16.dp))
                     .background(btnSurface)
-                    .pressableScale(pressedScale = 0.94f)
-                    .clickable { haptics.click(); actions.onPlayPause() },
-                contentAlignment = Alignment.Center
-            ) {
-                AnimatedPlayPauseGlyph(isPlaying = playbackState.isPlaying, tint = inkPrimary, size = 36.dp)
-            }
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(84.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(btnSurface)
-                    .pressableScale(pressedScale = 0.94f)
-                    .clickable { haptics.click(); actions.onNext() },
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(Icons.Rounded.SkipNext, contentDescription = "Next", tint = inkPrimary, modifier = Modifier.size(34.dp))
-            }
+            )
         }
 
         Spacer(modifier = Modifier.height(14.dp))
@@ -642,7 +662,7 @@ internal fun SupernovaPlayerLayout(
                     1.00f to Color.Black
                 )
             )
-            .statusBarsPadding()
+            .stableStatusBarsPadding()
             .navigationBarsPadding()
             .padding(vertical = 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally
@@ -723,41 +743,24 @@ internal fun SupernovaPlayerLayout(
                     )
                 }
             }
-            if (song.folderPath.startsWith("bitchord://") || song.folderPath.startsWith("ytmusic://")) {
-                val isDownloading = song.folderPath in settings.downloadingSongKeys
-                val isDownloaded = song.folderPath in settings.downloadedSongKeys
-                Box(
-                    modifier = Modifier
-                        .size(28.dp)
-                        .pressableScale(pressedScale = 0.84f)
-                        .clickable(enabled = !isDownloading) {
-                            haptics.click()
-                            actions.onDownloadCurrentSong(song)
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    when {
-                        isDownloading -> androidx.compose.material3.CircularProgressIndicator(
-                            modifier = Modifier.size(17.dp),
-                            strokeWidth = 2.dp,
-                            color = Color.White
-                        )
-                        isDownloaded -> Icon(
-                            imageVector = Icons.Rounded.Check,
-                            contentDescription = "Downloaded",
-                            tint = Color(0xFF34D399),
-                            modifier = Modifier.size(22.dp)
-                        )
-                        else -> Icon(
-                            imageVector = Icons.Rounded.Download,
-                            contentDescription = "Download highest quality",
-                            tint = Color.White.copy(alpha = 0.86f),
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
-                }
-                Spacer(modifier = Modifier.width(12.dp))
+            Box(
+                modifier = Modifier
+                    .size(30.dp)
+                    .pressableScale(pressedScale = 0.84f)
+                    .clickable {
+                        haptics.click()
+                        actions.onAddToPlaylist(song)
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Add,
+                    contentDescription = "Add to playlist",
+                    tint = Color.White.copy(alpha = 0.86f),
+                    modifier = Modifier.size(23.dp)
+                )
             }
+            Spacer(modifier = Modifier.width(12.dp))
             Icon(
                 imageVector = if (song.isLiked) com.nivak.player.ui.components.NivakModernIcons.HeartFilled else com.nivak.player.ui.components.NivakModernIcons.HeartOutline,
                 contentDescription = "Like",
@@ -1112,7 +1115,8 @@ internal fun SupernovaPlayerLayout(
             modifier = Modifier
                 .clip(RoundedCornerShape(999.dp))
                 .background(Color.White.copy(alpha = 0.10f))
-                .clickable { actions.onShowSongInfo(song) }
+                .onGloballyPositioned { state.qualityAnchorInRoot = it.boundsInRoot().center }
+                .clickable { state.showQualitySheet = true }
                 .padding(horizontal = 12.dp, vertical = 4.dp)
         )
 
@@ -1130,27 +1134,33 @@ internal fun SupernovaPlayerLayout(
                 tint = if (playbackState.shuffleEnabled) arcColor else Color.White.copy(alpha = 0.65f),
                 modifier = Modifier.size(23.dp).pressableScale(0.84f).clickable { haptics.tick(); actions.onToggleShuffle() }
             )
-            Icon(
-                imageVector = Icons.Rounded.SkipPrevious,
+            AnimatedSkipButton(
+                isNext = false,
+                icon = Icons.Rounded.SkipPrevious,
                 contentDescription = "Previous",
                 tint = Color.White,
-                modifier = Modifier.size(36.dp).pressableScale(0.84f).clickable { haptics.click(); actions.onPrevious() }
+                iconSize = 36.dp,
+                onClick = { haptics.click(); actions.onPrevious() },
+                modifier = Modifier.size(48.dp).clip(CircleShape)
             )
-            Box(
+            AnimatedPlayPauseButton(
+                isPlaying = playbackState.isPlaying,
+                tint = Color.White,
+                size = 44.dp,
+                haloColor = Color.White,
+                onClick = { haptics.click(); actions.onPlayPause() },
                 modifier = Modifier
                     .size(64.dp)
                     .clip(CircleShape)
-                    .pressableScale(0.86f)
-                    .clickable { haptics.click(); actions.onPlayPause() },
-                contentAlignment = Alignment.Center
-            ) {
-                AnimatedPlayPauseGlyph(isPlaying = playbackState.isPlaying, tint = Color.White, size = 44.dp)
-            }
-            Icon(
-                imageVector = Icons.Rounded.SkipNext,
+            )
+            AnimatedSkipButton(
+                isNext = true,
+                icon = Icons.Rounded.SkipNext,
                 contentDescription = "Next",
                 tint = Color.White,
-                modifier = Modifier.size(36.dp).pressableScale(0.84f).clickable { haptics.click(); actions.onNext() }
+                iconSize = 36.dp,
+                onClick = { haptics.click(); actions.onNext() },
+                modifier = Modifier.size(48.dp).clip(CircleShape)
             )
             val repIcon = if (playbackState.repeatMode == RepeatModeState.ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat
             Icon(
@@ -1213,7 +1223,7 @@ internal fun FlatPlayerLayout(
         modifier = Modifier
             .fillMaxSize()
             .background(bg)
-            .statusBarsPadding()
+            .stableStatusBarsPadding()
             .navigationBarsPadding()
             .padding(vertical = 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally
@@ -1352,7 +1362,8 @@ internal fun FlatPlayerLayout(
             contentColorOverride = inkPrimary.copy(alpha = 0.72f),
             modifier = Modifier
                 .clip(RoundedCornerShape(8.dp))
-                .clickable { actions.onShowSongInfo(song) }
+                .onGloballyPositioned { state.qualityAnchorInRoot = it.boundsInRoot().center }
+                .clickable { state.showQualitySheet = true }
                 .padding(horizontal = 8.dp, vertical = 2.dp)
         )
 
@@ -1400,6 +1411,16 @@ internal fun FlatPlayerLayout(
 
         // Clean thin flat progress bar with circular thumb
         Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 28.dp)) {
+            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                com.nivak.player.ui.components.BestPartPill(
+                    songId = song.id,
+                    bestPartPositionMs = playbackState.bestPartPositionMs,
+                    smoothPositionMs = smoothPositionMs,
+                    isAutoMixing = playbackState.isAutoMixing,
+                    onSeekTo = actions.onSeekTo,
+                    isLightBackdrop = !isDark
+                )
+            }
             PlayerProgressBarSwitch(
                 songId = song.id,
                 style = settings.progressBarStyle,
@@ -1408,7 +1429,14 @@ internal fun FlatPlayerLayout(
                 activeColor = inkPrimary,
                 inactiveColor = inkPrimary.copy(alpha = 0.16f),
                 thumbColor = inkPrimary,
-                autoMixWindowFraction = if (playbackState.isAutoMixing) 0.08f else 0f,
+                autoMixWindowFraction = computeAutoMixWindowFraction(
+                    durationMs = duration,
+                    isAutoMixing = playbackState.isAutoMixing,
+                    autoMixEnabled = settings.autoMixEnabled,
+                    crossfadeSeconds = settings.dspSettings?.crossfadeSeconds ?: 6,
+                    repeatOne = playbackState.repeatMode == RepeatModeState.ONE
+                ),
+                isAutoMixing = playbackState.isAutoMixing,
                 onSeekChange = state::startSeek,
                 onSeekFinish = { state.finishSeek(duration, actions.onSeekTo) }
             )
@@ -1443,11 +1471,14 @@ internal fun FlatPlayerLayout(
                 tint = if (playbackState.shuffleEnabled) inkPrimary else inkMuted,
                 modifier = Modifier.size(22.dp).pressableScale(0.84f).clickable { haptics.tick(); actions.onToggleShuffle() }
             )
-            Icon(
-                imageVector = Icons.Rounded.SkipPrevious,
+            AnimatedSkipButton(
+                isNext = false,
+                icon = Icons.Rounded.SkipPrevious,
                 contentDescription = "Previous",
                 tint = inkPrimary,
-                modifier = Modifier.size(34.dp).pressableScale(0.84f).clickable { haptics.click(); actions.onPrevious() }
+                iconSize = 34.dp,
+                onClick = { haptics.click(); actions.onPrevious() },
+                modifier = Modifier.size(46.dp).clip(CircleShape)
             )
             ScallopedPlayPauseButton(
                 isPlaying = playbackState.isPlaying,
@@ -1456,11 +1487,14 @@ internal fun FlatPlayerLayout(
                 glyphColor = playFg,
                 onClick = { haptics.click(); actions.onPlayPause() }
             )
-            Icon(
-                imageVector = Icons.Rounded.SkipNext,
+            AnimatedSkipButton(
+                isNext = true,
+                icon = Icons.Rounded.SkipNext,
                 contentDescription = "Next",
                 tint = inkPrimary,
-                modifier = Modifier.size(34.dp).pressableScale(0.84f).clickable { haptics.click(); actions.onNext() }
+                iconSize = 34.dp,
+                onClick = { haptics.click(); actions.onNext() },
+                modifier = Modifier.size(46.dp).clip(CircleShape)
             )
             val repIcon = if (playbackState.repeatMode == RepeatModeState.ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat
             Icon(
@@ -1646,7 +1680,7 @@ internal fun HeadsUpPlayerLayout(
                     modifier = Modifier
                         .fillMaxWidth()
                         .align(Alignment.TopCenter)
-                        .statusBarsPadding()
+                        .stableStatusBarsPadding()
                         .padding(horizontal = 20.dp, vertical = 10.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
@@ -1695,7 +1729,8 @@ internal fun HeadsUpPlayerLayout(
                     modifier = Modifier
                         .clip(RoundedCornerShape(999.dp))
                         .background(inkPrimary.copy(alpha = 0.08f))
-                        .clickable { actions.onShowSongInfo(song) }
+                        .onGloballyPositioned { state.qualityAnchorInRoot = it.boundsInRoot().center }
+                        .clickable { state.showQualitySheet = true }
                         .padding(horizontal = 10.dp, vertical = 3.dp)
                 )
                 Spacer(modifier = Modifier.height(10.dp))
@@ -1749,6 +1784,16 @@ internal fun HeadsUpPlayerLayout(
 
             // Symmetrical dotted vertical-stem waveform scrubber matching `heads up`
             Column(modifier = Modifier.fillMaxWidth()) {
+                Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    com.nivak.player.ui.components.BestPartPill(
+                        songId = song.id,
+                        bestPartPositionMs = playbackState.bestPartPositionMs,
+                        smoothPositionMs = smoothPositionMs,
+                        isAutoMixing = playbackState.isAutoMixing,
+                        onSeekTo = actions.onSeekTo,
+                        isLightBackdrop = !isDark
+                    )
+                }
                 HeadsUpDottedWaveformScrubber(
                     songId = song.id,
                     progress = progress,
@@ -1779,39 +1824,41 @@ internal fun HeadsUpPlayerLayout(
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(
+                AnimatedSkipButton(
+                    isNext = false,
+                    icon = Icons.Rounded.SkipPrevious,
+                    contentDescription = "Previous",
+                    tint = inkPrimary,
+                    iconSize = 26.dp,
+                    onClick = { haptics.click(); actions.onPrevious() },
                     modifier = Modifier
                         .size(48.dp)
                         .clip(RoundedCornerShape(14.dp))
                         .background(inkPrimary.copy(alpha = 0.08f))
-                        .pressableScale(0.88f)
-                        .clickable { haptics.click(); actions.onPrevious() },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(Icons.Rounded.SkipPrevious, contentDescription = "Previous", tint = inkPrimary, modifier = Modifier.size(26.dp))
-                }
-                Box(
+                )
+                AnimatedPlayPauseButton(
+                    isPlaying = playbackState.isPlaying,
+                    tint = inkPrimary,
+                    size = 34.dp,
+                    haloColor = inkPrimary,
+                    containerColor = inkPrimary.copy(alpha = 0.14f),
+                    onClick = { haptics.click(); actions.onPlayPause() },
                     modifier = Modifier
                         .size(68.dp)
                         .clip(CircleShape)
-                        .background(inkPrimary.copy(alpha = 0.14f))
-                        .pressableScale(0.88f)
-                        .clickable { haptics.click(); actions.onPlayPause() },
-                    contentAlignment = Alignment.Center
-                ) {
-                    AnimatedPlayPauseGlyph(isPlaying = playbackState.isPlaying, tint = inkPrimary, size = 34.dp)
-                }
-                Box(
+                )
+                AnimatedSkipButton(
+                    isNext = true,
+                    icon = Icons.Rounded.SkipNext,
+                    contentDescription = "Next",
+                    tint = inkPrimary,
+                    iconSize = 26.dp,
+                    onClick = { haptics.click(); actions.onNext() },
                     modifier = Modifier
                         .size(48.dp)
                         .clip(RoundedCornerShape(14.dp))
                         .background(inkPrimary.copy(alpha = 0.08f))
-                        .pressableScale(0.88f)
-                        .clickable { haptics.click(); actions.onNext() },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(Icons.Rounded.SkipNext, contentDescription = "Next", tint = inkPrimary, modifier = Modifier.size(26.dp))
-                }
+                )
             }
 
             AnchoredBottomUtilityRow(
@@ -1834,8 +1881,8 @@ private fun OldSkoolSCurveTonearm(
     isDark: Boolean,
     modifier: Modifier = Modifier
 ) {
-    // Classic turntable S-curve arm: smoothly rests ON the groove when playing (22Â°),
-    // lifts & swings cleanly off the edge when paused (-6Â°).
+    // Classic turntable S-curve arm: smoothly rests ON the groove when playing (22°),
+    // lifts & swings cleanly off the edge when paused (-6°).
     val armAngleDeg by animateFloatAsState(
         targetValue = if (isPlaying) 22f else -6f,
         animationSpec = spring(dampingRatio = 0.72f, stiffness = 110f),
@@ -2038,7 +2085,7 @@ internal fun SuperMinimalPlayerLayout(
         modifier = Modifier
             .fillMaxSize()
             .background(bg)
-            .statusBarsPadding()
+            .stableStatusBarsPadding()
             .navigationBarsPadding()
             .padding(horizontal = 24.dp, vertical = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally
@@ -2121,7 +2168,8 @@ internal fun SuperMinimalPlayerLayout(
             contentColorOverride = inkPrimary.copy(alpha = 0.72f),
             modifier = Modifier
                 .clip(RoundedCornerShape(8.dp))
-                .clickable { actions.onShowSongInfo(song) }
+                .onGloballyPositioned { state.qualityAnchorInRoot = it.boundsInRoot().center }
+                .clickable { state.showQualitySheet = true }
                 .padding(horizontal = 8.dp, vertical = 2.dp)
         )
 
@@ -2177,6 +2225,16 @@ internal fun SuperMinimalPlayerLayout(
                 )
             }
             Spacer(modifier = Modifier.height(6.dp))
+            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                com.nivak.player.ui.components.BestPartPill(
+                    songId = song.id,
+                    bestPartPositionMs = playbackState.bestPartPositionMs,
+                    smoothPositionMs = smoothPositionMs,
+                    isAutoMixing = playbackState.isAutoMixing,
+                    onSeekTo = actions.onSeekTo,
+                    isLightBackdrop = true
+                )
+            }
             PlayerProgressBarSwitch(
                 songId = song.id,
                 style = settings.progressBarStyle,
@@ -2185,7 +2243,14 @@ internal fun SuperMinimalPlayerLayout(
                 activeColor = inkPrimary,
                 inactiveColor = inkPrimary.copy(alpha = 0.22f),
                 thumbColor = inkPrimary,
-                autoMixWindowFraction = if (playbackState.isAutoMixing) 0.08f else 0f,
+                autoMixWindowFraction = computeAutoMixWindowFraction(
+                    durationMs = duration,
+                    isAutoMixing = playbackState.isAutoMixing,
+                    autoMixEnabled = settings.autoMixEnabled,
+                    crossfadeSeconds = settings.dspSettings?.crossfadeSeconds ?: 6,
+                    repeatOne = playbackState.repeatMode == RepeatModeState.ONE
+                ),
+                isAutoMixing = playbackState.isAutoMixing,
                 onSeekChange = state::startSeek,
                 onSeekFinish = { state.finishSeek(duration, actions.onSeekTo) }
             )
@@ -2198,29 +2263,36 @@ internal fun SuperMinimalPlayerLayout(
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(
-                imageVector = Icons.Rounded.SkipPrevious,
+            AnimatedSkipButton(
+                isNext = false,
+                icon = Icons.Rounded.SkipPrevious,
                 contentDescription = "Previous",
                 tint = inkPrimary,
-                modifier = Modifier.size(34.dp).pressableScale(0.84f).clickable { haptics.click(); actions.onPrevious() }
+                iconSize = 34.dp,
+                onClick = { haptics.click(); actions.onPrevious() },
+                modifier = Modifier.size(46.dp).clip(CircleShape)
             )
-            Box(
+            AnimatedPlayPauseButton(
+                isPlaying = playbackState.isPlaying,
+                tint = bg,
+                size = 32.dp,
+                haloColor = inkPrimary,
+                containerColor = inkPrimary,
+                borderWidth = 4.dp,
+                borderColor = inkPrimary.copy(alpha = 0.32f),
+                onClick = { haptics.click(); actions.onPlayPause() },
                 modifier = Modifier
                     .size(66.dp)
                     .clip(CircleShape)
-                    .background(inkPrimary)
-                    .border(4.dp, inkPrimary.copy(alpha = 0.32f), CircleShape)
-                    .pressableScale(0.88f)
-                    .clickable { haptics.click(); actions.onPlayPause() },
-                contentAlignment = Alignment.Center
-            ) {
-                AnimatedPlayPauseGlyph(isPlaying = playbackState.isPlaying, tint = bg, size = 32.dp)
-            }
-            Icon(
-                imageVector = Icons.Rounded.SkipNext,
+            )
+            AnimatedSkipButton(
+                isNext = true,
+                icon = Icons.Rounded.SkipNext,
                 contentDescription = "Next",
                 tint = inkPrimary,
-                modifier = Modifier.size(34.dp).pressableScale(0.84f).clickable { haptics.click(); actions.onNext() }
+                iconSize = 34.dp,
+                onClick = { haptics.click(); actions.onNext() },
+                modifier = Modifier.size(46.dp).clip(CircleShape)
             )
         }
 
@@ -2270,7 +2342,7 @@ internal fun CassettePlayerLayout(
         modifier = Modifier
             .fillMaxSize()
             .background(bg)
-            .statusBarsPadding()
+            .stableStatusBarsPadding()
             .navigationBarsPadding()
             .padding(horizontal = 24.dp, vertical = 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally
@@ -2525,7 +2597,8 @@ internal fun CassettePlayerLayout(
             modifier = Modifier
                 .clip(RoundedCornerShape(8.dp))
                 .background(inkPrimary.copy(alpha = 0.06f))
-                .clickable { actions.onShowSongInfo(song) }
+                .onGloballyPositioned { state.qualityAnchorInRoot = it.boundsInRoot().center }
+                .clickable { state.showQualitySheet = true }
                 .padding(horizontal = 10.dp, vertical = 3.dp)
         )
 
@@ -2569,41 +2642,24 @@ internal fun CassettePlayerLayout(
                 }
             }
             Spacer(modifier = Modifier.width(8.dp))
-            if (song.folderPath.startsWith("bitchord://") || song.folderPath.startsWith("ytmusic://")) {
-                val isDownloading = song.folderPath in settings.downloadingSongKeys
-                val isDownloaded = song.folderPath in settings.downloadedSongKeys
-                Box(
-                    modifier = Modifier
-                        .size(28.dp)
-                        .pressableScale(0.84f)
-                        .clickable(enabled = !isDownloading) {
-                            haptics.click()
-                            actions.onDownloadCurrentSong(song)
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    when {
-                        isDownloading -> androidx.compose.material3.CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                            color = inkPrimary
-                        )
-                        isDownloaded -> Icon(
-                            imageVector = Icons.Rounded.Check,
-                            contentDescription = "Downloaded",
-                            tint = Color(0xFF34D399),
-                            modifier = Modifier.size(21.dp)
-                        )
-                        else -> Icon(
-                            imageVector = Icons.Rounded.Download,
-                            contentDescription = "Download highest quality",
-                            tint = inkPrimary.copy(alpha = 0.80f),
-                            modifier = Modifier.size(21.dp)
-                        )
-                    }
-                }
-                Spacer(modifier = Modifier.width(10.dp))
+            Box(
+                modifier = Modifier
+                    .size(30.dp)
+                    .pressableScale(0.84f)
+                    .clickable {
+                        haptics.click()
+                        actions.onAddToPlaylist(song)
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Add,
+                    contentDescription = "Add to playlist",
+                    tint = inkPrimary.copy(alpha = 0.82f),
+                    modifier = Modifier.size(22.dp)
+                )
             }
+            Spacer(modifier = Modifier.width(10.dp))
             Icon(
                 imageVector = if (song.isLiked) com.nivak.player.ui.components.NivakModernIcons.HeartFilled else com.nivak.player.ui.components.NivakModernIcons.HeartOutline,
                 contentDescription = "Like",
@@ -2619,7 +2675,18 @@ internal fun CassettePlayerLayout(
             )
         }
 
-        Spacer(modifier = Modifier.height(16.dp))
+        Spacer(modifier = Modifier.height(12.dp))
+
+        Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            com.nivak.player.ui.components.BestPartPill(
+                songId = song.id,
+                bestPartPositionMs = playbackState.bestPartPositionMs,
+                smoothPositionMs = smoothPositionMs,
+                isAutoMixing = playbackState.isAutoMixing,
+                onSeekTo = actions.onSeekTo,
+                isLightBackdrop = !isDark
+            )
+        }
 
         PlayerProgressBarSwitch(
             songId = song.id,
@@ -2629,7 +2696,14 @@ internal fun CassettePlayerLayout(
             activeColor = inkPrimary,
             inactiveColor = inkPrimary.copy(alpha = 0.16f),
             thumbColor = inkPrimary,
-            autoMixWindowFraction = if (playbackState.isAutoMixing) 0.08f else 0f,
+            autoMixWindowFraction = computeAutoMixWindowFraction(
+                durationMs = duration,
+                isAutoMixing = playbackState.isAutoMixing,
+                autoMixEnabled = settings.autoMixEnabled,
+                crossfadeSeconds = settings.dspSettings?.crossfadeSeconds ?: 6,
+                repeatOne = playbackState.repeatMode == RepeatModeState.ONE
+            ),
+            isAutoMixing = playbackState.isAutoMixing,
             onSeekChange = state::startSeek,
             onSeekFinish = { state.finishSeek(duration, actions.onSeekTo) }
         )
@@ -2664,27 +2738,33 @@ internal fun CassettePlayerLayout(
                 tint = if (playbackState.repeatMode != RepeatModeState.OFF) inkPrimary else inkMuted,
                 modifier = Modifier.size(23.dp).pressableScale(0.84f).clickable { haptics.tick(); actions.onCycleRepeat() }
             )
-            Icon(
-                imageVector = Icons.Rounded.SkipPrevious,
+            AnimatedSkipButton(
+                isNext = false,
+                icon = Icons.Rounded.SkipPrevious,
                 contentDescription = "Previous",
                 tint = inkPrimary,
-                modifier = Modifier.size(34.dp).pressableScale(0.84f).clickable { haptics.click(); actions.onPrevious() }
+                iconSize = 34.dp,
+                onClick = { haptics.click(); actions.onPrevious() },
+                modifier = Modifier.size(46.dp).clip(CircleShape)
             )
-            Box(
+            AnimatedPlayPauseButton(
+                isPlaying = playbackState.isPlaying,
+                tint = inkPrimary,
+                size = 40.dp,
+                haloColor = inkPrimary,
+                onClick = { haptics.click(); actions.onPlayPause() },
                 modifier = Modifier
                     .size(64.dp)
                     .clip(CircleShape)
-                    .pressableScale(0.88f)
-                    .clickable { haptics.click(); actions.onPlayPause() },
-                contentAlignment = Alignment.Center
-            ) {
-                AnimatedPlayPauseGlyph(isPlaying = playbackState.isPlaying, tint = inkPrimary, size = 40.dp)
-            }
-            Icon(
-                imageVector = Icons.Rounded.SkipNext,
+            )
+            AnimatedSkipButton(
+                isNext = true,
+                icon = Icons.Rounded.SkipNext,
                 contentDescription = "Next",
                 tint = inkPrimary,
-                modifier = Modifier.size(34.dp).pressableScale(0.84f).clickable { haptics.click(); actions.onNext() }
+                iconSize = 34.dp,
+                onClick = { haptics.click(); actions.onNext() },
+                modifier = Modifier.size(46.dp).clip(CircleShape)
             )
             Icon(
                 imageVector = com.nivak.player.ui.components.NivakModernIcons.Queue,
@@ -2763,12 +2843,22 @@ internal fun OldSkoolPlayerLayout(
         modifier = Modifier
             .fillMaxSize()
             .background(Brush.verticalGradient(listOf(deckTop, deckBot)))
-            .statusBarsPadding()
+            .stableStatusBarsPadding()
             .navigationBarsPadding()
             .padding(horizontal = 20.dp, vertical = 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         // Top classic inset bevel progress track with elapsed/remaining times
+        Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            com.nivak.player.ui.components.BestPartPill(
+                songId = song.id,
+                bestPartPositionMs = playbackState.bestPartPositionMs,
+                smoothPositionMs = smoothPositionMs,
+                isAutoMixing = playbackState.isAutoMixing,
+                onSeekTo = actions.onSeekTo,
+                isLightBackdrop = !isDark
+            )
+        }
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -2933,7 +3023,8 @@ internal fun OldSkoolPlayerLayout(
             modifier = Modifier
                 .clip(RoundedCornerShape(8.dp))
                 .background(inkPrimary.copy(alpha = 0.08f))
-                .clickable { actions.onShowSongInfo(song) }
+                .onGloballyPositioned { state.qualityAnchorInRoot = it.boundsInRoot().center }
+                .clickable { state.showQualitySheet = true }
                 .padding(horizontal = 10.dp, vertical = 3.dp)
         )
 
@@ -2982,14 +3073,16 @@ internal fun OldSkoolPlayerLayout(
                 tint = if (playbackState.repeatMode != RepeatModeState.OFF) inkPrimary else inkMuted,
                 modifier = Modifier.size(22.dp).pressableScale(0.84f).clickable { haptics.tick(); actions.onCycleRepeat() }
             )
-            OldSkoolRoundButton(size = 56.dp, bg = bevelSurface, isDark = isDark, onClick = { haptics.click(); actions.onPrevious() }) {
-                Icon(Icons.Rounded.SkipPrevious, contentDescription = "Previous", tint = inkPrimary, modifier = Modifier.size(28.dp))
+            var prevNonce by remember { mutableIntStateOf(0) }
+            OldSkoolRoundButton(size = 56.dp, bg = bevelSurface, isDark = isDark, onClick = { prevNonce++; haptics.click(); actions.onPrevious() }) {
+                AnimatedSkipGlyph(icon = Icons.Rounded.SkipPrevious, contentDescription = "Previous", triggerCount = prevNonce, isNext = false, tint = inkPrimary, iconSize = 28.dp)
             }
             OldSkoolRoundButton(size = 76.dp, bg = bevelSurface, isDark = isDark, onClick = { haptics.click(); actions.onPlayPause() }) {
                 AnimatedPlayPauseGlyph(isPlaying = playbackState.isPlaying, tint = inkPrimary, size = 34.dp)
             }
-            OldSkoolRoundButton(size = 56.dp, bg = bevelSurface, isDark = isDark, onClick = { haptics.click(); actions.onNext() }) {
-                Icon(Icons.Rounded.SkipNext, contentDescription = "Next", tint = inkPrimary, modifier = Modifier.size(28.dp))
+            var nextNonce by remember { mutableIntStateOf(0) }
+            OldSkoolRoundButton(size = 56.dp, bg = bevelSurface, isDark = isDark, onClick = { nextNonce++; haptics.click(); actions.onNext() }) {
+                AnimatedSkipGlyph(icon = Icons.Rounded.SkipNext, contentDescription = "Next", triggerCount = nextNonce, isNext = true, tint = inkPrimary, iconSize = 28.dp)
             }
             Icon(
                 imageVector = Icons.Rounded.Shuffle,

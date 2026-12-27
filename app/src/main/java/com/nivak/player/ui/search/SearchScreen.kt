@@ -2,9 +2,11 @@ package com.nivak.player.ui.search
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,7 +33,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
-import androidx.compose.material.icons.automirrored.rounded.TrendingUp
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Favorite
@@ -39,6 +40,7 @@ import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.NorthWest
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.Button
@@ -52,6 +54,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -66,6 +69,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -90,6 +94,7 @@ import com.nivak.player.ui.components.AlbumArt
 import com.nivak.player.ui.components.ContextMenuAction
 import com.nivak.player.ui.components.NivakContextMenu
 import com.nivak.player.ui.theme.NivakThemeTokens
+import com.nivak.player.ui.theme.appSharedElement
 import com.nivak.player.ui.theme.pressableScale
 import com.nivak.player.util.FormatUtils
 import kotlinx.coroutines.delay
@@ -118,7 +123,6 @@ fun SearchScreen(
     results: SearchResult,
     isSearching: Boolean,
     recentSearches: List<String>,
-    recommendedQueries: List<String>,
     currentSongId: Long?,
     listState: LazyListState,
     onQueryChange: (String) -> Unit,
@@ -139,9 +143,11 @@ fun SearchScreen(
     onSearchSectionChange: (SearchSection) -> Unit = {},
     searchFocusTrigger: Int = 0,
     searchSuggestions: List<String> = emptyList(),
+    searchEntitySuggestions: List<YtMusicItem> = emptyList(),
     ytSearchError: SearchErrorState = SearchErrorState.NONE,
     addonSearchError: SearchErrorState = SearchErrorState.NONE,
     onRetryOnlineSearch: () -> Unit = {},
+    onUpdateSuggestions: (String) -> Unit = {},
     onlineResults: AddonSearchResults = AddonSearchResults(),
     isSearchingOnline: Boolean = false,
     onSearchOnline: (String) -> Unit = {},
@@ -166,9 +172,22 @@ fun SearchScreen(
     val tokens = NivakThemeTokens.colors
     var localTab by remember { mutableStateOf(SearchTab.ALL) }
     var activeMenu by remember { mutableStateOf<SearchMenuTarget?>(null) }
+    var showSuggestions by remember { mutableStateOf(false) }
 
     val focusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
+    fun dismissKeyboard() {
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            focusManager.clearFocus(force = true)
+            keyboardController?.hide()
+        }
+    }
 
     LaunchedEffect(searchFocusTrigger) {
         if (searchFocusTrigger > 0) {
@@ -187,10 +206,28 @@ fun SearchScreen(
 
     val isOnlineSection = searchSection != SearchSection.LIBRARY
 
-    fun runSearchNow(text: String, saveHistory: Boolean = false) {
+    fun runSearchNow(text: String, saveHistory: Boolean = false, keepSuggestions: Boolean = !saveHistory) {
+        val isCommit = saveHistory || !keepSuggestions
+        showSuggestions = keepSuggestions && text.isNotBlank()
         onQueryChange(text)
-        if (saveHistory && text.isNotBlank()) onSubmitQuery(text)
-        if (searchSection != SearchSection.LIBRARY) onSearchOnline(text)
+        if (searchSection == SearchSection.YOUTUBE) {
+            if (text.isBlank()) {
+                onUpdateSuggestions("")
+                onSearchOnline("")
+            } else if (isCommit) {
+                if (saveHistory) onSubmitQuery(text)
+                onSearchOnline(text)
+            } else {
+                // While typing in YouTube tab, fetch Obsidian-style live suggestions + typeahead entities
+                onUpdateSuggestions(text)
+            }
+        } else {
+            if (saveHistory && text.isNotBlank()) onSubmitQuery(text)
+            if (searchSection != SearchSection.LIBRARY) {
+                onUpdateSuggestions(text)
+                onSearchOnline(text)
+            }
+        }
     }
 
     Column(
@@ -317,7 +354,7 @@ fun SearchScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 if (searchSection == SearchSection.YOUTUBE) {
-                    items(OnlineSearchFilter.entries) { filter ->
+                    items(OnlineSearchFilter.entries, key = { it.name }) { filter ->
                         val isSelected = onlineSearchFilter == filter
                         val bg by animateColorAsState(if (isSelected) tokens.chipActiveBg else tokens.chipInactiveBg, tween(160), label = "of_bg")
                         val fg by animateColorAsState(if (isSelected) tokens.chipActiveFg else tokens.chipInactiveFg, tween(160), label = "of_fg")
@@ -326,14 +363,17 @@ fun SearchScreen(
                                 .clip(RoundedCornerShape(999.dp))
                                 .background(bg)
                                 .pressableScale(pressedScale = 0.93f)
-                                .clickable { onSelectOnlineFilter(filter) }
+                                .clickable {
+                                    showSuggestions = false
+                                    onSelectOnlineFilter(filter)
+                                }
                                 .padding(horizontal = 14.dp, vertical = 6.dp)
                         ) {
                             Text(filter.label, style = MaterialTheme.typography.labelLarge, color = fg)
                         }
                     }
                 } else {
-                    items(SearchTab.entries) { tab ->
+                    items(SearchTab.entries, key = { it.name }) { tab ->
                         val isSelected = localTab == tab
                         val bg by animateColorAsState(if (isSelected) tokens.chipActiveBg else tokens.chipInactiveBg, tween(160), label = "lt_bg")
                         val fg by animateColorAsState(if (isSelected) tokens.chipActiveFg else tokens.chipInactiveFg, tween(160), label = "lt_fg")
@@ -403,46 +443,6 @@ fun SearchScreen(
                     }
                 }
 
-                // 2. Recommended Chips / Quick Addon Setup Hint when query empty
-                if (recommendedQueries.isNotEmpty()) {
-                    item(key = "suggested_header") {
-                        Text(
-                            text = "Suggested",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = tokens.textPrimary,
-                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
-                        )
-                    }
-                    item(key = "suggested_chips") {
-                        FlowRow(
-                            modifier = Modifier.padding(horizontal = 20.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            recommendedQueries.forEach { rec ->
-                                Row(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(999.dp))
-                                        .background(tokens.chipInactiveBg)
-                                        .border(0.75.dp, tokens.divider, RoundedCornerShape(999.dp))
-                                        .pressableScale(pressedScale = 0.93f)
-                                        .clickable {
-                                            runSearchNow(rec, saveHistory = true)
-                                            keyboardController?.hide()
-                                        }
-                                        .padding(horizontal = 14.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(Icons.AutoMirrored.Rounded.TrendingUp, null, tint = tokens.textMuted, modifier = Modifier.size(14.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(rec, style = MaterialTheme.typography.labelLarge, color = tokens.chipInactiveFg)
-                                }
-                            }
-                        }
-                    }
-                }
-
                 if (searchSection == SearchSection.ADDONS) {
                     item(key = "addons_manage_btn") {
                         Box(
@@ -467,13 +467,14 @@ fun SearchScreen(
                     else -> searchSuggestions.filter { !it.equals(query.trim(), ignoreCase = true) }.take(4)
                 }
 
-                if (suggestionsToShow.isNotEmpty() || isOnlineSection) {
+                val isYouTubeTypingView = searchSection == SearchSection.YOUTUBE && showSuggestions
+                if (showSuggestions && (suggestionsToShow.isNotEmpty() || searchEntitySuggestions.isNotEmpty() || isOnlineSection)) {
                     item(key = "sug_direct") {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
-                                    runSearchNow(query, saveHistory = true)
+                                    runSearchNow(query, saveHistory = true, keepSuggestions = false)
                                     keyboardController?.hide()
                                 }
                                 .padding(horizontal = 20.dp, vertical = 9.dp),
@@ -497,7 +498,7 @@ fun SearchScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
-                                    runSearchNow(suggestion, saveHistory = true)
+                                    runSearchNow(suggestion, saveHistory = true, keepSuggestions = false)
                                     keyboardController?.hide()
                                 }
                                 .padding(start = 20.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
@@ -514,7 +515,7 @@ fun SearchScreen(
                                 modifier = Modifier.weight(1f)
                             )
                             IconButton(
-                                onClick = { runSearchNow(suggestion, saveHistory = false) },
+                                onClick = { runSearchNow(suggestion, saveHistory = false, keepSuggestions = true) },
                                 modifier = Modifier.size(34.dp)
                             ) {
                                 Icon(
@@ -526,9 +527,51 @@ fun SearchScreen(
                             }
                         }
                     }
+                    if (isYouTubeTypingView && searchEntitySuggestions.isNotEmpty()) {
+                        items(
+                            items = searchEntitySuggestions.take(6),
+                            key = { "sug_ent_${it.kind}_${it.id}_${it.browseId}" }
+                        ) { ent ->
+                            if (ent.kind == YtMusicItemKind.ARTIST) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            keyboardController?.hide()
+                                            onSubmitQuery(query)
+                                            onPlayYtItem(ent)
+                                        }
+                                        .padding(horizontal = 20.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    AlbumArt(artworkUri = ent.artworkUrl, seed = ent.title, shape = CircleShape, modifier = Modifier.size(48.dp))
+                                    Spacer(modifier = Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(ent.title, style = MaterialTheme.typography.titleSmall, color = tokens.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(ent.subtitle.ifBlank { "Artist" }, style = MaterialTheme.typography.bodySmall, color = tokens.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                            } else {
+                                SearchSongActionRow(
+                                    title = ent.title,
+                                    subtitle = buildCleanYtSongSubtitle(ent),
+                                    artworkUri = ent.artworkUrl,
+                                    seed = ent.title,
+                                    isLiked = ent.id in likedOnlineKeys,
+                                    onClick = {
+                                        keyboardController?.hide()
+                                        onSubmitQuery(query)
+                                        onPlayYtItem(ent)
+                                    },
+                                    onToggleLike = { onToggleLikeYtItem(ent) },
+                                    onMoreClick = { anchor -> activeMenu = SearchMenuTarget.Yt(ent, anchor) }
+                                )
+                            }
+                        }
+                    }
                 }
 
-                when (searchSection) {
+                if (!isYouTubeTypingView) when (searchSection) {
                     SearchSection.YOUTUBE -> {
                         if (ytSearchError == SearchErrorState.NO_INTERNET && ytSearchResults.isEmpty) {
                             item(key = "yt_offline") {
@@ -539,21 +582,20 @@ fun SearchScreen(
                                 EmptySearchStateCard(query = query)
                             }
                         } else {
-                            // Top Result Spotlight Card (Artist, Song, Album, or Playlist)
+                            // Top Match Spotlight Card (Artist, Song, Album, or Playlist)
                             val top = ytSearchResults.topResult
-                            if (onlineSearchFilter == OnlineSearchFilter.ALL && top != null) {
+                            if ((onlineSearchFilter == OnlineSearchFilter.ALL || onlineSearchFilter == OnlineSearchFilter.SONGS) && top != null) {
                                 item(key = "yt_top_hdr") {
-                                    SearchSectionHeader(title = "Top result")
+                                    SearchSectionHeader(title = "Top Match")
                                 }
                                 item(key = "yt_top_card") {
                                     YtTopResultRow(
                                         item = top,
-                                        isLiked = top.id in likedOnlineKeys,
                                         onClick = {
+                                            dismissKeyboard()
                                             onSubmitQuery(query)
                                             onPlayYtItem(top)
                                         },
-                                        onToggleLike = { onToggleLikeYtItem(top) },
                                         onMoreClick = { anchor -> activeMenu = SearchMenuTarget.Yt(top, anchor) }
                                     )
                                 }
@@ -564,9 +606,8 @@ fun SearchScreen(
                             val showAlbums = onlineSearchFilter == OnlineSearchFilter.ALL || onlineSearchFilter == OnlineSearchFilter.ALBUMS
                             val showPlaylists = onlineSearchFilter == OnlineSearchFilter.ALL || onlineSearchFilter == OnlineSearchFilter.PLAYLISTS
 
-                            // Avoid repeating Top result as first duplicate item inside its group on All filter
                             val topId = if (onlineSearchFilter == OnlineSearchFilter.ALL) top?.id else null
-                            val songsList = ytSearchResults.songs.filterNot { it.id == topId && top?.kind == YtMusicItemKind.SONG }
+                            val songsList = ytSearchResults.songs
                             val artistsList = ytSearchResults.artists.filterNot { (it.browseId ?: it.id) == (top?.browseId ?: topId) && top?.kind == YtMusicItemKind.ARTIST }
                             val albumsList = ytSearchResults.albums.filterNot { (it.browseId ?: it.id) == (top?.browseId ?: topId) && top?.kind == YtMusicItemKind.ALBUM }
                             val playlistsList = ytSearchResults.playlists.filterNot { (it.browseId ?: it.id) == (top?.browseId ?: topId) && top?.kind == YtMusicItemKind.PLAYLIST }
@@ -588,6 +629,7 @@ fun SearchScreen(
                                         seed = songItem.title,
                                         isLiked = songItem.id in likedOnlineKeys,
                                         onClick = {
+                                            dismissKeyboard()
                                             onSubmitQuery(query)
                                             onPlayYtItem(songItem)
                                         },
@@ -611,6 +653,7 @@ fun SearchScreen(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .clickable {
+                                                dismissKeyboard()
                                                 onSubmitQuery(query)
                                                 onPlayYtItem(artist)
                                             }
@@ -644,6 +687,7 @@ fun SearchScreen(
                                         seed = album.title,
                                         isLiked = album.id in likedOnlineKeys,
                                         onClick = {
+                                            dismissKeyboard()
                                             onSubmitQuery(query)
                                             onPlayYtItem(album)
                                         },
@@ -670,6 +714,7 @@ fun SearchScreen(
                                         seed = pl.title,
                                         isLiked = pl.id in likedOnlineKeys,
                                         onClick = {
+                                            dismissKeyboard()
                                             onSubmitQuery(query)
                                             onPlayYtItem(pl)
                                         },
@@ -724,6 +769,7 @@ fun SearchScreen(
                                         seed = addonTop.title,
                                         isLiked = key in likedOnlineKeys,
                                         onClick = {
+                                            dismissKeyboard()
                                             onSubmitQuery(query)
                                             onStreamOnlineTrack(addonTop)
                                         },
@@ -750,6 +796,7 @@ fun SearchScreen(
                                         seed = track.title,
                                         isLiked = key in likedOnlineKeys,
                                         onClick = {
+                                            dismissKeyboard()
                                             onSubmitQuery(query)
                                             onStreamOnlineTrack(track)
                                         },
@@ -771,21 +818,27 @@ fun SearchScreen(
                             }
                         } else {
                             if (localTab == SearchTab.ALL && localTop != null) {
-                                item(key = "loc_top_hdr") { SearchSectionHeader(title = "Top result") }
+                                item(key = "loc_top_hdr") { SearchSectionHeader(title = "Top Match") }
                                 item(key = "loc_top_card") {
                                     when (localTop) {
                                         is LocalTopResult.ArtistHit -> {
                                             Row(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
+                                                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                                                    .clip(RoundedCornerShape(18.dp))
+                                                    .background(tokens.surfaceElevated)
+                                                    .border(0.75.dp, tokens.divider, RoundedCornerShape(18.dp))
+                                                    .pressableScale(pressedScale = 0.98f)
                                                     .clickable {
+                                                        dismissKeyboard()
                                                         onSubmitQuery(query)
                                                         onOpenArtist(localTop.artist)
                                                     }
-                                                    .padding(horizontal = 20.dp, vertical = 10.dp),
+                                                    .padding(horizontal = 14.dp, vertical = 12.dp),
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
-                                                AlbumArt(artworkUri = localTop.artist.artworkUri, seed = localTop.artist.name, shape = CircleShape, modifier = Modifier.size(56.dp))
+                                                AlbumArt(artworkUri = localTop.artist.artworkUri, seed = localTop.artist.name, shape = CircleShape, modifier = Modifier.size(64.dp))
                                                 Spacer(modifier = Modifier.width(14.dp))
                                                 Column(modifier = Modifier.weight(1f)) {
                                                     Text(localTop.artist.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = tokens.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -797,14 +850,20 @@ fun SearchScreen(
                                             Row(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
+                                                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                                                    .clip(RoundedCornerShape(18.dp))
+                                                    .background(tokens.surfaceElevated)
+                                                    .border(0.75.dp, tokens.divider, RoundedCornerShape(18.dp))
+                                                    .pressableScale(pressedScale = 0.98f)
                                                     .clickable {
+                                                        dismissKeyboard()
                                                         onSubmitQuery(query)
                                                         onOpenAlbum(localTop.album)
                                                     }
-                                                    .padding(horizontal = 20.dp, vertical = 10.dp),
+                                                    .padding(horizontal = 14.dp, vertical = 12.dp),
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
-                                                AlbumArt(artworkUri = localTop.album.artworkUri, seed = localTop.album.title, shape = RoundedCornerShape(12.dp), modifier = Modifier.size(56.dp))
+                                                AlbumArt(artworkUri = localTop.album.artworkUri, seed = localTop.album.title, shape = RoundedCornerShape(12.dp), modifier = Modifier.size(64.dp))
                                                 Spacer(modifier = Modifier.width(14.dp))
                                                 Column(modifier = Modifier.weight(1f)) {
                                                     Text(localTop.album.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = tokens.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -816,14 +875,20 @@ fun SearchScreen(
                                             Row(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
+                                                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                                                    .clip(RoundedCornerShape(18.dp))
+                                                    .background(tokens.surfaceElevated)
+                                                    .border(0.75.dp, tokens.divider, RoundedCornerShape(18.dp))
+                                                    .pressableScale(pressedScale = 0.98f)
                                                     .clickable {
+                                                        dismissKeyboard()
                                                         onSubmitQuery(query)
                                                         onOpenPlaylist(localTop.playlist)
                                                     }
-                                                    .padding(horizontal = 20.dp, vertical = 10.dp),
+                                                    .padding(horizontal = 14.dp, vertical = 12.dp),
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
-                                                AlbumArt(artworkUri = localTop.playlist.coverUri ?: localTop.playlist.fallbackArtworkUri, seed = localTop.playlist.name, shape = RoundedCornerShape(12.dp), modifier = Modifier.size(56.dp))
+                                                AlbumArt(artworkUri = localTop.playlist.coverUri ?: localTop.playlist.fallbackArtworkUri, seed = localTop.playlist.name, shape = RoundedCornerShape(12.dp), modifier = Modifier.size(64.dp))
                                                 Spacer(modifier = Modifier.width(14.dp))
                                                 Column(modifier = Modifier.weight(1f)) {
                                                     Text(localTop.playlist.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = tokens.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -832,19 +897,18 @@ fun SearchScreen(
                                             }
                                         }
                                         is LocalTopResult.SongHit -> {
-                                            SearchSongActionRow(
+                                            TopMatchSongCard(
                                                 title = localTop.song.title,
-                                                subtitle = localTop.song.artist,
+                                                subtitle = "Song • ${localTop.song.artist}",
                                                 artworkUri = localTop.song.artworkUri,
                                                 seed = "${localTop.song.title}-${localTop.song.artist}",
-                                                isLiked = localTop.song.isLiked,
-                                                isPlaying = localTop.song.id == currentSongId,
+                                                isCircleArt = false,
                                                 onClick = {
+                                                    dismissKeyboard()
                                                     onSubmitQuery(query)
                                                     onPlaySong(localTop.song, results.songs)
                                                 },
-                                                onToggleLike = { onToggleLikeLocalSong(localTop.song) },
-                                                onMoreClick = { anchor -> activeMenu = SearchMenuTarget.Local(localTop.song, anchor) }
+                                                onLongClick = { activeMenu = SearchMenuTarget.Local(localTop.song, null) }
                                             )
                                         }
                                     }
@@ -882,6 +946,7 @@ fun SearchScreen(
                                         isLiked = song.isLiked,
                                         isPlaying = song.id == currentSongId,
                                         onClick = {
+                                            dismissKeyboard()
                                             onSubmitQuery(query)
                                             onPlaySong(song, results.songs)
                                         },
@@ -904,14 +969,24 @@ fun SearchScreen(
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
+                                            .animateItem()
                                             .clickable {
+                                                dismissKeyboard()
                                                 onSubmitQuery(query)
                                                 onOpenArtist(artist)
                                             }
                                             .padding(horizontal = 20.dp, vertical = 8.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        AlbumArt(artworkUri = artist.artworkUri, seed = artist.name, shape = CircleShape, modifier = Modifier.size(46.dp))
+                                        AlbumArt(
+                                            artworkUri = artist.artworkUri,
+                                            seed = artist.name,
+                                            shape = CircleShape,
+                                            maxSizePx = 192,
+                                            modifier = Modifier
+                                                .size(46.dp)
+                                                .appSharedElement("cover_search_art_${artist.name.lowercase()}")
+                                        )
                                         Spacer(modifier = Modifier.width(12.dp))
                                         Column {
                                             Text(artist.name, style = MaterialTheme.typography.titleSmall, color = tokens.textPrimary, maxLines = 1)
@@ -934,14 +1009,24 @@ fun SearchScreen(
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
+                                            .animateItem()
                                             .clickable {
+                                                dismissKeyboard()
                                                 onSubmitQuery(query)
                                                 onOpenAlbum(album)
                                             }
                                             .padding(horizontal = 20.dp, vertical = 8.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        AlbumArt(artworkUri = album.artworkUri, seed = album.title, shape = RoundedCornerShape(10.dp), modifier = Modifier.size(46.dp))
+                                        AlbumArt(
+                                            artworkUri = album.artworkUri,
+                                            seed = album.title,
+                                            shape = RoundedCornerShape(10.dp),
+                                            maxSizePx = 192,
+                                            modifier = Modifier
+                                                .size(46.dp)
+                                                .appSharedElement("cover_search_alb_${album.key}")
+                                        )
                                         Spacer(modifier = Modifier.width(12.dp))
                                         Column {
                                             Text(album.title, style = MaterialTheme.typography.titleSmall, color = tokens.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -964,14 +1049,24 @@ fun SearchScreen(
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
+                                            .animateItem()
                                             .clickable {
+                                                dismissKeyboard()
                                                 onSubmitQuery(query)
                                                 onOpenPlaylist(playlist)
                                             }
                                             .padding(horizontal = 20.dp, vertical = 8.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        AlbumArt(artworkUri = playlist.coverUri ?: playlist.fallbackArtworkUri, seed = playlist.name, shape = RoundedCornerShape(10.dp), modifier = Modifier.size(46.dp))
+                                        AlbumArt(
+                                            artworkUri = playlist.coverUri ?: playlist.fallbackArtworkUri,
+                                            seed = playlist.name,
+                                            shape = RoundedCornerShape(10.dp),
+                                            maxSizePx = 192,
+                                            modifier = Modifier
+                                                .size(46.dp)
+                                                .appSharedElement("cover_search_pl_${playlist.id}")
+                                        )
                                         Spacer(modifier = Modifier.width(12.dp))
                                         Column {
                                             Text(playlist.name, style = MaterialTheme.typography.titleSmall, color = tokens.textPrimary)
@@ -1066,73 +1161,102 @@ private fun SearchSectionHeader(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun YtTopResultRow(
     item: YtMusicItem,
-    isLiked: Boolean,
     onClick: () -> Unit,
-    onToggleLike: () -> Unit,
     onMoreClick: (Offset?) -> Unit
 ) {
+    val sub = when (item.kind) {
+        YtMusicItemKind.ARTIST -> item.subtitle.ifBlank { "Artist" }
+        YtMusicItemKind.SONG -> buildTopMatchYtSubtitle(item)
+        else -> buildCleanYtSongSubtitle(item)
+    }
+    TopMatchSongCard(
+        title = item.title,
+        subtitle = sub,
+        artworkUri = item.artworkUrl,
+        seed = item.title,
+        isCircleArt = item.kind == YtMusicItemKind.ARTIST,
+        onClick = onClick,
+        onLongClick = if (item.kind != YtMusicItemKind.ARTIST) {
+            { onMoreClick(null) }
+        } else null
+    )
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun TopMatchSongCard(
+    title: String,
+    subtitle: String,
+    artworkUri: String?,
+    seed: String,
+    isCircleArt: Boolean,
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null
+) {
     val tokens = NivakThemeTokens.colors
-    var dotAnchor by remember { mutableStateOf<Offset?>(null) }
-    val shape = if (item.kind == YtMusicItemKind.ARTIST) CircleShape else RoundedCornerShape(12.dp)
+    val shape = if (isCircleArt) CircleShape else RoundedCornerShape(12.dp)
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 4.dp)
             .clip(RoundedCornerShape(18.dp))
-            .background(tokens.surfaceElevated)
+            .background(if (tokens.isDark) Color(0xFF1E1F25) else tokens.surfaceElevated)
             .border(0.75.dp, tokens.divider, RoundedCornerShape(18.dp))
             .pressableScale(pressedScale = 0.98f)
-            .clickable(onClick = onClick)
-            .padding(start = 12.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
+            .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        AlbumArt(artworkUri = item.artworkUrl, seed = item.title, shape = shape, modifier = Modifier.size(58.dp))
-        Spacer(modifier = Modifier.width(12.dp))
+        AlbumArt(
+            artworkUri = artworkUri,
+            seed = seed,
+            shape = shape,
+            maxSizePx = 256,
+            modifier = Modifier.size(64.dp)
+        )
+        Spacer(modifier = Modifier.width(14.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = item.title,
+                text = title,
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
                 color = tokens.textPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            val sub = if (item.kind == YtMusicItemKind.ARTIST) {
-                item.subtitle.ifBlank { "Artist" }
-            } else {
-                buildCleanYtSongSubtitle(item)
-            }
+            Spacer(modifier = Modifier.height(2.dp))
             Text(
-                text = sub,
+                text = subtitle,
                 style = MaterialTheme.typography.bodySmall,
                 color = tokens.textMuted,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
         }
-        if (item.kind != YtMusicItemKind.ARTIST) {
-            IconButton(onClick = onToggleLike, modifier = Modifier.size(38.dp)) {
-                Icon(
-                    imageVector = if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                    contentDescription = if (isLiked) "Unlike" else "Like",
-                    tint = if (isLiked) tokens.accent else tokens.textSecondary,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .size(38.dp)
-                    .onGloballyPositioned { dotAnchor = it.boundsInRoot().center }
-                    .clip(CircleShape)
-                    .clickable { onMoreClick(dotAnchor) },
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(Icons.Rounded.MoreVert, contentDescription = "More options", tint = tokens.textSecondary, modifier = Modifier.size(20.dp))
-            }
+        Spacer(modifier = Modifier.width(12.dp))
+        Box(
+            modifier = Modifier
+                .size(44.dp)
+                .clip(CircleShape)
+                .background(if (tokens.isDark) Color.White else tokens.accent)
+                .pressableScale(pressedScale = 0.90f)
+                .clickable(onClick = onClick),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.PlayArrow,
+                contentDescription = "Play top match",
+                tint = if (tokens.isDark) Color(0xFF111318) else tokens.onAccent,
+                modifier = Modifier.size(26.dp)
+            )
         }
     }
 }
@@ -1163,6 +1287,7 @@ private fun SearchSongActionRow(
             artworkUri = artworkUri,
             seed = seed,
             shape = RoundedCornerShape(10.dp),
+            maxSizePx = 192,
             modifier = Modifier.size(50.dp)
         )
         Spacer(modifier = Modifier.width(12.dp))
@@ -1264,9 +1389,33 @@ private fun buildCleanYtSongSubtitle(item: YtMusicItem): String {
         if (kindTag.isNotEmpty()) add(kindTag)
         val a = item.artist.takeIf { it.isNotBlank() && !it.equals("Unknown Artist", true) }
         if (a != null) add(a)
-        if (item.durationSec > 0) add(FormatUtils.formatDuration(item.durationSec * 1000L))
+        formatViewCountLabel(item.viewCount)?.let { add(it) }
+            ?: run {
+                if (item.durationSec > 0) add(FormatUtils.formatDuration(item.durationSec * 1000L))
+            }
     }
     return parts.joinToString(" • ").ifBlank { item.subtitle }
+}
+
+private fun buildTopMatchYtSubtitle(item: YtMusicItem): String {
+    val parts = buildList {
+        add("Song")
+        val a = item.artist.takeIf { it.isNotBlank() && !it.equals("Unknown Artist", true) }
+        if (a != null) add(a)
+        formatViewCountLabel(item.viewCount)?.let { add(it) }
+            ?: run {
+                if (item.durationSec > 0) add(FormatUtils.formatDuration(item.durationSec * 1000L))
+            }
+    }
+    return parts.joinToString(" • ")
+}
+
+private fun formatViewCountLabel(views: Long): String? = when {
+    views >= 1_000_000_000L -> String.format(java.util.Locale.US, "%.1fB views", views / 1_000_000_000.0)
+    views >= 1_000_000L -> String.format(java.util.Locale.US, "%.1fM views", views / 1_000_000.0)
+    views >= 1_000L -> String.format(java.util.Locale.US, "%.0fK views", views / 1_000.0)
+    views > 0L -> "$views views"
+    else -> null
 }
 
 private fun pickLocalTopResult(query: String, results: SearchResult): LocalTopResult? {

@@ -11,7 +11,11 @@ import com.nivak.player.data.updates.UpdatesAndAnnouncementsRepository
 import com.nivak.player.data.preferences.SettingsDataStore
 import com.nivak.player.data.repository.LyricsRepository
 import com.nivak.player.data.repository.MusicRepository
+import com.nivak.player.data.repository.OnlineLibraryStore
 import com.nivak.player.data.repository.PlaylistRepository
+import com.nivak.player.data.repository.PlaylistSyncManager
+import com.nivak.player.data.spotify.YtPlaylistPrivacy
+import com.nivak.player.data.ytmusic.YtMusicItem
 import com.nivak.player.domain.model.AppSettings
 import com.nivak.player.domain.model.LyricsData
 import com.nivak.player.domain.model.LyricsSource
@@ -39,6 +43,8 @@ class MainViewModel @Inject constructor(
     private val playlistRepository: PlaylistRepository,
     private val lyricsRepository: LyricsRepository,
     private val playbackController: PlaybackController,
+    private val playlistSyncManager: PlaylistSyncManager,
+    private val onlineLibraryStore: OnlineLibraryStore,
     spotifyCanvasRepository: SpotifyCanvasRepository,
     private val updatesRepo: UpdatesAndAnnouncementsRepository
 ) : ViewModel() {
@@ -57,6 +63,7 @@ class MainViewModel @Inject constructor(
         .stateIn(viewModelScope, SharingStarted.Eagerly, AppSettings())
 
     val playbackState = playbackController.uiState
+    val playbackPositionState = playbackController.positionState
 
     val allSongs: StateFlow<List<Song>> = musicRepository.allSongs
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -111,6 +118,7 @@ class MainViewModel @Inject constructor(
                         // Guard against stale async responses after rapid skipping
                         if (lastLoadedLyricsSongId == targetSongId) {
                             _lyrics.value = loaded
+                            playbackController.updateLyricsForBestPart(targetSongId, loaded.syncedLines)
                         }
                     }
                 }
@@ -128,6 +136,7 @@ class MainViewModel @Inject constructor(
             }.getOrDefault(LyricsData(source = LyricsSource.NONE))
             if (lastLoadedLyricsSongId == targetSongId) {
                 _lyrics.value = fetched
+                playbackController.updateLyricsForBestPart(targetSongId, fetched.syncedLines)
             }
             playbackController.showStatusMessage(
                 if (fetched.hasLyrics) {
@@ -158,6 +167,7 @@ class MainViewModel @Inject constructor(
             }.getOrDefault(LyricsData(source = LyricsSource.NONE, providerName = provider?.displayName))
             if (lastLoadedLyricsSongId == targetSongId) {
                 _lyrics.value = fetched
+                playbackController.updateLyricsForBestPart(targetSongId, fetched.syncedLines)
             }
             val label = provider?.displayName ?: "Best source"
             playbackController.showStatusMessage(
@@ -247,6 +257,34 @@ class MainViewModel @Inject constructor(
 
     fun playNext(song: Song) = playbackController.playNext(song)
     fun addToQueue(song: Song) = playbackController.addToQueue(song)
+
+    fun playNextList(songs: List<Song>, label: String) {
+        if (songs.isEmpty()) {
+            playbackController.showStatusMessage("No playable tracks in $label")
+            return
+        }
+        val current = playbackState.value.currentSong
+        if (current == null) {
+            playbackController.playSong(songs.first(), songs, isCollection = true)
+        } else {
+            songs.asReversed().forEach { playbackController.playNext(it) }
+            playbackController.showStatusMessage("Playing $label next")
+        }
+    }
+
+    fun addListToQueue(songs: List<Song>, label: String) {
+        if (songs.isEmpty()) {
+            playbackController.showStatusMessage("No playable tracks in $label")
+            return
+        }
+        val current = playbackState.value.currentSong
+        if (current == null) {
+            playbackController.playSong(songs.first(), songs, isCollection = true)
+        } else {
+            songs.forEach { playbackController.addToQueue(it) }
+            playbackController.showStatusMessage("Added $label to queue")
+        }
+    }
     fun moveQueueItem(from: Int, to: Int) = playbackController.moveQueueItem(from, to)
     fun removeQueueItem(index: Int) = playbackController.removeQueueItem(index)
     fun clearQueueExceptCurrent() = playbackController.clearQueueExceptCurrent()
@@ -260,6 +298,8 @@ class MainViewModel @Inject constructor(
 
     fun revertCurrentToOriginalStream(song: Song) = playbackController.revertCurrentStreamToOriginal(song)
     fun revertToOriginalThumbnail(song: Song) = playbackController.revertToOriginalThumbnail(song)
+    fun restoreAnimatedCanvas(song: Song) = playbackController.restoreAnimatedCanvas(song)
+    fun shareSongAsYtMusicLink(song: Song) = playbackController.shareSongAsYtMusicLink(song)
 
     fun selectAudioOutputDevice(deviceId: Int?) = playbackController.selectAudioOutputDevice(deviceId)
     fun getEqualizerPresetNames(): List<String> = playbackController.getEqualizerInfo().presetNames
@@ -271,6 +311,14 @@ class MainViewModel @Inject constructor(
         }
     }
 
+    val syncedYtBrowseIds: StateFlow<Set<String>> = playlistSyncManager.links
+        .map { map -> map.values.map { it.ytPlaylistId.removePrefix("VL") }.toSet() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
+
+    val syncedLocalPlaylistIds: StateFlow<Set<Long>> = playlistSyncManager.links
+        .map { map -> map.keys.toSet() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
+
     fun openAddToPlaylistSheet(song: Song) {
         _songForPlaylistSheet.value = song
     }
@@ -281,24 +329,66 @@ class MainViewModel @Inject constructor(
 
     fun addSongToPlaylist(playlistId: Long, songId: Long) {
         viewModelScope.launch {
-            val onlineCandidate = _songForPlaylistSheet.value?.takeIf { it.id == songId && songId < 0L }
-            if (onlineCandidate != null) {
-                musicRepository.upsertOnlineSong(onlineCandidate)
+            val candidate = _songForPlaylistSheet.value?.takeIf { it.id == songId }
+                ?: playbackState.value.currentSong?.takeIf { it.id == songId }
+                ?: musicRepository.getSongById(songId)
+            if (candidate != null && songId < 0L) {
+                musicRepository.upsertOnlineSong(candidate)
             }
             playlistRepository.addSongToPlaylist(playlistId, songId)
+            onlineLibraryStore.recordPlaylistUpdated("local:$playlistId")
+            playlistSyncManager.linkedYtPlaylistId(playlistId)?.let { ytId ->
+                val clean = ytId.removePrefix("VL")
+                onlineLibraryStore.recordPlaylistUpdated("yt:VL$clean")
+                onlineLibraryStore.recordPlaylistUpdated("yt:$clean")
+            }
+            candidate?.let { playlistSyncManager.enqueueAddSong(playlistId, it) }
             playbackController.showStatusMessage("Added to playlist")
         }
     }
 
-    fun createPlaylistAndAddSong(name: String, coverUri: String?, songId: Long?) {
+    fun addSongToYtPlaylist(ytPlaylist: YtMusicItem, song: Song) {
+        val bid = (ytPlaylist.browseId ?: ytPlaylist.id).trim()
+        if (bid.isBlank()) return
+        playlistSyncManager.enqueueAddSong(-1L, song, directYtPlaylistId = bid)
+        onlineLibraryStore.recordPlaylistUpdated("yt:$bid")
+        onlineLibraryStore.recordPlaylistUpdated("yt:${bid.removePrefix("VL")}")
+        playbackController.showStatusMessage("Added to ${ytPlaylist.title}")
+    }
+
+    fun createPlaylistAndAddSong(
+        name: String,
+        coverUri: String?,
+        songId: Long?,
+        syncWithYtMusic: Boolean = true,
+        privacy: YtPlaylistPrivacy = YtPlaylistPrivacy.PRIVATE,
+        onYtSyncedCreated: () -> Unit = {}
+    ) {
         viewModelScope.launch {
             val id = playlistRepository.createPlaylist(name, coverUri)
+            val candidate = if (songId != null) {
+                _songForPlaylistSheet.value?.takeIf { it.id == songId }
+                    ?: playbackState.value.currentSong?.takeIf { it.id == songId }
+                    ?: musicRepository.getSongById(songId)
+            } else null
+
+            if (syncWithYtMusic) {
+                val createdYtId = playlistSyncManager.createSyncedRemotePlaylist(id, name, privacy)
+                if (createdYtId != null) {
+                    val clean = createdYtId.removePrefix("VL")
+                    onlineLibraryStore.recordPlaylistUpdated("yt:VL$clean")
+                    onlineLibraryStore.recordPlaylistUpdated("yt:$clean")
+                    onYtSyncedCreated()
+                }
+            }
+
+            onlineLibraryStore.recordPlaylistUpdated("local:$id")
             if (songId != null) {
-                val onlineCandidate = _songForPlaylistSheet.value?.takeIf { it.id == songId && songId < 0L }
-                if (onlineCandidate != null) {
-                    musicRepository.upsertOnlineSong(onlineCandidate)
+                if (candidate != null && songId < 0L) {
+                    musicRepository.upsertOnlineSong(candidate)
                 }
                 playlistRepository.addSongToPlaylist(id, songId)
+                candidate?.let { playlistSyncManager.enqueueAddSong(id, it) }
             }
             playbackController.showStatusMessage("Created \"$name\"")
         }

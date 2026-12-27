@@ -43,6 +43,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
+import com.nivak.player.ui.theme.NivakSwitch
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -247,13 +248,9 @@ fun AddonsSettingsScreen(
                         )
                     }
                     Spacer(modifier = Modifier.width(12.dp))
-                    Switch(
+                    NivakSwitch(
                         checked = defaultToAddonSearch,
-                        onCheckedChange = onToggleDefaultToAddonSearch,
-                        colors = SwitchDefaults.colors(
-                            checkedTrackColor = Color(0xFF34C759),
-                            checkedThumbColor = Color.White
-                        )
+                        onCheckedChange = onToggleDefaultToAddonSearch
                     )
                 }
             }
@@ -416,14 +413,10 @@ fun AddonsSettingsScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                        Switch(
+                        NivakSwitch(
                             checked = true,
-                            onCheckedChange = null,
-                            enabled = false,
-                            colors = SwitchDefaults.colors(
-                                disabledCheckedTrackColor = Color(0xFF34C759).copy(alpha = 0.42f),
-                                disabledCheckedThumbColor = Color.White.copy(alpha = 0.72f)
-                            )
+                            onCheckedChange = {},
+                            enabled = false
                         )
                     }
                     HorizontalDivider(
@@ -838,13 +831,9 @@ private fun SourceAddonRow(
             }
         }
         Spacer(modifier = Modifier.width(2.dp))
-        Switch(
+        NivakSwitch(
             checked = addon.enabled,
-            onCheckedChange = onToggleEnabled,
-            colors = SwitchDefaults.colors(
-                checkedTrackColor = Color(0xFF34C759),
-                checkedThumbColor = Color.White
-            )
+            onCheckedChange = onToggleEnabled
         )
     }
 }

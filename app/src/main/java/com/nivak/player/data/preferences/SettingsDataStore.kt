@@ -11,13 +11,17 @@ import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.nivak.player.domain.model.AppSettings
 import com.nivak.player.domain.model.AppThemeMode
+import com.nivak.player.domain.model.AutoMixPerformanceMode
 import com.nivak.player.domain.model.AutoMixStyle
 import com.nivak.player.domain.model.ColorProfile
+import com.nivak.player.domain.model.DownloadQualityOption
+import com.nivak.player.domain.model.HomeSectionItem
 import com.nivak.player.domain.model.LibraryFilter
 import com.nivak.player.domain.model.LyricsBackgroundMode
 import com.nivak.player.domain.model.LyricsProvider
 import com.nivak.player.domain.model.LyricsStyleMode
 import com.nivak.player.domain.model.MusicChangeTransition
+import com.nivak.player.domain.model.OutputPrecisionMode
 import com.nivak.player.domain.model.PlayerThemeStyle
 import com.nivak.player.domain.model.ProgressBarStyle
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -56,6 +60,7 @@ class SettingsDataStore @Inject constructor(
         val PRIORITIZE_WORD_SYNC = booleanPreferencesKey("prioritize_word_sync")
         val ENABLED_LYRICS_PROVIDERS = stringSetPreferencesKey("enabled_lyrics_providers")
         val LYRICS_PROVIDER_ORDER = stringPreferencesKey("lyrics_provider_order")
+        val LYRICS_V2_MIGRATED = booleanPreferencesKey("lyrics_v2_migrated")
         val LYRICS_OFFSET_MS = intPreferencesKey("lyrics_offset_ms")
         val GAPLESS_PLAYBACK = booleanPreferencesKey("gapless_playback")
         val AUTOMIX_ENABLED = booleanPreferencesKey("automix_enabled")
@@ -85,7 +90,38 @@ class SettingsDataStore @Inject constructor(
         val DEFAULT_TO_ADDON_SEARCH = booleanPreferencesKey("default_to_addon_search")
         val ADDON_LENGTH_TOLERANCE_SEC = intPreferencesKey("addon_length_tolerance_sec")
         val BUILTIN_YT_MUSIC_ENABLED = booleanPreferencesKey("builtin_yt_music_enabled")
+        val HIDE_VIDEO_SONGS = booleanPreferencesKey("hide_video_songs")
         val SHOW_SPEED_DIAL = booleanPreferencesKey("show_speed_dial")
+        val HIDE_STATUS_BAR = booleanPreferencesKey("hide_status_bar")
+        val OUTPUT_PRECISION = stringPreferencesKey("output_precision_mode")
+        val PREFER_USB_DAC = booleanPreferencesKey("prefer_usb_dac")
+        val BIT_PERFECT_OUTPUT = booleanPreferencesKey("bit_perfect_output")
+        val LOUDNESS_NORMALIZATION = booleanPreferencesKey("loudness_normalization")
+        val LOUDNESS_DISABLE_ON_SPEAKER = booleanPreferencesKey("loudness_disable_on_speaker")
+        val AUTOMIX_MIX_ALBUM = booleanPreferencesKey("automix_mix_album")
+        val AUTOMIX_ART_TRANSITION = booleanPreferencesKey("automix_art_transition")
+        val AUTOMIX_MINI_ART_TRANSITION = booleanPreferencesKey("automix_mini_art_transition")
+        val AUTOMIX_PERFORMANCE = stringPreferencesKey("automix_performance_mode")
+        val SKIP_SILENCE = booleanPreferencesKey("skip_silence")
+        val SMART_TRACK_BUFFERING = booleanPreferencesKey("smart_track_buffering")
+        val FADE_OUT_BEFORE_PAUSING = booleanPreferencesKey("fade_out_before_pausing")
+        val AUTO_PLAY_BLUETOOTH = booleanPreferencesKey("auto_play_on_bluetooth")
+        val SPATIAL_AUDIO = booleanPreferencesKey("spatial_audio_enabled")
+        val DOWNLOAD_QUALITY = stringPreferencesKey("download_quality_option")
+        val DOWNLOAD_WIFI_ONLY = booleanPreferencesKey("download_wifi_only")
+        val KEEP_PLAYLISTS_UPDATED = booleanPreferencesKey("keep_playlists_updated")
+        val DOWNLOAD_LIKED_SONGS = booleanPreferencesKey("download_liked_songs")
+        val LOCAL_MUSIC_FOLDERS = stringSetPreferencesKey("local_music_folders")
+        val FILTER_NON_MUSIC_AUDIO = booleanPreferencesKey("filter_non_music_audio")
+        val HOME_SECTION_ORDER = stringPreferencesKey("home_section_order")
+        val HIDDEN_HOME_SECTIONS = stringSetPreferencesKey("hidden_home_sections")
+        val REPLACE_MV_WITH_TRACKS = booleanPreferencesKey("replace_music_videos_with_tracks")
+        val HIDE_RECENTS = booleanPreferencesKey("hide_recents")
+        val HIDE_VIDEOS_FROM_HOME = booleanPreferencesKey("hide_videos_from_home")
+        val HIDE_TOP_PICKS = booleanPreferencesKey("hide_top_picks")
+        val HIDE_FIND_YOUR_MOOD = booleanPreferencesKey("hide_find_your_mood")
+        val HIDE_CATEGORY_CHIPS = booleanPreferencesKey("hide_category_chips")
+        val SQUARE_VIDEO_THUMBNAILS = booleanPreferencesKey("square_video_thumbnails")
         val READ_ANNOUNCEMENT_IDS = stringSetPreferencesKey("read_announcement_ids")
         val NOTIFIED_ANNOUNCEMENT_IDS = stringSetPreferencesKey("notified_announcement_ids")
     }
@@ -121,12 +157,20 @@ class SettingsDataStore @Inject constructor(
             runCatching { LibraryFilter.valueOf(it) }.getOrDefault(LibraryFilter.PLAYLISTS)
         } ?: LibraryFilter.PLAYLISTS
 
-        val providerOrder = prefs[Keys.LYRICS_PROVIDER_ORDER]
+        val rawProviderOrder = prefs[Keys.LYRICS_PROVIDER_ORDER]
             ?.split(",")
             ?.map { it.trim() }
             ?.filter { it.isNotEmpty() }
             ?.takeIf { it.isNotEmpty() }
             ?: LyricsProvider.defaultOrder.map { it.name }
+        val v2Migrated = prefs[Keys.LYRICS_V2_MIGRATED] ?: false
+        val providerOrder = (rawProviderOrder + LyricsProvider.defaultOrder.map { it.name }).distinct()
+        val storedEnabled = prefs[Keys.ENABLED_LYRICS_PROVIDERS]
+        val enabledLyricsProviders = when {
+            storedEnabled == null -> LyricsProvider.defaultEnabled
+            !v2Migrated -> storedEnabled + LyricsProvider.newInV2
+            else -> storedEnabled
+        }
 
         val bands = prefs[Keys.EQUALIZER_BANDS]
             ?.split(",")
@@ -155,7 +199,7 @@ class SettingsDataStore @Inject constructor(
             liveBackground = prefs[Keys.LIVE_BACKGROUND] ?: true,
             blurUnfocusedLyrics = prefs[Keys.BLUR_UNFOCUSED_LYRICS] ?: true,
             prioritizeWordSync = prefs[Keys.PRIORITIZE_WORD_SYNC] ?: true,
-            enabledLyricsProviders = prefs[Keys.ENABLED_LYRICS_PROVIDERS] ?: LyricsProvider.defaultEnabled,
+            enabledLyricsProviders = enabledLyricsProviders,
             lyricsProviderOrder = providerOrder,
             lyricsOffsetMs = prefs[Keys.LYRICS_OFFSET_MS] ?: 0,
             gaplessPlayback = prefs[Keys.GAPLESS_PLAYBACK] ?: true,
@@ -186,7 +230,49 @@ class SettingsDataStore @Inject constructor(
             defaultToAddonSearch = prefs[Keys.DEFAULT_TO_ADDON_SEARCH] ?: false,
             addonTrackLengthToleranceSec = (prefs[Keys.ADDON_LENGTH_TOLERANCE_SEC] ?: 5).coerceIn(1, 20),
             builtInYtMusicEnabled = prefs[Keys.BUILTIN_YT_MUSIC_ENABLED] ?: true,
-            showSpeedDial = prefs[Keys.SHOW_SPEED_DIAL] ?: true
+            hideVideoSongs = prefs[Keys.HIDE_VIDEO_SONGS] ?: false,
+            showSpeedDial = prefs[Keys.SHOW_SPEED_DIAL] ?: true,
+            hideStatusBar = prefs[Keys.HIDE_STATUS_BAR] ?: false,
+            outputPrecisionMode = prefs[Keys.OUTPUT_PRECISION]?.let {
+                runCatching { OutputPrecisionMode.valueOf(it) }.getOrDefault(OutputPrecisionMode.PCM_16)
+            } ?: OutputPrecisionMode.PCM_16,
+            preferUsbDac = prefs[Keys.PREFER_USB_DAC] ?: true,
+            bitPerfectOutput = false,
+            loudnessNormalization = prefs[Keys.LOUDNESS_NORMALIZATION] ?: false,
+            loudnessDisableOnSpeaker = prefs[Keys.LOUDNESS_DISABLE_ON_SPEAKER] ?: true,
+            autoMixMixAlbumTracks = prefs[Keys.AUTOMIX_MIX_ALBUM] ?: true,
+            autoMixArtTransition = prefs[Keys.AUTOMIX_ART_TRANSITION] ?: true,
+            autoMixMiniPlayerArtTransition = prefs[Keys.AUTOMIX_MINI_ART_TRANSITION] ?: true,
+            autoMixPerformanceMode = prefs[Keys.AUTOMIX_PERFORMANCE]?.let {
+                runCatching { AutoMixPerformanceMode.valueOf(it) }.getOrDefault(AutoMixPerformanceMode.BALANCED)
+            } ?: AutoMixPerformanceMode.BALANCED,
+            skipSilence = prefs[Keys.SKIP_SILENCE] ?: false,
+            smartTrackBuffering = prefs[Keys.SMART_TRACK_BUFFERING] ?: false,
+            fadeOutBeforePausing = prefs[Keys.FADE_OUT_BEFORE_PAUSING] ?: true,
+            autoPlayOnBluetoothConnection = prefs[Keys.AUTO_PLAY_BLUETOOTH] ?: false,
+            spatialAudioEnabled = false,
+            downloadQuality = prefs[Keys.DOWNLOAD_QUALITY]?.let {
+                runCatching { DownloadQualityOption.valueOf(it) }.getOrDefault(DownloadQualityOption.LOSSLESS)
+            } ?: DownloadQualityOption.LOSSLESS,
+            downloadOverWifiOnly = prefs[Keys.DOWNLOAD_WIFI_ONLY] ?: false,
+            keepPlaylistsUpdated = prefs[Keys.KEEP_PLAYLISTS_UPDATED] ?: false,
+            downloadLikedSongs = prefs[Keys.DOWNLOAD_LIKED_SONGS] ?: false,
+            localMusicFolders = prefs[Keys.LOCAL_MUSIC_FOLDERS] ?: emptySet(),
+            filterNonMusicAudio = prefs[Keys.FILTER_NON_MUSIC_AUDIO] ?: true,
+            homeSectionOrder = prefs[Keys.HOME_SECTION_ORDER]
+                ?.split(',')
+                ?.map { it.trim() }
+                ?.filter { HomeSectionItem.fromId(it) != null }
+                ?.ifEmpty { HomeSectionItem.defaultOrderIds }
+                ?: HomeSectionItem.defaultOrderIds,
+            hiddenHomeSections = prefs[Keys.HIDDEN_HOME_SECTIONS] ?: emptySet(),
+            replaceMusicVideosWithTracks = prefs[Keys.REPLACE_MV_WITH_TRACKS] ?: true,
+            hideRecents = prefs[Keys.HIDE_RECENTS] ?: false,
+            hideVideosFromHome = prefs[Keys.HIDE_VIDEOS_FROM_HOME] ?: true,
+            hideTopPicks = prefs[Keys.HIDE_TOP_PICKS] ?: false,
+            hideFindYourMood = prefs[Keys.HIDE_FIND_YOUR_MOOD] ?: false,
+            hideCategoryChips = prefs[Keys.HIDE_CATEGORY_CHIPS] ?: false,
+            squareVideoThumbnails = prefs[Keys.SQUARE_VIDEO_THUMBNAILS] ?: false
         )
     }
 
@@ -290,6 +376,7 @@ class SettingsDataStore @Inject constructor(
             prefs[Keys.ENABLED_LYRICS_PROVIDERS] = enabled
             prefs[Keys.LYRICS_PROVIDER_ORDER] = order.joinToString(",")
             prefs[Keys.PRIORITIZE_WORD_SYNC] = prioritizeWordSync
+            prefs[Keys.LYRICS_V2_MIGRATED] = true
         }
     }
 
@@ -431,10 +518,154 @@ class SettingsDataStore @Inject constructor(
         }
     }
 
+    suspend fun setHideVideoSongs(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.HIDE_VIDEO_SONGS] = enabled
+        }
+    }
+
     suspend fun setShowSpeedDial(enabled: Boolean) {
         context.settingsDataStore.edit { prefs ->
             prefs[Keys.SHOW_SPEED_DIAL] = enabled
         }
+    }
+
+    suspend fun setHideStatusBar(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.HIDE_STATUS_BAR] = enabled
+        }
+    }
+
+    suspend fun setOutputPrecisionMode(mode: OutputPrecisionMode) {
+        context.settingsDataStore.edit { prefs -> prefs[Keys.OUTPUT_PRECISION] = mode.name }
+    }
+
+    suspend fun setPreferUsbDac(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs -> prefs[Keys.PREFER_USB_DAC] = enabled }
+    }
+
+    suspend fun setBitPerfectOutput(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs -> prefs[Keys.BIT_PERFECT_OUTPUT] = enabled }
+    }
+
+    suspend fun setLoudnessNormalization(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs -> prefs[Keys.LOUDNESS_NORMALIZATION] = enabled }
+    }
+
+    suspend fun setLoudnessDisableOnSpeaker(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs -> prefs[Keys.LOUDNESS_DISABLE_ON_SPEAKER] = enabled }
+    }
+
+    suspend fun setAutoMixMixAlbumTracks(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs -> prefs[Keys.AUTOMIX_MIX_ALBUM] = enabled }
+    }
+
+    suspend fun setAutoMixArtTransition(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs -> prefs[Keys.AUTOMIX_ART_TRANSITION] = enabled }
+    }
+
+    suspend fun setAutoMixMiniPlayerArtTransition(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs -> prefs[Keys.AUTOMIX_MINI_ART_TRANSITION] = enabled }
+    }
+
+    suspend fun setAutoMixPerformanceMode(mode: AutoMixPerformanceMode) {
+        context.settingsDataStore.edit { prefs -> prefs[Keys.AUTOMIX_PERFORMANCE] = mode.name }
+    }
+
+    suspend fun setSkipSilence(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs -> prefs[Keys.SKIP_SILENCE] = enabled }
+    }
+
+    suspend fun setSmartTrackBuffering(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs -> prefs[Keys.SMART_TRACK_BUFFERING] = enabled }
+    }
+
+    suspend fun setFadeOutBeforePausing(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs -> prefs[Keys.FADE_OUT_BEFORE_PAUSING] = enabled }
+    }
+
+    suspend fun setAutoPlayOnBluetoothConnection(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs -> prefs[Keys.AUTO_PLAY_BLUETOOTH] = enabled }
+    }
+
+    suspend fun setSpatialAudioEnabled(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs -> prefs[Keys.SPATIAL_AUDIO] = enabled }
+    }
+
+    suspend fun setDownloadQuality(quality: DownloadQualityOption) {
+        context.settingsDataStore.edit { prefs -> prefs[Keys.DOWNLOAD_QUALITY] = quality.name }
+    }
+
+    suspend fun setDownloadOverWifiOnly(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs -> prefs[Keys.DOWNLOAD_WIFI_ONLY] = enabled }
+    }
+
+    suspend fun setKeepPlaylistsUpdated(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs -> prefs[Keys.KEEP_PLAYLISTS_UPDATED] = enabled }
+    }
+
+    suspend fun setDownloadLikedSongs(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs -> prefs[Keys.DOWNLOAD_LIKED_SONGS] = enabled }
+    }
+
+    suspend fun setLocalMusicFolders(folders: Set<String>) {
+        context.settingsDataStore.edit { prefs -> prefs[Keys.LOCAL_MUSIC_FOLDERS] = folders }
+    }
+
+    suspend fun toggleLocalMusicFolder(folderPath: String) {
+        context.settingsDataStore.edit { prefs ->
+            val current = prefs[Keys.LOCAL_MUSIC_FOLDERS] ?: emptySet()
+            prefs[Keys.LOCAL_MUSIC_FOLDERS] = if (folderPath in current) current - folderPath else current + folderPath
+        }
+    }
+
+    suspend fun setFilterNonMusicAudio(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs -> prefs[Keys.FILTER_NON_MUSIC_AUDIO] = enabled }
+    }
+
+    suspend fun setHomeSectionOrder(order: List<String>) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.HOME_SECTION_ORDER] = order.joinToString(",")
+        }
+    }
+
+    suspend fun setHiddenHomeSections(hidden: Set<String>) {
+        context.settingsDataStore.edit { prefs -> prefs[Keys.HIDDEN_HOME_SECTIONS] = hidden }
+    }
+
+    suspend fun resetHomeCustomization() {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.HOME_SECTION_ORDER] = HomeSectionItem.defaultOrderIds.joinToString(",")
+            prefs[Keys.HIDDEN_HOME_SECTIONS] = emptySet()
+        }
+    }
+
+    suspend fun setReplaceMusicVideosWithTracks(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs -> prefs[Keys.REPLACE_MV_WITH_TRACKS] = enabled }
+    }
+
+    suspend fun setHideRecents(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs -> prefs[Keys.HIDE_RECENTS] = enabled }
+    }
+
+    suspend fun setHideVideosFromHome(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs -> prefs[Keys.HIDE_VIDEOS_FROM_HOME] = enabled }
+    }
+
+    suspend fun setHideTopPicks(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs -> prefs[Keys.HIDE_TOP_PICKS] = enabled }
+    }
+
+    suspend fun setHideFindYourMood(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs -> prefs[Keys.HIDE_FIND_YOUR_MOOD] = enabled }
+    }
+
+    suspend fun setHideCategoryChips(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs -> prefs[Keys.HIDE_CATEGORY_CHIPS] = enabled }
+    }
+
+    suspend fun setSquareVideoThumbnails(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs -> prefs[Keys.SQUARE_VIDEO_THUMBNAILS] = enabled }
     }
 
     val readAnnouncementIds: Flow<Set<String>> = context.settingsDataStore.data.map { prefs ->

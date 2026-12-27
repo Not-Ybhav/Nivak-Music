@@ -257,7 +257,8 @@ class FuzzySearchEngine<T>(
     companion object {
         private const val MIN_SCORE_THRESHOLD = 22.0
         private val DIACRITICS_REGEX = Regex("\\p{InCombiningDiacriticalMarks}+")
-        private val NON_ALNUM_REGEX = Regex("[^\\p{L}\\p{N}\\s]")
+        // Preserve Unicode combining marks (\p{M}) so Hindi, Punjabi, Tamil, Telugu, etc. vowel signs & halants remain intact!
+        private val NON_ALNUM_REGEX = Regex("[^\\p{L}\\p{M}\\p{N}\\s]")
         private val MULTI_SPACE_REGEX = Regex("\\s+")
 
         /** Collapses repeated consecutive characters so "laalu" == "lalu" and "weeknd" == "weknd". */

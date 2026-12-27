@@ -2,10 +2,14 @@ package com.nivak.player.data.addons
 
 import android.content.Context
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -27,12 +31,21 @@ class AddonRepository @Inject constructor(
     @ApplicationContext private val context: Context
 ) {
     private val addonsFile: File by lazy { File(context.filesDir, "bitchord_addons.json") }
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val _addons = MutableStateFlow<List<BitChordAddon>>(emptyList())
     val addons: StateFlow<List<BitChordAddon>> = _addons.asStateFlow()
 
-    init {
-        _addons.value = loadFromDisk()
+    private val initialLoadJob: Job = ioScope.launch {
+        val loaded = loadFromDisk()
+        if (_addons.value.isEmpty() && loaded.isNotEmpty()) {
+            _addons.value = loaded
+        }
+    }
+
+    suspend fun awaitLoaded(): List<BitChordAddon> {
+        initialLoadJob.join()
+        return _addons.value
     }
 
     /**
@@ -211,6 +224,7 @@ class AddonRepository @Inject constructor(
             manifestless = check.usedSearchProbe
         )
 
+        initialLoadJob.join()
         val current = _addons.value.toMutableList()
         val idx = current.indexOfFirst { it.id == addon.id }
         if (idx >= 0) current[idx] = addon else current.add(addon)
@@ -264,18 +278,21 @@ class AddonRepository @Inject constructor(
         }
 
     suspend fun toggleEnabled(addonId: String, enabled: Boolean) = withContext(Dispatchers.IO) {
+        initialLoadJob.join()
         val updated = _addons.value.map { if (it.id == addonId) it.copy(enabled = enabled) else it }
         _addons.value = updated
         saveToDisk(updated)
     }
 
     suspend fun updateQuality(addonId: String, qualityValue: String) = withContext(Dispatchers.IO) {
+        initialLoadJob.join()
         val updated = _addons.value.map { if (it.id == addonId) it.copy(pickedQuality = qualityValue) else it }
         _addons.value = updated
         saveToDisk(updated)
     }
 
     suspend fun moveAddon(addonId: String, delta: Int) = withContext(Dispatchers.IO) {
+        initialLoadJob.join()
         val list = _addons.value.toMutableList()
         val idx = list.indexOfFirst { it.id == addonId }
         if (idx < 0) return@withContext
@@ -288,6 +305,7 @@ class AddonRepository @Inject constructor(
     }
 
     suspend fun removeAddon(addonId: String) = withContext(Dispatchers.IO) {
+        initialLoadJob.join()
         val updated = _addons.value.filterNot { it.id == addonId }
         _addons.value = updated
         saveToDisk(updated)

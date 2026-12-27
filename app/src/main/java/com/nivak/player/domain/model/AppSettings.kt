@@ -64,6 +64,7 @@ enum class ProgressBarStyle(val displayName: String, val subtitle: String) {
 }
 
 enum class LyricsStyleMode(val displayName: String, val subtitle: String) {
+    APPLE_MUSIC("Apple Music", "Synced syllable sweep, multi-singer & spring motion"),
     MINIMAL("Minimal", "Clean left-aligned word-by-word sweep"),
     CHASE("Chase", "Glowing horizontal timeline with node dots"),
     BUBBLE("Bubble", "Kinetic poster words over rotating disc"),
@@ -72,13 +73,13 @@ enum class LyricsStyleMode(val displayName: String, val subtitle: String) {
 
     companion object {
         fun fromStored(value: String?): LyricsStyleMode {
-            if (value == null) return MINIMAL
+            if (value == null) return APPLE_MUSIC
             return when {
                 value.equals("KINETIC", ignoreCase = true) -> CENTERED
                 value.equals("CLASSIC", ignoreCase = true) -> MINIMAL
                 value.equals("NIVAK_STYLE", ignoreCase = true) -> MINIMAL
                 value.equals("DYNAMIC", ignoreCase = true) -> MINIMAL
-                else -> runCatching { valueOf(value) }.getOrDefault(MINIMAL)
+                else -> runCatching { valueOf(value) }.getOrDefault(APPLE_MUSIC)
             }
         }
     }
@@ -87,6 +88,7 @@ enum class LyricsStyleMode(val displayName: String, val subtitle: String) {
 enum class MusicChangeTransition(val displayName: String) {
     SHATTER("Shatter"),
     COLOR_LOOSE("Color Loose"),
+    APPLE_MUSIC_BLEND("Apple Music Blend"),
     SLIDE("Slide Next (Classic)");
 
     companion object {
@@ -98,22 +100,43 @@ enum class MusicChangeTransition(val displayName: String) {
 }
 
 enum class LyricsProvider(val displayName: String, val tag: String) {
-    BETTER_LYRICS("BetterLyrics", "Word Sync • TTML"),
-    LYRICS_PLUS("LyricsPlus", "Syllable Sync • 6 Mirrors"),
-    LRC_RED("LrcRed", "TTML • High Accuracy"),
-    BETTER_LYRICS_PORTATO("BetterLyrics Portato", "QQ Karaoke Word Sync"),
-    LRCLIB("LRCLIB", "Community Synced & Plain");
+    BETTER_LYRICS("BetterLyrics", "Word Sync • TTML + KuGou"),
+    UNISON("Unison", "TTML & Curated • VideoId + Meta"),
+    BINI_LYRICS("BiniLyrics", "Word Sync • TTML"),
+    LYRICS_PLUS("LyricsPlus", "TTML + Word Sync • 5 Mirrors"),
+    LRC_RED("lrc.red", "ISRC & Search • TTML"),
+    SIMP_MUSIC("SimpMusic", "YT Music Matched Sync"),
+    KUGOU("KuGou", "Synced LRC • Asian & Global"),
+    MEGALOBIZ("Megalobiz", "Community Synced LRC"),
+    BETTER_LYRICS_PORTATO("Portato", "QQ Karaoke Word Sync"),
+    LRCLIB("LRCLIB", "Community Synced & Plain"),
+    GENIUS("Genius", "Lyrics Search • Plain Text");
 
     companion object {
         val defaultOrder: List<LyricsProvider> = listOf(
             BETTER_LYRICS,
+            UNISON,
+            BINI_LYRICS,
             LYRICS_PLUS,
             LRC_RED,
+            SIMP_MUSIC,
+            KUGOU,
+            MEGALOBIZ,
             BETTER_LYRICS_PORTATO,
-            LRCLIB
+            LRCLIB,
+            GENIUS
         )
 
         val defaultEnabled: Set<String> = defaultOrder.map { it.name }.toSet()
+
+        val newInV2: Set<String> = setOf(
+            UNISON.name,
+            BINI_LYRICS.name,
+            SIMP_MUSIC.name,
+            KUGOU.name,
+            MEGALOBIZ.name,
+            GENIUS.name
+        )
     }
 }
 
@@ -121,6 +144,43 @@ enum class AutoMixStyle(val displayName: String, val description: String, val de
     SMOOTH_BLEND("Smooth Blend", "Equal-power S-curve crossfade", 6),
     CLUB_SWEEP("Club Sweep", "Extended seamless DJ transition", 9),
     QUICK_CUT("Quick Cut", "Tight, punchy track changeover", 3)
+}
+
+enum class OutputPrecisionMode(val displayName: String) {
+    PCM_16("16-bit PCM"),
+    FLOAT_32("32-bit float")
+}
+
+enum class AutoMixPerformanceMode(
+    val displayName: String,
+    val description: String,
+    val threads: Int
+) {
+    EFFICIENT("Efficient", "1 thread • lowest heat and battery use • analysis may take longer", 1),
+    BALANCED("Balanced", "2 threads • recommended balance of speed, heat and battery", 2),
+    PERFORMANCE("Performance", "4 threads • fastest analysis • higher heat and battery use", 4)
+}
+
+enum class DownloadQualityOption(val displayName: String, val subtitle: String) {
+    LOSSLESS("Lossless", "FLAC / Hi-Res studio quality when available"),
+    HIGH("High", "Up to 320 kbps AAC / Opus"),
+    NORMAL("Normal", "Up to 128 kbps • saves mobile storage")
+}
+
+enum class HomeSectionItem(val id: String, val title: String) {
+    TOP_PICKS("TOP_PICKS", "Top Picks"),
+    RECENTS("RECENTS", "Recents"),
+    FIND_YOUR_MOOD("FIND_YOUR_MOOD", "Find Your Mood"),
+    ALBUMS_SINGLES("ALBUMS_SINGLES", "Albums & singles"),
+    SONG_MIXES("SONG_MIXES", "Song mixes"),
+    LISTEN_AGAIN("LISTEN_AGAIN", "Listen again"),
+    COVERS_REMIXES("COVERS_REMIXES", "Covers and remixes");
+
+    companion object {
+        val defaultOrderIds: List<String> = entries.map { it.id }
+
+        fun fromId(id: String): HomeSectionItem? = entries.firstOrNull { it.id == id }
+    }
 }
 
 enum class LibraryFilter {
@@ -148,7 +208,7 @@ data class AppSettings(
     val themeMode: AppThemeMode = AppThemeMode.DARK,
     val colorProfile: ColorProfile = ColorProfile.CHROME,
     val playerTheme: PlayerThemeStyle = PlayerThemeStyle.IMMERSIVE,
-    val lyricsStyle: LyricsStyleMode = LyricsStyleMode.MINIMAL,
+    val lyricsStyle: LyricsStyleMode = LyricsStyleMode.APPLE_MUSIC,
     val lyricsBackgroundMode: LyricsBackgroundMode = LyricsBackgroundMode.ANIMATED_GRADIENT,
     val progressBarStyle: ProgressBarStyle = ProgressBarStyle.WAVY,
     val musicChangeTransition: MusicChangeTransition = MusicChangeTransition.SHATTER,
@@ -195,7 +255,42 @@ data class AppSettings(
     val defaultToAddonSearch: Boolean = false,
     val addonTrackLengthToleranceSec: Int = 5,
     val builtInYtMusicEnabled: Boolean = true,
-    val showSpeedDial: Boolean = true
+    val hideVideoSongs: Boolean = false,
+    val showSpeedDial: Boolean = true,
+    val hideStatusBar: Boolean = false,
+    // Audio & Playback engine preferences (BitChord parity)
+    val outputPrecisionMode: OutputPrecisionMode = OutputPrecisionMode.PCM_16,
+    val preferUsbDac: Boolean = true,
+    val bitPerfectOutput: Boolean = false,
+    val loudnessNormalization: Boolean = false,
+    val loudnessDisableOnSpeaker: Boolean = true,
+    val autoMixMixAlbumTracks: Boolean = true,
+    val autoMixArtTransition: Boolean = true,
+    val autoMixMiniPlayerArtTransition: Boolean = true,
+    val autoMixPerformanceMode: AutoMixPerformanceMode = AutoMixPerformanceMode.BALANCED,
+    val skipSilence: Boolean = false,
+    val smartTrackBuffering: Boolean = false,
+    val fadeOutBeforePausing: Boolean = true,
+    val autoPlayOnBluetoothConnection: Boolean = false,
+    val spatialAudioEnabled: Boolean = false,
+    // Downloads settings
+    val downloadQuality: DownloadQualityOption = DownloadQualityOption.LOSSLESS,
+    val downloadOverWifiOnly: Boolean = false,
+    val keepPlaylistsUpdated: Boolean = false,
+    val downloadLikedSongs: Boolean = false,
+    // Local music settings
+    val localMusicFolders: Set<String> = emptySet(),
+    val filterNonMusicAudio: Boolean = true,
+    // Content Preferences & Home Customization
+    val homeSectionOrder: List<String> = HomeSectionItem.defaultOrderIds,
+    val hiddenHomeSections: Set<String> = emptySet(),
+    val replaceMusicVideosWithTracks: Boolean = true,
+    val hideRecents: Boolean = false,
+    val hideVideosFromHome: Boolean = true,
+    val hideTopPicks: Boolean = false,
+    val hideFindYourMood: Boolean = false,
+    val hideCategoryChips: Boolean = false,
+    val squareVideoThumbnails: Boolean = false
 )
 
 data class SleepTimerState(
@@ -220,6 +315,12 @@ data class AudioPipelineTelemetry(
     val audioSessionId: Int = 0
 )
 
+data class PlaybackPositionState(
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val positionUpdatedAtMs: Long = 0L
+)
+
 data class PlaybackUiState(
     val currentSong: Song? = null,
     val queue: List<Song> = emptyList(),
@@ -239,6 +340,7 @@ data class PlaybackUiState(
     val sleepTimer: SleepTimerState = SleepTimerState(),
     val audioPipeline: AudioPipelineTelemetry = AudioPipelineTelemetry(),
     val preferredOutputDeviceId: Int? = null,
+    val bestPartPositionMs: Long? = null,
     val originalThumbnailSongIds: Set<Long> = emptySet(),
     val statusMessage: String? = null
 )

@@ -106,6 +106,15 @@ fun TransitioningArtworkStage(
                 artworkContent = artworkContent
             )
         }
+        MusicChangeTransition.APPLE_MUSIC_BLEND -> {
+            AppleMusicBlendTransitionHost(
+                song = song,
+                transitionNonce = transitionNonce,
+                shape = shape,
+                modifier = modifier,
+                artworkContent = artworkContent
+            )
+        }
         MusicChangeTransition.SLIDE -> {
             val slideEase = remember { CubicBezierEasing(0.24f, 0.0f, 0.14f, 1.0f) }
             AnimatedContent(
@@ -1395,6 +1404,79 @@ private fun ColorLooseTransitionHost(
                     }
                 }
             }
+        }
+    }
+}
+
+/**
+ * Apple Music-style slow, calming track transition (`video_2026-12-27_19-00-40.mp4`):
+ * Both covers stay composed on GPU layers with a velvety 1350ms cubic-bezier dissolve,
+ * gentle outgoing settle-out (1.0 -> 0.965), and incoming breath-in (1.03 -> 1.0),
+ * ensuring zero sudden flash or frame drop when skipping or AutoMixing.
+ */
+@Composable
+private fun AppleMusicBlendTransitionHost(
+    song: Song,
+    transitionNonce: Long,
+    shape: Shape,
+    modifier: Modifier = Modifier,
+    artworkContent: @Composable (Song) -> Unit
+) {
+    var activeSong by remember { mutableStateOf(song) }
+    var outgoingSong by remember { mutableStateOf<Song?>(null) }
+    var lastHandledNonce by remember { mutableStateOf(transitionNonce) }
+    val blendProgress = remember { Animatable(1f) }
+    val blendEase = remember { CubicBezierEasing(0.22f, 0.0f, 0.12f, 1.0f) }
+
+    LaunchedEffect(song.id, transitionNonce) {
+        if (song.id == activeSong.id && transitionNonce == lastHandledNonce) return@LaunchedEffect
+        lastHandledNonce = transitionNonce
+        if (song.id == activeSong.id) {
+            activeSong = song
+            return@LaunchedEffect
+        }
+        outgoingSong = activeSong
+        activeSong = song
+        blendProgress.snapTo(0f)
+        blendProgress.animateTo(
+            targetValue = 1f,
+            animationSpec = tween(durationMillis = 1350, easing = blendEase)
+        )
+        outgoingSong = null
+    }
+
+    val p = blendProgress.value.coerceIn(0f, 1f)
+    val prev = outgoingSong
+
+    Box(modifier = modifier.clip(shape)) {
+        if (prev != null && p < 0.995f) {
+            val outAlpha = (1f - (p * 1.06f).coerceIn(0f, 1f))
+            val outScale = 1f - 0.035f * p
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        alpha = outAlpha
+                        scaleX = outScale
+                        scaleY = outScale
+                    }
+            ) {
+                artworkContent(prev)
+            }
+        }
+
+        val inAlpha = if (prev != null) ((p - 0.06f) / 0.94f).coerceIn(0f, 1f) else 1f
+        val inScale = if (prev != null) (1.032f - 0.032f * p) else 1f
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    alpha = inAlpha
+                    scaleX = inScale
+                    scaleY = inScale
+                }
+        ) {
+            artworkContent(activeSong)
         }
     }
 }

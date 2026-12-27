@@ -135,8 +135,7 @@ class UpdatesAndAnnouncementsRepository @Inject constructor(
                 currentVersionName = BuildConfig.VERSION_NAME,
                 currentVersionCode = BuildConfig.VERSION_CODE.toLong()
             )
-            val prevSelectedName = _updateState.value.selectedAsset?.name
-            val selected = parsed.assets.firstOrNull { it.name == prevSelectedName } ?: parsed.matchedAsset
+            val selected = parsed.matchedAsset
 
             _updateState.value = _updateState.value.copy(
                 isChecking = false,
@@ -407,6 +406,8 @@ class UpdatesAndAnnouncementsRepository @Inject constructor(
         const val EXTRA_OPEN_ANNOUNCEMENTS = "extra_open_announcements"
         const val REPO_OWNER = "Not-Ybhav"
         const val REPO_NAME = "Nivak-Music"
+        const val RELEASES_HTML_URL =
+            "https://github.com/$REPO_OWNER/$REPO_NAME/releases"
         const val RELEASES_LATEST_API_URL =
             "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/releases/latest"
         const val ANNOUNCEMENTS_RAW_URL =

@@ -38,6 +38,7 @@ import coil.compose.AsyncImage
 import coil.imageLoader
 import coil.request.ImageRequest
 import coil.request.SuccessResult
+import coil.size.Precision
 import com.nivak.player.ui.theme.rememberIsAppStarted
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -124,15 +125,25 @@ fun AlbumArt(
     iconSize: Dp = 28.dp,
     contentDescription: String? = null,
     crossfade: Boolean = true,
+    maxSizePx: Int = 384,
     useRotatingDiscFallback: Boolean = false,
     isPlaying: Boolean = true
 ) {
     val context = LocalContext.current
+    val resolvedUri = remember(artworkUri) {
+        com.nivak.player.data.addons.BitChordParser.upgradeArtworkUrl(artworkUri) ?: artworkUri
+    }
     val fallback = remember(seed) { fallbackGradientColors(seed) }
-    var loadFailed by remember(artworkUri) { mutableStateOf(artworkUri.isNullOrBlank()) }
-    val imageRequest = remember(context, artworkUri, crossfade) {
+    var loadFailed by remember(resolvedUri) { mutableStateOf(resolvedUri.isNullOrBlank()) }
+    val imageRequest = remember(context, resolvedUri, crossfade, maxSizePx) {
         ImageRequest.Builder(context)
-            .data(artworkUri)
+            .data(resolvedUri)
+            .apply {
+                if (maxSizePx > 0) {
+                    size(maxSizePx)
+                    precision(Precision.INEXACT)
+                }
+            }
             .crossfade(crossfade)
             .build()
     }
@@ -143,7 +154,7 @@ fun AlbumArt(
             .background(Brush.linearGradient(fallback)),
         contentAlignment = Alignment.Center
     ) {
-        if (!loadFailed && !artworkUri.isNullOrBlank()) {
+        if (!loadFailed && !resolvedUri.isNullOrBlank()) {
             AsyncImage(
                 model = imageRequest,
                 contentDescription = contentDescription,

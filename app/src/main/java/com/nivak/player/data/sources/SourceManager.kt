@@ -21,12 +21,13 @@ class SourceManager @Inject constructor(
 
     suspend fun searchBuiltIn(
         query: String,
-        filter: OnlineSearchFilter = OnlineSearchFilter.ALL
+        filter: OnlineSearchFilter = OnlineSearchFilter.ALL,
+        hideVideoSongs: Boolean = false
     ): Result<MusicSearchResult> {
         if (!isBuiltInYouTubeEnabled()) {
             return Result.failure(MusicSourceException.Disabled(youTubeMusicSource.displayName))
         }
-        return youTubeMusicSource.search(query, filter)
+        return youTubeMusicSource.search(query, filter, hideVideoSongs)
     }
 
     suspend fun getTrackDetails(trackId: String): Result<MusicTrackDetails> {
@@ -50,9 +51,13 @@ class SourceManager @Inject constructor(
         youTubeMusicSource.invalidateStream(trackId)
     }
 
-    suspend fun resolveUpNext(trackId: String): List<YtMusicItem> {
-        if (!isBuiltInYouTubeEnabled()) return emptyList()
-        return youTubeMusicSource.resolveUpNext(trackId)
+    suspend fun resolveUpNext(
+        trackId: String,
+        playlistId: String? = null,
+        continuationToken: String? = null
+    ): com.nivak.player.data.ytmusic.YtMusicWatchQueueResult {
+        if (!isBuiltInYouTubeEnabled()) return com.nivak.player.data.ytmusic.YtMusicWatchQueueResult()
+        return youTubeMusicSource.resolveUpNext(trackId, playlistId, continuationToken)
     }
 
     companion object {

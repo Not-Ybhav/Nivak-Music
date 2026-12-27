@@ -23,6 +23,18 @@ object AudioFileActions {
         )
     }
 
+    fun shareUrl(context: Context, title: String, url: String) {
+        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, title)
+            putExtra(Intent.EXTRA_TEXT, url)
+        }
+        context.startActivity(
+            Intent.createChooser(shareIntent, "Share \"$title\"")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+    }
+
     /**
      * Attempts to set the track as the default ringtone.
      * Returns true on success, or false if WRITE_SETTINGS permission must be granted by the user.

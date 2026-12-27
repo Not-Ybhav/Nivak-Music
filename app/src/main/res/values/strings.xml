@@ -2,4 +2,40 @@
     <string name="app_name">Nivak</string>
     <string name="notification_channel_name">Playback</string>
     <string name="notification_channel_desc">Controls for currently playing music</string>
+
+    <!-- Widget names & labels -->
+    <string name="widget_no_track_playing">Nothing playing</string>
+    <string name="widget_tap_to_open">Tap to open Nivak</string>
+    <string name="widget_unknown_artist">Unknown Artist</string>
+    <string name="widget_now_playing">Now Playing</string>
+    <string name="widget_play">Play</string>
+    <string name="widget_pause">Pause</string>
+    <string name="widget_open">Open</string>
+    <string name="widget_next">Next</string>
+    <string name="widget_previous">Previous</string>
+    <string name="widget_recently_played">Recently played</string>
+    <string name="widget_up_next">Up next</string>
+    <string name="widget_last_30_days">Last 30 days</string>
+    <string name="widget_insights_title">Listening insights</string>
+    <string name="widget_listening_time_label">Listening time</string>
+    <string name="widget_plays_label">Plays</string>
+    <string name="widget_recent_tracks_empty">No recently played tracks yet</string>
+    <string name="widget_up_next_empty">Nothing queued next</string>
+    <string name="widget_top_artists_title">Top artists</string>
+    <string name="widget_top_genres_title">Top genres</string>
+    <string name="widget_recommendations_title">Quick picks</string>
+    <string name="widget_empty_insights">Start listening to build your insights</string>
+
+    <string name="widget_label_album_art">Nivak • Album Art</string>
+    <string name="widget_label_mini_player">Nivak • Mini Player</string>
+    <string name="widget_label_music_bar">Nivak • Music Bar</string>
+    <string name="widget_label_capsule">Nivak • Playback Capsule</string>
+    <string name="widget_label_command">Nivak • Playback Command</string>
+    <string name="widget_label_deck">Nivak • Vinyl Deck</string>
+    <string name="widget_label_spotlight">Nivak • Spotlight Cover</string>
+    <string name="widget_label_now_playing_card">Nivak • Now Playing Card</string>
+    <string name="widget_label_artwork_split">Nivak • Arch Cover</string>
+    <string name="widget_label_recent">Nivak • Recently Played</string>
+    <string name="widget_label_up_next">Nivak • Up Next Queue</string>
+    <string name="widget_label_insights">Nivak • Listening Insights</string>
 </resources>

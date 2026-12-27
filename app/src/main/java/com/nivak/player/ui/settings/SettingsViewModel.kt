@@ -21,14 +21,19 @@ import com.nivak.player.data.streaming.TelegramResult
 import com.nivak.player.data.streaming.TelegramValidation
 import com.nivak.player.domain.model.AppSettings
 import com.nivak.player.domain.model.AppThemeMode
+import com.nivak.player.domain.model.AudioPipelineTelemetry
+import com.nivak.player.domain.model.AutoMixPerformanceMode
 import com.nivak.player.domain.model.AutoMixStyle
 import com.nivak.player.domain.model.ColorProfile
+import com.nivak.player.domain.model.DownloadQualityOption
 import com.nivak.player.domain.model.EqualizerInfo
 import com.nivak.player.domain.model.FolderItem
 import com.nivak.player.domain.model.LyricsStyleMode
 import com.nivak.player.domain.model.MusicChangeTransition
+import com.nivak.player.domain.model.OutputPrecisionMode
 import com.nivak.player.domain.model.PlayerThemeStyle
 import com.nivak.player.domain.model.ScanProgress
+import com.nivak.player.player.AudioPipelineStateHolder
 import com.nivak.player.player.PlaybackController
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -58,8 +63,13 @@ class SettingsViewModel @Inject constructor(
     private val tdLibManager: TdLibManager,
     private val telegramPlaylistStore: TelegramPlaylistStore,
     private val spotifyCanvasRepository: SpotifyCanvasRepository,
-    private val updatesRepo: UpdatesAndAnnouncementsRepository
+    private val updatesRepo: UpdatesAndAnnouncementsRepository,
+    private val audioPipelineStateHolder: AudioPipelineStateHolder
 ) : ViewModel() {
+
+    val audioPipelineTelemetry: StateFlow<AudioPipelineTelemetry> = audioPipelineStateHolder.telemetry
+    val activeRouteLabel: StateFlow<String> = audioPipelineStateHolder.activeRouteLabel
+    val floatOutputConfigured: StateFlow<Boolean> = audioPipelineStateHolder.floatOutputConfigured
 
     val updateUiState: StateFlow<UpdateUiState> = updatesRepo.updateUiState
     val announcementsUiState: StateFlow<AnnouncementsUiState> = updatesRepo.announcementsUiState
@@ -394,6 +404,24 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
+    fun setHideStatusBar(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsDataStore.setHideStatusBar(enabled)
+            playbackController.showStatusMessage(
+                if (enabled) "Status bar hidden in player & collection views" else "Status bar always visible"
+            )
+        }
+    }
+
+    fun setHideVideoSongs(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsDataStore.setHideVideoSongs(enabled)
+            playbackController.showStatusMessage(
+                if (enabled) "Hiding video songs across YouTube Music" else "Showing all tracks including videos"
+            )
+        }
+    }
+
     fun clearLyricsCache() {
         viewModelScope.launch {
             val count = lyricsRepository.clearLyricsCache()
@@ -598,6 +626,149 @@ class SettingsViewModel @Inject constructor(
             _telegramUiState.value = TelegramStreamUiState(statusText = "Signed out and credentials cleared.")
             playbackController.showStatusMessage("Signed out of Telegram")
         }
+    }
+
+    // BitChord Audio, Playback, Downloads, Local Music, and Content Preferences setters
+    fun setOutputPrecisionMode(mode: OutputPrecisionMode) {
+        viewModelScope.launch {
+            settingsDataStore.setOutputPrecisionMode(mode)
+            playbackController.showStatusMessage("Output precision: ${mode.displayName}")
+        }
+    }
+
+    fun setPreferUsbDac(enabled: Boolean) {
+        viewModelScope.launch { settingsDataStore.setPreferUsbDac(enabled) }
+    }
+
+    fun setBitPerfectOutput(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsDataStore.setBitPerfectOutput(enabled)
+            playbackController.showStatusMessage(if (enabled) "Bit-perfect USB DAC enabled" else "Bit-perfect output off")
+        }
+    }
+
+    fun setLoudnessNormalization(enabled: Boolean) {
+        viewModelScope.launch { settingsDataStore.setLoudnessNormalization(enabled) }
+    }
+
+    fun setLoudnessDisableOnSpeaker(enabled: Boolean) {
+        viewModelScope.launch { settingsDataStore.setLoudnessDisableOnSpeaker(enabled) }
+    }
+
+    fun setAutoMixMixAlbumTracks(enabled: Boolean) {
+        viewModelScope.launch { settingsDataStore.setAutoMixMixAlbumTracks(enabled) }
+    }
+
+    fun setAutoMixArtTransition(enabled: Boolean) {
+        viewModelScope.launch { settingsDataStore.setAutoMixArtTransition(enabled) }
+    }
+
+    fun setAutoMixMiniPlayerArtTransition(enabled: Boolean) {
+        viewModelScope.launch { settingsDataStore.setAutoMixMiniPlayerArtTransition(enabled) }
+    }
+
+    fun setAutoMixPerformanceMode(mode: AutoMixPerformanceMode) {
+        viewModelScope.launch {
+            settingsDataStore.setAutoMixPerformanceMode(mode)
+            playbackController.showStatusMessage("Automix performance: ${mode.displayName}")
+        }
+    }
+
+    fun setSkipSilence(enabled: Boolean) {
+        viewModelScope.launch { settingsDataStore.setSkipSilence(enabled) }
+    }
+
+    fun setSmartTrackBuffering(enabled: Boolean) {
+        viewModelScope.launch { settingsDataStore.setSmartTrackBuffering(enabled) }
+    }
+
+    fun setFadeOutBeforePausing(enabled: Boolean) {
+        viewModelScope.launch { settingsDataStore.setFadeOutBeforePausing(enabled) }
+    }
+
+    fun setAutoPlayOnBluetoothConnection(enabled: Boolean) {
+        viewModelScope.launch { settingsDataStore.setAutoPlayOnBluetoothConnection(enabled) }
+    }
+
+    fun setSpatialAudioEnabled(enabled: Boolean) {
+        viewModelScope.launch { settingsDataStore.setSpatialAudioEnabled(enabled) }
+    }
+
+    fun setDownloadQuality(quality: DownloadQualityOption) {
+        viewModelScope.launch {
+            settingsDataStore.setDownloadQuality(quality)
+            playbackController.showStatusMessage("Download quality: ${quality.displayName}")
+        }
+    }
+
+    fun setDownloadOverWifiOnly(enabled: Boolean) {
+        viewModelScope.launch { settingsDataStore.setDownloadOverWifiOnly(enabled) }
+    }
+
+    fun setKeepPlaylistsUpdated(enabled: Boolean) {
+        viewModelScope.launch { settingsDataStore.setKeepPlaylistsUpdated(enabled) }
+    }
+
+    fun setDownloadLikedSongs(enabled: Boolean) {
+        viewModelScope.launch { settingsDataStore.setDownloadLikedSongs(enabled) }
+    }
+
+    fun toggleLocalMusicFolder(path: String) {
+        viewModelScope.launch { settingsDataStore.toggleLocalMusicFolder(path) }
+    }
+
+    fun clearLocalMusicFolders() {
+        viewModelScope.launch { settingsDataStore.setLocalMusicFolders(emptySet()) }
+    }
+
+    fun setFilterNonMusicAudio(enabled: Boolean) {
+        viewModelScope.launch { settingsDataStore.setFilterNonMusicAudio(enabled) }
+    }
+
+    fun saveHomeCustomization(order: List<String>, hidden: Set<String>) {
+        viewModelScope.launch {
+            settingsDataStore.setHomeSectionOrder(order)
+            settingsDataStore.setHiddenHomeSections(hidden)
+            playbackController.showStatusMessage("Home layout updated")
+        }
+    }
+
+    fun resetHomeCustomization() {
+        viewModelScope.launch {
+            settingsDataStore.resetHomeCustomization()
+            playbackController.showStatusMessage("Home layout reset to default")
+        }
+    }
+
+    fun setReplaceMusicVideosWithTracks(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsDataStore.setReplaceMusicVideosWithTracks(enabled)
+            settingsDataStore.setHideVideoSongs(enabled)
+        }
+    }
+
+    fun setHideRecents(enabled: Boolean) {
+        viewModelScope.launch { settingsDataStore.setHideRecents(enabled) }
+    }
+
+    fun setHideVideosFromHome(enabled: Boolean) {
+        viewModelScope.launch { settingsDataStore.setHideVideosFromHome(enabled) }
+    }
+
+    fun setHideTopPicks(enabled: Boolean) {
+        viewModelScope.launch { settingsDataStore.setHideTopPicks(enabled) }
+    }
+
+    fun setHideFindYourMood(enabled: Boolean) {
+        viewModelScope.launch { settingsDataStore.setHideFindYourMood(enabled) }
+    }
+
+    fun setHideCategoryChips(enabled: Boolean) {
+        viewModelScope.launch { settingsDataStore.setHideCategoryChips(enabled) }
+    }
+
+    fun setSquareVideoThumbnails(enabled: Boolean) {
+        viewModelScope.launch { settingsDataStore.setSquareVideoThumbnails(enabled) }
     }
 }
 

@@ -1,5 +1,6 @@
 package com.nivak.player.ui.components
 
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
@@ -39,7 +40,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -51,18 +54,18 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
+import com.nivak.player.ui.theme.LocalPrefersReducedMotion
+import com.nivak.player.ui.theme.NivakMotion
 import com.nivak.player.ui.theme.NivakThemeTokens
 import com.nivak.player.ui.theme.pressableScale
 import kotlinx.coroutines.launch
 
-private val BouncePopOpenSpring = spring<Float>(dampingRatio = 0.56f, stiffness = 310f)
-private val CloseAnticipationEase = CubicBezierEasing(0.28f, 0.0f, 0.22f, 1.0f)
-private val CloseAbsorbEase = CubicBezierEasing(0.55f, 0.0f, 0.92f, 0.30f)
+private val CloseAbsorbEase = CubicBezierEasing(0.45f, 0.0f, 0.85f, 0.25f)
 
 /**
- * In-tree frosted glass overlay card that pops bouncily OUT from [anchorInRoot] (the triggering
- * icon's screen center) when opening, and bounces once slightly outward before getting absorbed
- * straight back INTO that exact icon when closing!
+ * In-tree frosted smoked-glass overlay card that pops gently OUT from [anchorInRoot]
+ * and smoothly returns on dismiss, respecting system reduced motion.
  */
 @Composable
 fun GlassOverlayCard(
@@ -77,29 +80,32 @@ fun GlassOverlayCard(
     content: @Composable ColumnScope.(dismissAnimated: () -> Unit) -> Unit
 ) {
     val tokens = NivakThemeTokens.colors
+    val prefersReducedMotion = LocalPrefersReducedMotion.current
     val scope = rememberCoroutineScope()
     val progress = remember { Animatable(0f) }
     var isClosing by remember { mutableStateOf(false) }
     var cardCenterInRoot by remember { mutableStateOf<Offset?>(null) }
 
-    LaunchedEffect(Unit) {
-        progress.animateTo(targetValue = 1f, animationSpec = BouncePopOpenSpring)
+    LaunchedEffect(prefersReducedMotion) {
+        if (prefersReducedMotion) {
+            progress.snapTo(1f)
+        } else {
+            progress.animateTo(targetValue = 1f, animationSpec = NivakMotion.MenuSpring)
+        }
     }
 
     val dismissAnimated: () -> Unit = {
         if (!isClosing) {
             isClosing = true
             scope.launch {
-                // Step 1: Crisp outward anticipation bounce
-                progress.animateTo(
-                    targetValue = 1.08f,
-                    animationSpec = tween(durationMillis = 95, easing = CloseAnticipationEase)
-                )
-                // Step 2: Elastic absorb straight back into the originating icon
-                progress.animateTo(
-                    targetValue = 0f,
-                    animationSpec = tween(durationMillis = 240, easing = CloseAbsorbEase)
-                )
+                if (prefersReducedMotion) {
+                    progress.animateTo(targetValue = 0f, animationSpec = tween(90))
+                } else {
+                    progress.animateTo(
+                        targetValue = 0f,
+                        animationSpec = tween(durationMillis = NivakMotion.MenuMs, easing = CloseAbsorbEase)
+                    )
+                }
                 onDismiss()
             }
         }
@@ -109,21 +115,24 @@ fun GlassOverlayCard(
 
     val rawP = progress.value
     val dimP = rawP.coerceIn(0f, 1f)
-    val scale = (0.06f + 0.94f * rawP).coerceAtLeast(0.02f)
-    val cardAlpha = (rawP / 0.28f).coerceIn(0f, 1f)
+    val scale = if (prefersReducedMotion) 1f else (0.14f + 0.86f * rawP).coerceAtLeast(0.04f)
+    val cardAlpha = (rawP / 0.24f).coerceIn(0f, 1f)
+    val contentAlpha = ((rawP - 0.14f) / 0.68f).coerceIn(0f, 1f)
 
     val anchor = anchorInRoot
     val center = cardCenterInRoot
     val deltaX = if (anchor != null && center != null) anchor.x - center.x else 0f
     val deltaY = if (anchor != null && center != null) anchor.y - center.y else 120f
-    val travelFactor = (1f - rawP).coerceIn(-0.18f, 1f)
+    val travelFactor = (1f - rawP).coerceIn(-0.14f, 1f)
 
-    val shape = RoundedCornerShape(28.dp)
-    val baseFill = if (tokens.isDark) Color(0xFF282D38).copy(alpha = 0.74f) else Color(0xFFF6F8FC).copy(alpha = 0.92f)
-    val sheenTop = if (tokens.isDark) Color.White.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.96f)
-    val sheenBot = if (tokens.isDark) Color.White.copy(alpha = 0.05f) else Color.White.copy(alpha = 0.74f)
-    val rimTop = if (tokens.isDark) Color.White.copy(alpha = 0.44f) else Color.White
-    val rimBot = if (tokens.isDark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.08f)
+    // Smoothly morph corners from rounded pill (~52dp) near the icon into crisp 28dp menu card
+    val dynamicCorner = (52f + (28f - 52f) * dimP).coerceIn(22f, 52f).dp
+    val shape = RoundedCornerShape(dynamicCorner)
+    val baseFill = if (tokens.isDark) Color(0xFF1F2126).copy(alpha = 0.72f) else Color(0xFFF6F8FC).copy(alpha = 0.90f)
+    val sheenTop = if (tokens.isDark) Color.White.copy(alpha = 0.15f) else Color.White.copy(alpha = 0.95f)
+    val sheenBot = if (tokens.isDark) Color.White.copy(alpha = 0.03f) else Color.White.copy(alpha = 0.70f)
+    val rimTop = if (tokens.isDark) Color.White.copy(alpha = 0.34f) else Color.White
+    val rimBot = if (tokens.isDark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.08f)
 
     val fgPrimary = if (tokens.isDark) Color.White else Color(0xFF111318)
     val fgSecondary = if (tokens.isDark) Color.White.copy(alpha = 0.72f) else Color(0xFF4B5260)
@@ -132,7 +141,8 @@ fun GlassOverlayCard(
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = (if (tokens.isDark) 0.42f else 0.24f) * dimP))
+            .zIndex(24f)
+            .background(Color.Black.copy(alpha = (if (tokens.isDark) 0.38f else 0.22f) * dimP))
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -162,6 +172,7 @@ fun GlassOverlayCard(
                     scaleY = scale
                     this.alpha = cardAlpha
                 }
+                .shadow(24.dp * dimP, shape, spotColor = Color.Black.copy(alpha = 0.48f), ambientColor = Color.Black.copy(alpha = 0.36f))
                 .clip(shape)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
@@ -175,7 +186,7 @@ fun GlassOverlayCard(
                     .background(baseFill, shape)
                     .background(Brush.verticalGradient(listOf(sheenTop, sheenBot)), shape)
                     .border(
-                        width = 1.dp,
+                        width = 0.9.dp,
                         brush = Brush.verticalGradient(listOf(rimTop, rimBot)),
                         shape = shape
                     )
@@ -184,6 +195,7 @@ fun GlassOverlayCard(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .alpha(contentAlpha)
                     .padding(horizontal = 18.dp, vertical = 20.dp)
             ) {
                 if (centeredHeader) {

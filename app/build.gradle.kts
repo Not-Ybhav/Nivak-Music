@@ -103,6 +103,16 @@ android {
         }
     }
 
+    applicationVariants.all {
+        outputs.all {
+            val out = this as com.android.build.gradle.internal.api.BaseVariantOutputImpl
+            val abi = out.filters.firstOrNull {
+                it.filterType == "ABI"
+            }?.identifier ?: "universal"
+            out.outputFileName = "Nivak-$abi.apk"
+        }
+    }
+
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
@@ -111,6 +121,9 @@ android {
 
     testOptions {
         unitTests.isReturnDefaultValues = true
+        unitTests.all {
+            it.systemProperty("liveNetworkTests", System.getProperty("liveNetworkTests", "false"))
+        }
     }
 
     lint {
@@ -125,6 +138,7 @@ ksp {
 
 dependencies {
     implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.profileinstaller)
     implementation(libs.androidx.appcompat)
     implementation(libs.androidx.documentfile)
     implementation(libs.androidx.lifecycle.runtime.ktx)
@@ -169,6 +183,11 @@ dependencies {
     implementation(libs.coil.compose)
     implementation(libs.androidx.palette.ktx)
 
+    // Home screen widgets (Jetpack Glance + rounded shapes)
+    implementation(libs.androidx.glance.appwidget)
+    implementation(libs.androidx.glance.material3)
+    implementation(libs.androidx.graphics.shapes)
+
     // Built-in YouTube Music source (NewPipeExtractor + OkHttp)
     implementation(libs.newpipe.extractor)
     implementation(libs.okhttp)
@@ -184,4 +203,5 @@ dependencies {
     testImplementation(libs.junit)
     testImplementation(libs.truth)
     testImplementation(libs.kotlinx.coroutines.test)
+    testImplementation("org.json:json:20240303")
 }

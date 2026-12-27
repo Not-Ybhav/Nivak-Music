@@ -15,7 +15,8 @@ interface MusicSource {
 
     suspend fun search(
         query: String,
-        filter: OnlineSearchFilter = OnlineSearchFilter.ALL
+        filter: OnlineSearchFilter = OnlineSearchFilter.ALL,
+        hideVideoSongs: Boolean = false
     ): Result<MusicSearchResult>
 
     suspend fun getTrackDetails(trackId: String): Result<MusicTrackDetails>
@@ -27,7 +28,12 @@ interface MusicSource {
 
     fun invalidateStream(trackId: String)
 
-    suspend fun resolveUpNext(trackId: String): List<YtMusicItem> = emptyList()
+    suspend fun resolveUpNext(
+        trackId: String,
+        playlistId: String? = null,
+        continuationToken: String? = null
+    ): com.nivak.player.data.ytmusic.YtMusicWatchQueueResult =
+        com.nivak.player.data.ytmusic.YtMusicWatchQueueResult()
 }
 
 data class MusicSearchResult(

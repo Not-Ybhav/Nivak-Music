@@ -32,10 +32,12 @@ import com.nivak.player.data.ytmusic.YtMusicItemKind
 import com.nivak.player.data.ytmusic.YtMusicMood
 import com.nivak.player.data.ytmusic.YtMusicSearchResponse
 import com.nivak.player.data.ytmusic.YtMusicSession
+import com.nivak.player.data.ytmusic.YtMusicSuggestionsResult
 import com.nivak.player.domain.model.Song
 import com.nivak.player.player.PlaybackController
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -44,9 +46,13 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
@@ -83,7 +89,12 @@ class AddonViewModel @Inject constructor(
     private val ytMusicAuthStore: YtMusicAuthStore,
     private val ytMusicClient: YtMusicClient,
     private val ytMusicFeedCache: YtMusicFeedCache,
-    private val sourceManager: com.nivak.player.data.sources.SourceManager
+    private val sourceManager: com.nivak.player.data.sources.SourceManager,
+    private val onlineLibraryStore: com.nivak.player.data.repository.OnlineLibraryStore,
+    private val spotifyCanvasRepository: com.nivak.player.data.canvas.SpotifyCanvasRepository,
+    private val spotifyPlaylistImporter: com.nivak.player.data.spotify.SpotifyPlaylistImporter,
+    private val playlistSyncManager: com.nivak.player.data.repository.PlaylistSyncManager,
+    private val playlistRepository: com.nivak.player.data.repository.PlaylistRepository
 ) : ViewModel() {
 
     val addons: StateFlow<List<BitChordAddon>> = addonRepository.addons
@@ -106,17 +117,45 @@ class AddonViewModel @Inject constructor(
         .map { it.addonTrackLengthToleranceSec }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 5)
 
+    val hideVideoSongs: StateFlow<Boolean> = settingsDataStore.settings
+        .map { it.hideVideoSongs }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
     private val _ytHomeShelves = MutableStateFlow<List<YtMusicHomeShelf>>(emptyList())
-    val ytHomeShelves: StateFlow<List<YtMusicHomeShelf>> = _ytHomeShelves.asStateFlow()
+    val ytHomeShelves: StateFlow<List<YtMusicHomeShelf>> = combine(_ytHomeShelves, hideVideoSongs) { shelves, hide ->
+        ytMusicClient.filterShelves(shelves, hide)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val _ytMoods = MutableStateFlow<List<YtMusicMood>>(emptyList())
     val ytMoods: StateFlow<List<YtMusicMood>> = _ytMoods.asStateFlow()
 
     private val _ytLikedSongs = MutableStateFlow<List<YtMusicItem>>(emptyList())
-    val ytLikedSongs: StateFlow<List<YtMusicItem>> = _ytLikedSongs.asStateFlow()
+    val ytLikedSongs: StateFlow<List<YtMusicItem>> = combine(_ytLikedSongs, hideVideoSongs) { songs, hide ->
+        songs.mapNotNull { it.resolveAudioOnly(hide) }.distinctBy { it.id }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val _ytPlaylists = MutableStateFlow<List<YtMusicItem>>(emptyList())
     val ytPlaylists: StateFlow<List<YtMusicItem>> = _ytPlaylists.asStateFlow()
+
+    val editableYtPlaylists: StateFlow<List<YtMusicItem>> = combine(
+        _ytPlaylists,
+        ytSession,
+        playlistSyncManager.links
+    ) { list, session, links ->
+        if (!session.isSignedIn) emptyList()
+        else {
+            val linkedYtIds = links.values.map { it.ytPlaylistId.removePrefix("VL") }.toSet()
+            list.filter { item ->
+                val bid = (item.browseId ?: item.id).uppercase()
+                val cleanId = bid.removePrefix("VL")
+                val titleLower = item.title.trim().lowercase()
+                val isSystem = bid == "VLLM" || bid == "LM" || bid == "VLLD" ||
+                    titleLower == "liked music" || titleLower == "liked songs" || titleLower == "your likes"
+                !isSystem && item.isEditable && cleanId !in linkedYtIds
+            }
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val _showYtLogin = MutableStateFlow(false)
     val showYtLogin: StateFlow<Boolean> = _showYtLogin.asStateFlow()
@@ -125,10 +164,14 @@ class AddonViewModel @Inject constructor(
     val onlineCollection: StateFlow<OnlineCollectionState?> = _onlineCollection.asStateFlow()
 
     private val _onlinePlaylistPage = MutableStateFlow<YtMusicCollectionPage?>(null)
-    val onlinePlaylistPage: StateFlow<YtMusicCollectionPage?> = _onlinePlaylistPage.asStateFlow()
+    val onlinePlaylistPage: StateFlow<YtMusicCollectionPage?> = combine(_onlinePlaylistPage, hideVideoSongs) { page, hide ->
+        page?.let { ytMusicClient.filterCollectionPage(it, hide) }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
     private val _onlineArtistPage = MutableStateFlow<YtMusicArtistPage?>(null)
-    val onlineArtistPage: StateFlow<YtMusicArtistPage?> = _onlineArtistPage.asStateFlow()
+    val onlineArtistPage: StateFlow<YtMusicArtistPage?> = combine(_onlineArtistPage, hideVideoSongs) { page, hide ->
+        page?.let { ytMusicClient.filterArtistPage(it, hide) }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
     private val _isLoadingOnlinePage = MutableStateFlow(false)
     val isLoadingOnlinePage: StateFlow<Boolean> = _isLoadingOnlinePage.asStateFlow()
@@ -140,7 +183,19 @@ class AddonViewModel @Inject constructor(
     val onlineSearchFilter: StateFlow<OnlineSearchFilter> = _onlineSearchFilter.asStateFlow()
 
     private val _ytSearchResults = MutableStateFlow(YtMusicSearchResponse())
-    val ytSearchResults: StateFlow<YtMusicSearchResponse> = _ytSearchResults.asStateFlow()
+    val ytSearchResults: StateFlow<YtMusicSearchResponse> = combine(_ytSearchResults, hideVideoSongs) { res, hide ->
+        if (!hide) res
+        else {
+            val filteredSongs = res.songs.mapNotNull { it.resolveAudioOnly(true) }.distinctBy { it.id }
+            val filteredTop = res.topResult?.let { top ->
+                if (top.kind == YtMusicItemKind.SONG) top.resolveAudioOnly(true) else top
+            } ?: filteredSongs.firstOrNull()
+                ?: res.artists.firstOrNull()
+                ?: res.albums.firstOrNull()
+                ?: res.playlists.firstOrNull()
+            res.copy(topResult = filteredTop, songs = filteredSongs)
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), YtMusicSearchResponse())
 
     private val _isBusy = MutableStateFlow(false)
     val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
@@ -157,6 +212,9 @@ class AddonViewModel @Inject constructor(
     private val _isSearchingOnline = MutableStateFlow(false)
     val isSearchingOnline: StateFlow<Boolean> = _isSearchingOnline.asStateFlow()
 
+    private val _isLoadingHomeFeed = MutableStateFlow(true)
+    val isLoadingHomeFeed: StateFlow<Boolean> = _isLoadingHomeFeed.asStateFlow()
+
     private val _isResolvingStream = MutableStateFlow(false)
     val isResolvingStream: StateFlow<Boolean> = _isResolvingStream.asStateFlow()
 
@@ -171,6 +229,9 @@ class AddonViewModel @Inject constructor(
 
     private val _searchSuggestions = MutableStateFlow<List<String>>(emptyList())
     val searchSuggestions: StateFlow<List<String>> = _searchSuggestions.asStateFlow()
+
+    private val _searchEntitySuggestions = MutableStateFlow<List<YtMusicItem>>(emptyList())
+    val searchEntitySuggestions: StateFlow<List<YtMusicItem>> = _searchEntitySuggestions.asStateFlow()
 
     private val _ytSearchError = MutableStateFlow(SearchErrorState.NONE)
     val ytSearchError: StateFlow<SearchErrorState> = _ytSearchError.asStateFlow()
@@ -189,20 +250,52 @@ class AddonViewModel @Inject constructor(
     private var activeSearchCancelFlag = AtomicBoolean(false)
     private var appliedDefaultSearchMode = false
     private var lastFeedSessionKey: String = ""
+    private var lastYoutubeSearchQuery: String = ""
+    private var lastCompletedYtQuery: String = ""
 
-    private fun currentFeedSessionKey(s: YtMusicSession = ytMusicAuthStore.session.value): String =
+    private fun currentFeedSessionKey(s: YtMusicSession = ytMusicAuthStore.currentSession()): String =
         if (s.isSignedIn) "signed:${s.accountHandle.ifBlank { s.cookie.take(24) }}" else "anon"
 
     init {
-        val initialSession = ytMusicAuthStore.session.value
-        val sessionKey = currentFeedSessionKey(initialSession)
-        lastFeedSessionKey = sessionKey
-        val cachedFeed = ytMusicFeedCache.load()
-        if (cachedFeed.signedInKey == sessionKey) {
-            if (cachedFeed.homeShelves.isNotEmpty()) _ytHomeShelves.value = cachedFeed.homeShelves
-            if (cachedFeed.moods.isNotEmpty()) _ytMoods.value = cachedFeed.moods
-            if (cachedFeed.likedSongs.isNotEmpty()) _ytLikedSongs.value = cachedFeed.likedSongs
-            if (cachedFeed.playlists.isNotEmpty()) _ytPlaylists.value = cachedFeed.playlists
+        // Load cached feed off the main thread first, then refresh live feed in the background
+        viewModelScope.launch {
+            val initialSession = withContext(Dispatchers.IO) { ytMusicAuthStore.currentSession() }
+            val sessionKey = currentFeedSessionKey(initialSession)
+            lastFeedSessionKey = sessionKey
+            val cachedFeed = withContext(Dispatchers.IO) { ytMusicFeedCache.load() }
+            if (cachedFeed.signedInKey == sessionKey) {
+                if (cachedFeed.homeShelves.isNotEmpty() && _ytHomeShelves.value.isEmpty()) {
+                    _ytHomeShelves.value = cachedFeed.homeShelves
+                }
+                if (cachedFeed.moods.isNotEmpty() && _ytMoods.value.isEmpty()) {
+                    _ytMoods.value = cachedFeed.moods
+                }
+                if (cachedFeed.likedSongs.isNotEmpty() && _ytLikedSongs.value.isEmpty()) {
+                    _ytLikedSongs.value = cachedFeed.likedSongs
+                }
+                if (cachedFeed.playlists.isNotEmpty() && _ytPlaylists.value.isEmpty()) {
+                    _ytPlaylists.value = cachedFeed.playlists
+                }
+            }
+            if (_ytHomeShelves.value.isNotEmpty()) {
+                _isLoadingHomeFeed.value = false
+            }
+            refreshYtMusicAccountAndFeed()
+        }
+
+        // Re-run active YouTube search & suggestions when Hide Video Songs setting changes
+        viewModelScope.launch {
+            var firstEmit = true
+            hideVideoSongs.collect {
+                if (firstEmit) {
+                    firstEmit = false
+                    return@collect
+                }
+                val q = lastYoutubeSearchQuery.trim()
+                if (q.isNotBlank() && _searchSection.value == SearchSection.YOUTUBE) {
+                    searchOnline(q, immediate = true)
+                }
+            }
         }
 
         viewModelScope.launch {
@@ -219,16 +312,12 @@ class AddonViewModel @Inject constructor(
                 }
             }
         }
-        // Fetch YouTube Music Home & Moods immediately (works anonymously and upgrades once signed in)
-        refreshYtMusicAccountAndFeed()
         viewModelScope.launch {
             ytMusicAuthStore.session.collect { s ->
                 val newKey = currentFeedSessionKey(s)
                 if (newKey != lastFeedSessionKey) {
                     lastFeedSessionKey = newKey
-                    if (s.isSignedIn) {
-                        refreshYtMusicAccountAndFeed()
-                    }
+                    refreshYtMusicAccountAndFeed()
                 }
             }
         }
@@ -255,6 +344,7 @@ class AddonViewModel @Inject constructor(
     fun signOutYtMusic() {
         ytMusicAuthStore.signOut()
         ytMusicFeedCache.clear()
+        onlineLibraryStore.clearYtSessionData()
         lastFeedSessionKey = "anon"
         _ytHomeShelves.value = emptyList()
         _ytLikedSongs.value = emptyList()
@@ -268,7 +358,9 @@ class AddonViewModel @Inject constructor(
         feedRefreshJob = viewModelScope.launch {
             val signedIn = ytSession.value.isSignedIn
             val sessionKey = currentFeedSessionKey()
-            coroutineScope {
+            if (_ytHomeShelves.value.isEmpty()) _isLoadingHomeFeed.value = true
+            try {
+                coroutineScope {
                 val accountDef = async {
                     if (signedIn) runCatching { ytMusicClient.fetchAccountInfo() }.getOrNull() else null
                 }
@@ -277,6 +369,15 @@ class AddonViewModel @Inject constructor(
                 }
                 val playlistsDef = async {
                     if (signedIn) runCatching { ytMusicClient.fetchPlaylists() }.getOrDefault(emptyList()) else emptyList()
+                }
+                val libAlbumsDef = async {
+                    if (signedIn) runCatching { ytMusicClient.fetchLibraryAlbums() }.getOrDefault(emptyList()) else emptyList()
+                }
+                val libArtistsDef = async {
+                    if (signedIn) runCatching { ytMusicClient.fetchLibraryArtists() }.getOrDefault(emptyList()) else emptyList()
+                }
+                val spotifyLibDef = async {
+                    runCatching { spotifyCanvasRepository.fetchUserLibraryIfEnabled() }.getOrNull()
                 }
                 val shelvesDef = async {
                     val first = runCatching { ytMusicClient.fetchHomeShelves() }.getOrDefault(emptyList())
@@ -302,6 +403,15 @@ class AddonViewModel @Inject constructor(
                     if (liked.isNotEmpty() || _ytLikedSongs.value.isEmpty()) _ytLikedSongs.value = liked
                     val playlists = playlistsDef.await()
                     if (playlists.isNotEmpty() || _ytPlaylists.value.isEmpty()) _ytPlaylists.value = playlists
+                    onlineLibraryStore.updateYtLibraryCache(
+                        albums = libAlbumsDef.await(),
+                        subscribedArtists = libArtistsDef.await()
+                    )
+                    playlistSyncManager.flushPendingOps()
+                }
+
+                spotifyLibDef.await()?.let { (spLiked, spPlaylists) ->
+                    onlineLibraryStore.updateSpotifyLibraryCache(spLiked, spPlaylists)
                 }
 
                 if (_ytHomeShelves.value.isNotEmpty() || _ytMoods.value.isNotEmpty() || _ytPlaylists.value.isNotEmpty()) {
@@ -316,6 +426,9 @@ class AddonViewModel @Inject constructor(
                     )
                 }
             }
+            } finally {
+                _isLoadingHomeFeed.value = false
+            }
         }
     }
 
@@ -327,7 +440,7 @@ class AddonViewModel @Inject constructor(
         )
         _isLoadingOnlinePage.value = true
         viewModelScope.launch {
-            val tracks = ytMusicClient.fetchMoodTracks(mood)
+            val tracks = ytMusicClient.fetchMoodTracks(mood, hideVideoSongs = hideVideoSongs.value)
             _onlinePlaylistPage.value = _onlinePlaylistPage.value?.copy(
                 artworkUrl = tracks.firstOrNull()?.artworkUrl,
                 tracks = tracks
@@ -347,11 +460,13 @@ class AddonViewModel @Inject constructor(
             _isLoadingOnlinePage.value = true
             viewModelScope.launch {
                 val page = ytMusicClient.fetchArtistPage(browseId, fallbackName = item.title, fallbackBanner = item.artworkUrl)
-                _onlineArtistPage.value = page
+                val effectiveSub = page.isSubscribed || onlineLibraryStore.isArtistSubscribed(page.browseId, page.name)
+                _onlineArtistPage.value = page.copy(isSubscribed = effectiveSub)
                 _isLoadingOnlinePage.value = false
             }
             return
         }
+        onlineLibraryStore.recordPlaylistPlay("yt:${browseId}")
         _onlinePlaylistPage.value = YtMusicCollectionPage(
             browseId = browseId,
             title = item.title,
@@ -366,9 +481,16 @@ class AddonViewModel @Inject constructor(
                 browseId = browseId,
                 fallbackTitle = item.title,
                 fallbackSubtitle = item.subtitle,
-                fallbackArtwork = item.artworkUrl
+                fallbackArtwork = item.artworkUrl,
+                requireAuth = ytSession.value.isSignedIn
             )
-            _onlinePlaylistPage.value = page
+            val cleanBid = browseId.removePrefix("VL")
+            val isOwnedEditable = !page.isAlbum && (
+                page.isEditable ||
+                    cleanBid in playlistSyncManager.syncedYtBrowseIds() ||
+                    editableYtPlaylists.value.any { (it.browseId ?: it.id).removePrefix("VL") == cleanBid }
+                )
+            _onlinePlaylistPage.value = page.copy(isEditable = isOwnedEditable)
             _isLoadingOnlinePage.value = false
         }
     }
@@ -382,9 +504,32 @@ class AddonViewModel @Inject constructor(
             val hit = ytMusicClient.search(primaryName, OnlineSearchFilter.ARTISTS).artists.firstOrNull()
             val bid = hit?.browseId ?: hit?.id
             if (!bid.isNullOrBlank()) {
-                _onlineArtistPage.value = ytMusicClient.fetchArtistPage(bid, fallbackName = primaryName, fallbackBanner = hit?.artworkUrl)
+                val page = ytMusicClient.fetchArtistPage(bid, fallbackName = primaryName, fallbackBanner = hit?.artworkUrl)
+                val effectiveSub = page.isSubscribed || onlineLibraryStore.isArtistSubscribed(page.browseId, page.name)
+                _onlineArtistPage.value = page.copy(isSubscribed = effectiveSub)
             }
             _isLoadingOnlinePage.value = false
+        }
+    }
+
+    fun toggleArtistSubscription(page: YtMusicArtistPage) {
+        val nextSub = !(page.isSubscribed || onlineLibraryStore.isArtistSubscribed(page.browseId, page.name))
+        val artistItem = YtMusicItem(
+            id = page.browseId.ifBlank { page.name },
+            title = page.name,
+            subtitle = if (nextSub) "Subscribed" else "Artist",
+            artist = page.name,
+            artworkUrl = page.bannerUrl,
+            kind = YtMusicItemKind.ARTIST,
+            browseId = page.browseId.takeIf { it.isNotBlank() }
+        )
+        onlineLibraryStore.toggleArtistSubscription(artistItem, nextSub)
+        _onlineArtistPage.value = _onlineArtistPage.value?.let { cur ->
+            if (cur.name == page.name) cur.copy(isSubscribed = nextSub) else cur
+        }
+        playbackController.showStatusMessage(if (nextSub) "Subscribed to ${page.name}" else "Unsubscribed from ${page.name}")
+        if (page.browseId.startsWith("UC")) {
+            viewModelScope.launch { ytMusicClient.subscribeChannel(page.browseId, nextSub) }
         }
     }
 
@@ -411,6 +556,124 @@ class AddonViewModel @Inject constructor(
 
     fun dismissOnlinePlaylistPage() { _onlinePlaylistPage.value = null }
     fun dismissOnlineArtistPage() { _onlineArtistPage.value = null }
+
+    fun isSpotifyImportedPlaylist(browseId: String): Boolean {
+        if (browseId.startsWith("spotify_pl_")) return true
+        val clean = browseId.removePrefix("VL")
+        return onlineLibraryStore.snapshot.value.spotifyPlaylists.any {
+            it.ytBrowseId?.removePrefix("VL") == clean
+        }
+    }
+
+    suspend fun searchFixMatchCandidates(query: String): List<YtMusicItem> {
+        val trimmed = query.trim()
+        if (trimmed.isBlank()) return emptyList()
+        val allowVideos = !hideVideoSongs.value
+        return runCatching {
+            val songRes = ytMusicClient.search(trimmed, OnlineSearchFilter.SONGS, hideVideoSongs = false).songs.take(10)
+            if (songRes.isNotEmpty() || !allowVideos) {
+                songRes
+            } else {
+                ytMusicClient.search(trimmed, OnlineSearchFilter.ALL, hideVideoSongs = false).songs.take(10)
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun fixOnlinePlaylistTrackMatch(oldTrack: YtMusicItem, replacement: YtMusicItem) {
+        val page = _onlinePlaylistPage.value ?: return
+        val idx = page.tracks.indexOfFirst { it === oldTrack || (it.id == oldTrack.id && it.setVideoId == oldTrack.setVideoId) }
+        if (idx < 0) return
+        val updated = page.tracks.toMutableList()
+        updated[idx] = replacement
+        _onlinePlaylistPage.value = page.copy(tracks = updated)
+
+        if (page.isEditable && !page.browseId.startsWith("spotify_pl_")) {
+            viewModelScope.launch {
+                val bid = page.browseId
+                playlistSyncManager.enqueueRemoveSong(
+                    localPlaylistId = -1L,
+                    song = placeholderSongFor(oldTrack),
+                    directYtPlaylistId = bid,
+                    explicitSetVideoId = oldTrack.setVideoId
+                )
+                playlistSyncManager.enqueueAddSong(-1L, placeholderSongFor(replacement), directYtPlaylistId = bid)
+                val clean = bid.removePrefix("VL")
+                onlineLibraryStore.recordPlaylistUpdated("yt:VL$clean")
+                onlineLibraryStore.recordPlaylistUpdated("yt:$clean")
+            }
+        }
+        playbackController.showStatusMessage("Updated match to ${replacement.title}")
+    }
+
+    fun renameOnlinePlaylist(newName: String) {
+        val page = _onlinePlaylistPage.value ?: return
+        val trimmed = newName.trim()
+        if (trimmed.isBlank()) return
+        _onlinePlaylistPage.value = page.copy(title = trimmed)
+        _ytPlaylists.update { list ->
+            list.map {
+                val bid = (it.browseId ?: it.id).removePrefix("VL")
+                if (bid == page.browseId.removePrefix("VL")) it.copy(title = trimmed) else it
+            }
+        }
+        playlistSyncManager.enqueueRenamePlaylist(-1L, trimmed, directYtPlaylistId = page.browseId)
+        playbackController.showStatusMessage("Renamed playlist to \"$trimmed\"")
+    }
+
+    fun removeTrackFromOnlinePlaylist(track: YtMusicItem) {
+        val page = _onlinePlaylistPage.value ?: return
+        _onlinePlaylistPage.value = page.copy(
+            tracks = page.tracks.filterNot { it.id == track.id && (track.setVideoId == null || it.setVideoId == track.setVideoId) }
+        )
+        playlistSyncManager.enqueueRemoveSong(
+            localPlaylistId = -1L,
+            song = placeholderSongFor(track),
+            directYtPlaylistId = page.browseId,
+            explicitSetVideoId = track.setVideoId
+        )
+        playbackController.showStatusMessage("Removed ${track.title} from playlist")
+    }
+
+    fun moveTrackInOnlinePlaylist(fromIndex: Int, toIndex: Int) {
+        val page = _onlinePlaylistPage.value ?: return
+        val list = page.tracks.toMutableList()
+        if (fromIndex !in list.indices || toIndex !in list.indices || fromIndex == toIndex) return
+        val moved = list.removeAt(fromIndex)
+        list.add(toIndex, moved)
+        val successor = list.getOrNull(toIndex + 1)
+        _onlinePlaylistPage.value = page.copy(tracks = list)
+        playlistSyncManager.enqueueMoveSong(
+            localPlaylistId = -1L,
+            movedSong = placeholderSongFor(moved),
+            successorSong = successor?.let(::placeholderSongFor),
+            directYtPlaylistId = page.browseId,
+            explicitMovedSetId = moved.setVideoId,
+            explicitSuccessorSetId = successor?.setVideoId
+        )
+    }
+
+    fun deleteOnlinePlaylistConfirmed() {
+        val page = _onlinePlaylistPage.value ?: return
+        val bid = page.browseId
+        _onlinePlaylistPage.value = null
+        if (bid.startsWith("spotify_pl_")) {
+            val spId = bid.removePrefix("spotify_pl_")
+            onlineLibraryStore.removeSpotifyPlaylistRecord(spId)
+            playbackController.showStatusMessage("Removed \"${page.title}\" from library")
+            return
+        }
+        viewModelScope.launch {
+            val ok = playlistSyncManager.deleteRemotePlaylistConfirmed(ytPlaylistId = bid)
+            if (ok) {
+                val clean = bid.removePrefix("VL")
+                _ytPlaylists.update { list -> list.filterNot { (it.browseId ?: it.id).removePrefix("VL") == clean } }
+                onlineLibraryStore.removeSpotifyPlaylistRecord(clean)
+                playbackController.showStatusMessage("Deleted \"${page.title}\" from YouTube Music")
+            } else {
+                playbackController.showStatusMessage("Could not delete \"${page.title}\" from YouTube Music")
+            }
+        }
+    }
     fun openYtSongMenu(item: YtMusicItem) { _ytMenuSong.value = item }
     fun dismissYtSongMenu() { _ytMenuSong.value = null }
 
@@ -427,21 +690,104 @@ class AddonViewModel @Inject constructor(
     }
 
     fun playNextYtItem(item: YtMusicItem) {
-        playbackController.playNext(placeholderSongFor(item))
-        playbackController.showStatusMessage("Playing next: ${item.title}")
+        val resolved = item.resolveAudioOnly(hideVideoSongs.value) ?: item
+        val song = placeholderSongFor(resolved)
+        playbackController.registerYtMetadata(song.id, resolved)
+        playbackController.playNext(song)
+        playbackController.showStatusMessage("Playing next: ${resolved.title}")
     }
 
     fun addToQueueYtItem(item: YtMusicItem) {
-        playbackController.addToQueue(placeholderSongFor(item))
-        playbackController.showStatusMessage("Added to queue: ${item.title}")
+        val resolved = item.resolveAudioOnly(hideVideoSongs.value) ?: item
+        val song = placeholderSongFor(resolved)
+        playbackController.registerYtMetadata(song.id, resolved)
+        playbackController.addToQueue(song)
+        playbackController.showStatusMessage("Added to queue: ${resolved.title}")
+    }
+
+    fun playNextCollectionOnline(
+        item: YtMusicItem?,
+        spotifyPlaylistId: String?,
+        title: String,
+        fallbackArt: String?
+    ) {
+        enqueueCollectionOnline(item, spotifyPlaylistId, title, fallbackArt, playNext = true)
+    }
+
+    fun addToQueueCollectionOnline(
+        item: YtMusicItem?,
+        spotifyPlaylistId: String?,
+        title: String,
+        fallbackArt: String?
+    ) {
+        enqueueCollectionOnline(item, spotifyPlaylistId, title, fallbackArt, playNext = false)
+    }
+
+    private fun enqueueCollectionOnline(
+        item: YtMusicItem?,
+        spotifyPlaylistId: String?,
+        title: String,
+        fallbackArt: String?,
+        playNext: Boolean
+    ) {
+        viewModelScope.launch {
+            playbackController.showStatusMessage("Loading $title…")
+            val rawTracks: List<YtMusicItem> = when {
+                item?.kind == YtMusicItemKind.ARTIST -> {
+                    val bid = (item.browseId ?: item.id).takeIf { it.startsWith("UC") }
+                        ?: ytMusicClient.search(item.title, OnlineSearchFilter.ARTISTS).artists.firstOrNull()?.let { it.browseId ?: it.id }
+                    if (!bid.isNullOrBlank()) {
+                        ytMusicClient.fetchArtistPage(bid, fallbackName = item.title, fallbackBanner = fallbackArt).topSongs
+                    } else emptyList()
+                }
+                item != null -> {
+                    val bid = (item.browseId ?: item.id).trim()
+                    if (bid.isNotBlank()) {
+                        ytMusicClient.fetchCollectionTracks(bid, requireAuth = ytSession.value.isSignedIn)
+                    } else emptyList()
+                }
+                !spotifyPlaylistId.isNullOrBlank() -> {
+                    runCatching {
+                        spotifyPlaylistImporter.fetchPublicPlaylist("https://open.spotify.com/playlist/$spotifyPlaylistId")
+                    }.getOrNull()?.tracks?.mapNotNull { t ->
+                        ytMusicClient.search("${t.title} ${t.primaryArtist}", OnlineSearchFilter.SONGS).songs.firstOrNull()
+                    }.orEmpty()
+                }
+                else -> emptyList()
+            }.mapNotNull { it.resolveAudioOnly(hideVideoSongs.value) }
+
+            if (rawTracks.isEmpty()) {
+                playbackController.showStatusMessage("Could not load tracks for $title")
+                return@launch
+            }
+            val songs = rawTracks.map { yt ->
+                placeholderSongFor(yt).also { s -> playbackController.registerYtMetadata(s.id, yt) }
+            }
+            if (playbackController.uiState.value.currentSong == null) {
+                playbackController.playSong(songs.first(), songs, isCollection = true)
+            } else if (playNext) {
+                songs.asReversed().forEach { playbackController.playNext(it) }
+                playbackController.showStatusMessage("Playing $title next (${songs.size} tracks)")
+            } else {
+                songs.forEach { playbackController.addToQueue(it) }
+                playbackController.showStatusMessage("Added $title to queue (${songs.size} tracks)")
+            }
+        }
     }
 
     fun toggleLikeYtItem(item: YtMusicItem) {
         val song = placeholderSongFor(item)
-        val currentlyLiked = item.id in _likedOnlineKeys.value || song.isLiked
+        val currentlyLiked = item.id in _likedOnlineKeys.value || song.isLiked ||
+            onlineLibraryStore.snapshot.value.onlineLikedSongs.any { it.id == item.id }
         val nextLiked = !currentlyLiked
         _likedOnlineKeys.value = if (nextLiked) _likedOnlineKeys.value + item.id else _likedOnlineKeys.value - item.id
-        playbackController.toggleLikeSong(song.id)
+        onlineLibraryStore.recordOnlineLike(item, nextLiked)
+        playbackController.registerYtMetadata(song.id, item)
+        if (_onlinePlaylistPage.value != null) {
+            viewModelScope.launch { ytMusicClient.rateVideo(item.id, nextLiked) }
+        } else {
+            viewModelScope.launch { ytMusicClient.rateVideo(item.id, nextLiked) }
+        }
         playbackController.showStatusMessage(if (nextLiked) "Liked ${item.title}" else "Removed like: ${item.title}")
     }
 
@@ -465,44 +811,66 @@ class AddonViewModel @Inject constructor(
         playbackController.showStatusMessage("Added to queue: ${track.title}")
     }
 
-    fun downloadAllYtItems(items: List<YtMusicItem>) {
-        items.forEach { downloadYtItem(it) }
-        playbackController.showStatusMessage("Queued ${items.size} tracks for download")
+    fun downloadAllYtItems(
+        items: List<YtMusicItem>,
+        collectionTitle: String = "",
+        collectionArtwork: String? = null,
+        isAlbum: Boolean = false
+    ) {
+        if (items.isEmpty()) return
+        viewModelScope.launch {
+            val playlistId = if (isAlbum && collectionTitle.isNotBlank()) {
+                runCatching { playlistRepository.createPlaylist(collectionTitle, collectionArtwork) }.getOrNull()
+            } else {
+                null
+            }
+            items.forEach { item ->
+                downloadManager.enqueueTrack(
+                    AddonSearchTrack(
+                        addonId = "",
+                        addonName = "YouTube Music",
+                        trackId = item.id,
+                        title = item.title,
+                        artist = item.artist,
+                        album = item.album.ifBlank { if (isAlbum) collectionTitle else "" },
+                        durationSec = item.durationSec,
+                        artworkUrl = item.artworkUrl ?: collectionArtwork
+                    ),
+                    targetPlaylistId = playlistId
+                )
+            }
+            playbackController.showStatusMessage(
+                if (playlistId != null) "Downloading album \"$collectionTitle\" (${items.size} tracks) & saving playlist"
+                else "Queued ${items.size} tracks for download"
+            )
+        }
     }
 
     fun playYtTrackWithList(track: YtMusicItem, list: List<YtMusicItem>) {
-        val stableId = -((abs("ytmusic:${track.id}".hashCode().toLong()) % 900_000_000L) + 20_000_000L)
-        val highArtwork = BitChordParser.upgradeArtworkUrl(track.artworkUrl) ?: track.artworkUrl
-        val instantSong = Song(
-            id = stableId,
-            title = track.title,
-            artist = track.artist.ifBlank { "Unknown Artist" },
-            album = track.album.ifBlank { "YouTube Music" },
-            albumArtist = track.artist.ifBlank { "Unknown Artist" },
-            albumId = stableId,
-            genre = "",
-            year = 0,
-            trackNumber = 0,
-            durationMs = track.durationSec * 1000L,
-            contentUri = com.nivak.player.data.sources.SourceManager.lazyStreamUri(track.id),
-            artworkUri = highArtwork,
-            filePath = "ytmusic://${track.id}",
-            folderPath = "ytmusic://${track.id}",
-            folderName = "YouTube Music",
-            fileSizeBytes = 0L,
-            dateAddedSec = System.currentTimeMillis() / 1000L,
-            codec = "OPUS",
-            bitrateKbps = 128,
-            sampleRateHz = 48000,
-            bitDepth = 16,
-            isLossless = false
-        )
-        val after = list.dropWhile { it.id != track.id }.drop(1).take(30).map(::placeholderSongFor)
-        playbackController.setUpgradingQuality(false)
-        playbackController.playSong(instantSong, listOf(instantSong) + after)
-        if (after.isEmpty()) {
-            enqueueYtMusicRadio(track.title, track.artist, track.id)
+        val hideVideos = hideVideoSongs.value
+        val resolvedTrack = track.resolveAudioOnly(hideVideos) ?: track
+        val filteredItems = list.mapNotNull { it.resolveAudioOnly(hideVideos) }
+            .let { items ->
+                if (items.any { it.id == resolvedTrack.id }) items
+                else listOf(resolvedTrack) + items
+            }
+            .distinctBy { it.id }
+        val songs = filteredItems.map { item ->
+            val song = placeholderSongFor(item)
+            playbackController.registerYtMetadata(song.id, item)
+            song
         }
+        val activeSong = songs.firstOrNull { it.contentUri.endsWith("/${resolvedTrack.id}") }
+            ?: placeholderSongFor(resolvedTrack).also { playbackController.registerYtMetadata(it.id, resolvedTrack) }
+
+        playbackController.setUpgradingQuality(false)
+        // Playlists & albums play in exact order first, never overwriting user Play Next / Add to Queue items
+        playbackController.playSong(
+            song = activeSong,
+            queue = songs.ifEmpty { listOf(activeSong) },
+            isCollection = true,
+            preserveUserQueue = true
+        )
     }
 
     fun placeholderSongFor(item: YtMusicItem): Song {
@@ -718,26 +1086,33 @@ class AddonViewModel @Inject constructor(
         suggestJob?.cancel()
         val sSeq = suggestSeq.incrementAndGet()
         val clean = query.trim()
-        if (clean.length < 2 || _searchSection.value == SearchSection.LIBRARY || !hasNetworkConnection()) {
+        if (clean.isEmpty() || _searchSection.value == SearchSection.LIBRARY || !hasNetworkConnection()) {
             _searchSuggestions.value = emptyList()
+            _searchEntitySuggestions.value = emptyList()
             return
         }
         suggestJob = viewModelScope.launch {
-            delay(180L)
+            delay(120L)
             if (sSeq != suggestSeq.get()) return@launch
-            val fetched = runCatching { ytMusicClient.fetchSearchSuggestions(clean) }.getOrDefault(emptyList())
+            val fetched = runCatching {
+                ytMusicClient.fetchSearchSuggestionsWithEntities(clean, hideVideoSongs = hideVideoSongs.value)
+            }.getOrDefault(YtMusicSuggestionsResult())
             if (sSeq != suggestSeq.get()) return@launch
-            _searchSuggestions.value = fetched
+            _searchSuggestions.value = fetched.queries
+            _searchEntitySuggestions.value = fetched.entities
         }
     }
 
     fun searchOnline(query: String, immediate: Boolean = false) {
         activeSearchCancelFlag.set(true)
         onlineSearchJob?.cancel()
+        suggestJob?.cancel()
         val seq = searchSeq.incrementAndGet()
         val clean = query.trim()
-        updateSuggestions(clean)
+        lastYoutubeSearchQuery = clean
         if (clean.isBlank()) {
+            _searchSuggestions.value = emptyList()
+            _searchEntitySuggestions.value = emptyList()
             _isSearchingOnline.value = false
             _ytSearchError.value = SearchErrorState.NONE
             _addonSearchError.value = SearchErrorState.NONE
@@ -752,6 +1127,7 @@ class AddonViewModel @Inject constructor(
         val cancelFlag = AtomicBoolean(false)
         activeSearchCancelFlag = cancelFlag
         val filter = _onlineSearchFilter.value
+        val hideVideos = hideVideoSongs.value
         onlineSearchJob = viewModelScope.launch {
             if (!immediate) delay(280L)
             if (seq != searchSeq.get() || cancelFlag.get()) return@launch
@@ -770,10 +1146,14 @@ class AddonViewModel @Inject constructor(
 
             _isSearchingOnline.value = true
             if (section == SearchSection.YOUTUBE) {
+                if (!clean.equals(lastCompletedYtQuery, ignoreCase = true)) {
+                    _ytSearchResults.value = YtMusicSearchResponse()
+                }
                 _ytSearchError.value = SearchErrorState.NONE
-                val ytSearchAttempt = sourceManager.searchBuiltIn(clean, filter)
+                val ytSearchAttempt = sourceManager.searchBuiltIn(clean, filter, hideVideoSongs = hideVideos)
                 if (seq != searchSeq.get() || cancelFlag.get()) return@launch
                 ytSearchAttempt.onSuccess { res ->
+                    lastCompletedYtQuery = clean
                     _ytSearchResults.value = YtMusicSearchResponse(
                         topResult = res.topResult,
                         songs = res.songs,
@@ -854,8 +1234,18 @@ class AddonViewModel @Inject constructor(
                 bitDepth = 16,
                 isLossless = false
             )
-            playbackController.playSong(instantSong, listOf(instantSong))
-            enqueueYtMusicRadio(track.title, track.artist, ytVideoId)
+            val ytItem = YtMusicItem(
+                id = ytVideoId,
+                title = track.title,
+                subtitle = track.artist,
+                artist = track.artist,
+                album = track.album,
+                artworkUrl = highArtwork,
+                durationSec = track.durationSec,
+                kind = YtMusicItemKind.SONG,
+                musicVideoType = YtMusicClient.MUSIC_VIDEO_TYPE_ATV
+            )
+            playbackController.playOnlineSongWithRadio(instantSong, ytItem)
             return
         }
 
@@ -907,17 +1297,26 @@ class AddonViewModel @Inject constructor(
     fun playYtMusicItem(item: YtMusicItem) {
         when (item.kind) {
             YtMusicItemKind.SONG -> {
-                val track = AddonSearchTrack(
-                    addonId = "",
-                    addonName = "YouTube Music",
-                    trackId = item.id,
-                    title = item.title,
-                    artist = item.artist,
-                    album = item.album,
-                    durationSec = item.durationSec,
-                    artworkUrl = item.artworkUrl
-                )
-                streamTrack(track, videoIdForRadio = item.id)
+                if (item.id.startsWith("spotify:")) {
+                    viewModelScope.launch {
+                        val vid = ytMusicClient.findVideoId(item.title, item.artist)
+                        if (vid.isNullOrBlank()) {
+                            playbackController.showStatusMessage("Could not find stream for ${item.title}")
+                            return@launch
+                        }
+                        val ytResolved = item.copy(
+                            id = vid,
+                            musicVideoType = YtMusicClient.MUSIC_VIDEO_TYPE_ATV
+                        )
+                        playbackController.setUpgradingQuality(false)
+                        playbackController.playOnlineSongWithRadio(placeholderSongFor(ytResolved), ytResolved)
+                    }
+                    return
+                }
+                val resolved = item.resolveAudioOnly(hideVideoSongs.value) ?: item
+                val song = placeholderSongFor(resolved)
+                playbackController.setUpgradingQuality(false)
+                playbackController.playOnlineSongWithRadio(song, resolved)
             }
             YtMusicItemKind.ARTIST, YtMusicItemKind.ALBUM, YtMusicItemKind.PLAYLIST -> {
                 openYtCollection(item)
@@ -925,37 +1324,88 @@ class AddonViewModel @Inject constructor(
         }
     }
 
+    fun playMergedLibraryList(targetSong: Song, list: List<Song>) {
+        if (!targetSong.contentUri.startsWith("spotify-track://")) {
+            val ytSongs = list.filter { !it.contentUri.startsWith("spotify-track://") }
+            playbackController.playSong(
+                song = targetSong,
+                queue = ytSongs.ifEmpty { listOf(targetSong) },
+                isCollection = true,
+                preserveUserQueue = true
+            )
+            return
+        }
+        viewModelScope.launch {
+            playbackController.showStatusMessage("Resolving ${targetSong.title}…")
+            val vid = ytMusicClient.findVideoId(targetSong.title, targetSong.artist)
+            if (vid.isNullOrBlank()) {
+                playbackController.showStatusMessage("Could not stream ${targetSong.title}")
+                return@launch
+            }
+            val resolvedSong = targetSong.copy(
+                contentUri = com.nivak.player.data.sources.SourceManager.lazyStreamUri(vid),
+                filePath = "ytmusic://$vid",
+                folderPath = "ytmusic://$vid"
+            )
+            val cleanedQueue = list.map { if (it.id == targetSong.id) resolvedSong else it }
+                .filter { !it.contentUri.startsWith("spotify-track://") }
+            playbackController.playSong(
+                song = resolvedSong,
+                queue = cleanedQueue.ifEmpty { listOf(resolvedSong) },
+                isCollection = true,
+                preserveUserQueue = true
+            )
+        }
+    }
+
+    fun openSpotifySavedPlaylist(spotifyPlaylistId: String, title: String, artworkUrl: String?) {
+        _onlinePlaylistPage.value = YtMusicCollectionPage(
+            browseId = "spotify_pl_$spotifyPlaylistId",
+            title = title,
+            subtitle = "Spotify Playlist",
+            artworkUrl = artworkUrl
+        )
+        _isLoadingOnlinePage.value = true
+        viewModelScope.launch {
+            val fetched = runCatching {
+                spotifyPlaylistImporter.fetchPublicPlaylist("https://open.spotify.com/playlist/$spotifyPlaylistId")
+            }.getOrNull()
+            if (fetched != null) {
+                val tracks = fetched.tracks.mapIndexed { idx, t ->
+                    YtMusicItem(
+                        id = "spotify:${spotifyPlaylistId}_$idx",
+                        title = t.title,
+                        subtitle = t.artistSummary,
+                        artist = t.artistSummary,
+                        album = t.album,
+                        artworkUrl = t.coverUrl ?: artworkUrl,
+                        durationSec = (t.durationMs / 1000L).toInt(),
+                        kind = YtMusicItemKind.SONG,
+                        musicVideoType = YtMusicClient.MUSIC_VIDEO_TYPE_ATV
+                    )
+                }
+                _onlinePlaylistPage.value = _onlinePlaylistPage.value?.copy(
+                    artworkUrl = fetched.coverUrl ?: artworkUrl,
+                    tracks = tracks,
+                    subtitle = "Spotify • ${tracks.size} tracks"
+                )
+            }
+            _isLoadingOnlinePage.value = false
+        }
+    }
+
     private fun enqueueYtMusicRadio(title: String, artist: String, knownVideoId: String?) {
         viewModelScope.launch {
             val vid = knownVideoId?.takeIf { it.isNotBlank() } ?: ytMusicClient.findVideoId(title, artist) ?: return@launch
-            val radioItems = ytMusicClient.fetchUpNextQueue(vid)
+            val res = ytMusicClient.fetchWatchQueue(videoId = vid, playlistId = "RDAMVM$vid")
+            val hideVideos = hideVideoSongs.value
+            val radioItems = res.tracks.filterNot { it.id == vid }
+                .mapNotNull { it.resolveAudioOnly(hideVideos) }
             if (radioItems.isEmpty()) return@launch
             val placeholderSongs = radioItems.map { item ->
-                val stableId = -((abs("ytmusic:${item.id}".hashCode().toLong()) % 900_000_000L) + 20_000_000L)
-                Song(
-                    id = stableId,
-                    title = item.title,
-                    artist = item.artist,
-                    album = item.album.ifBlank { "Up Next" },
-                    albumArtist = item.artist,
-                    albumId = stableId,
-                    genre = "",
-                    year = 0,
-                    trackNumber = 0,
-                    durationMs = item.durationSec * 1000L,
-                    contentUri = "ytmusic://${item.id}",
-                    artworkUri = BitChordParser.upgradeArtworkUrl(item.artworkUrl) ?: item.artworkUrl,
-                    filePath = "ytmusic://${item.id}",
-                    folderPath = "ytmusic://${item.id}",
-                    folderName = "YouTube Music",
-                    fileSizeBytes = 0L,
-                    dateAddedSec = System.currentTimeMillis() / 1000L,
-                    codec = "STREAM",
-                    bitrateKbps = 0,
-                    sampleRateHz = 0,
-                    bitDepth = 0,
-                    isLossless = false
-                )
+                val song = placeholderSongFor(item)
+                playbackController.registerYtMetadata(song.id, item)
+                song
             }
             playbackController.appendRadioQueue(placeholderSongs)
         }

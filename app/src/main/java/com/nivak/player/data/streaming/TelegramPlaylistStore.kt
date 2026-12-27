@@ -4,12 +4,16 @@ import android.content.Context
 import com.nivak.player.domain.model.Playlist
 import com.nivak.player.domain.model.Song
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -48,7 +52,14 @@ class TelegramPlaylistStore @Inject constructor(
     @ApplicationContext private val context: Context
 ) {
     private val storeFile: File by lazy { File(context.filesDir, "telegram_playlists.json") }
-    private val _channels = MutableStateFlow<List<TelegramChannelPlaylist>>(loadFromDisk())
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val _channels = MutableStateFlow<List<TelegramChannelPlaylist>>(emptyList())
+    private val initialLoadJob: Job = ioScope.launch {
+        val loaded = loadFromDisk()
+        if (_channels.value.isEmpty() && loaded.isNotEmpty()) {
+            _channels.value = loaded
+        }
+    }
     val channelsFlow: StateFlow<List<TelegramChannelPlaylist>> = _channels.asStateFlow()
 
     val playlistsFlow: Flow<List<Playlist>> = _channels.map { list -> list.map { it.toPlaylist() } }
@@ -66,6 +77,7 @@ class TelegramPlaylistStore @Inject constructor(
 
     suspend fun upsertChannelPlaylist(chatId: Long, channelName: String, tracks: List<TelegramAudioTrack>): Long =
         withContext(Dispatchers.IO) {
+            initialLoadJob.join()
             val playlistId = playlistIdForChat(chatId)
             val entry = TelegramChannelPlaylist(
                 playlistId = playlistId,
@@ -82,6 +94,7 @@ class TelegramPlaylistStore @Inject constructor(
 
     suspend fun updateThumbnailForFile(tdlibFileId: Int, thumbnailUri: String) = withContext(Dispatchers.IO) {
         if (tdlibFileId <= 0 || thumbnailUri.isBlank()) return@withContext
+        initialLoadJob.join()
         var changed = false
         val updated = _channels.value.map { ch ->
             val newTracks = ch.tracks.map { t ->
@@ -99,12 +112,14 @@ class TelegramPlaylistStore @Inject constructor(
     }
 
     suspend fun removePlaylist(playlistId: Long) = withContext(Dispatchers.IO) {
+        initialLoadJob.join()
         val updated = _channels.value.filterNot { it.playlistId == playlistId }
         _channels.value = updated
         saveToDisk(updated)
     }
 
     suspend fun clearAll() = withContext(Dispatchers.IO) {
+        initialLoadJob.join()
         _channels.value = emptyList()
         runCatching { storeFile.delete() }
     }

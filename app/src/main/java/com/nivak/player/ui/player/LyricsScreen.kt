@@ -119,6 +119,8 @@ import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.changedToDownIgnoreConsumed
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.text.TextStyle
@@ -130,7 +132,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import com.nivak.player.domain.lyrics.LrcParser
 import com.nivak.player.domain.model.LyricLine
 import com.nivak.player.domain.model.LyricWord
@@ -143,11 +144,14 @@ import com.nivak.player.domain.model.Song
 import com.nivak.player.ui.components.AlbumArt
 import com.nivak.player.ui.components.AnimatedArtworkOverlay
 import com.nivak.player.ui.components.ContextMenuAction
+import com.nivak.player.ui.components.GlassOverlayCard
 import com.nivak.player.ui.components.NivakContextMenu
 import com.nivak.player.ui.components.NivakModernIcons
 import com.nivak.player.ui.components.fallbackGradientColors
 import com.nivak.player.ui.theme.AnimatedFluidArtworkBackdrop
+import com.nivak.player.ui.theme.AnimatedPlayPauseButton
 import com.nivak.player.ui.theme.AnimatedPlayPauseGlyph
+import com.nivak.player.ui.theme.AnimatedSkipButton
 import com.nivak.player.ui.theme.NivakMotion
 import com.nivak.player.ui.theme.NivakThemeTokens
 import com.nivak.player.ui.theme.fadingEdge
@@ -155,6 +159,7 @@ import com.nivak.player.ui.theme.obsidianGlass
 import com.nivak.player.ui.theme.pressableScale
 import com.nivak.player.ui.theme.rememberArtworkPalette4
 import com.nivak.player.ui.theme.rememberIsAppStarted
+import com.nivak.player.ui.theme.stableStatusBarsPadding
 import com.nivak.player.util.FormatUtils
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -195,7 +200,8 @@ fun LyricsScreen(
     onSelectSource: (LyricsProvider?) -> Unit = {},
     outputDeviceLabel: String = "Phone speaker",
     onShowAudioOutput: () -> Unit = {},
-    onShowQueue: () -> Unit = {}
+    onShowQueue: () -> Unit = {},
+    suppressAnimatedBackdrop: Boolean = false
 ) {
     val tokens = NivakThemeTokens.colors
     // Pure Black mode always uses crisp white ink for AMOLED readability; other modes follow theme
@@ -213,6 +219,9 @@ fun LyricsScreen(
     var showBgDialog by remember { mutableStateOf(false) }
     var showSourceDialog by remember { mutableStateOf(false) }
     var showOffsetBar by remember { mutableStateOf(false) }
+    var styleAnchorInRoot by remember { mutableStateOf<Offset?>(null) }
+    var bgAnchorInRoot by remember { mutableStateOf<Offset?>(null) }
+    var sourceAnchorInRoot by remember { mutableStateOf<Offset?>(null) }
 
     var controlsVisible by remember(song.id) { mutableStateOf(true) }
     var interactionNonce by remember(song.id) { mutableLongStateOf(0L) }
@@ -257,37 +266,7 @@ fun LyricsScreen(
     }
 
     val effectivePosMs = (smoothPositionMs + lyricsOffsetMs).coerceAtLeast(0L)
-    val listState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
-
-    val activeIndex = if (lyrics.isSynced) {
-        LrcParser.findActiveLineIndex(lyrics.syncedLines, effectivePosMs)
-    } else -1
-
-    // Pause auto-scroll while the user manually browses lyrics & keep Sync button reachable
-    var isUserBrowsing by remember(song.id) { mutableStateOf(false) }
-    LaunchedEffect(listState.interactionSource) {
-        var resumeJob: kotlinx.coroutines.Job? = null
-        listState.interactionSource.interactions.collect { interaction ->
-            when (interaction) {
-                is DragInteraction.Start -> {
-                    resumeJob?.cancel()
-                    isUserBrowsing = true
-                    controlsVisible = true
-                    interactionNonce++
-                }
-                is DragInteraction.Stop, is DragInteraction.Cancel -> {
-                    controlsVisible = true
-                    interactionNonce++
-                    resumeJob?.cancel()
-                    resumeJob = launch {
-                        delay(10_000L)
-                        isUserBrowsing = false
-                    }
-                }
-            }
-        }
-    }
 
     val fallbackColors = remember(song.title, song.artist) {
         fallbackGradientColors("${song.title}-${song.artist}")
@@ -307,10 +286,8 @@ fun LyricsScreen(
     val lyricsStageEnterExitMod = if (animScope != null) {
         with(animScope) {
             Modifier.animateEnterExit(
-                enter = fadeIn(spring(dampingRatio = 0.90f, stiffness = 360f)) +
-                    slideInVertically(spring(dampingRatio = 0.86f, stiffness = 360f)) { it / 6 },
-                exit = fadeOut(spring(dampingRatio = 0.92f, stiffness = 400f)) +
-                    slideOutVertically(spring(dampingRatio = 0.90f, stiffness = 400f)) { it / 8 }
+                enter = fadeIn(tween(240)),
+                exit = fadeOut(tween(180))
             )
         }
     } else Modifier
@@ -318,37 +295,32 @@ fun LyricsScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .pointerInput(song.id, touchSlop) {
+            .pointerInput(song.id, controlsVisible, touchSlop) {
                 awaitPointerEventScope {
                     var downId: PointerId? = null
                     var downPos = Offset.Zero
+                    var wokenOnDrag = false
                     while (true) {
                         val event = awaitPointerEvent(PointerEventPass.Initial)
                         val changes = event.changes
-                        if (changes.any { it.pressed }) {
-                            interactionNonce++
-                        }
                         val firstDown = changes.firstOrNull { it.changedToDownIgnoreConsumed() }
                         if (firstDown != null) {
                             downId = firstDown.id
                             downPos = firstDown.position
+                            wokenOnDrag = false
                         }
                         val tracked = downId?.let { id -> changes.firstOrNull { it.id == id } }
-                        if (tracked != null) {
+                        if (tracked != null && !wokenOnDrag) {
                             val dist = (tracked.position - downPos).getDistance()
-                            if (dist > touchSlop * 0.6f) {
-                                // Any manual swipe up/down smoothly brings controls back for 5s
-                                if (!controlsVisible) {
-                                    controlsVisible = true
-                                }
-                                interactionNonce++
+                            if (dist > touchSlop * 0.7f) {
+                                wokenOnDrag = true
+                                if (!controlsVisible) controlsVisible = true
                             }
                         }
                         val up = changes.firstOrNull { it.id == downId && it.changedToUpIgnoreConsumed() }
                         if (up != null) {
                             if (!controlsVisible && (up.position - downPos).getDistance() <= touchSlop) {
                                 controlsVisible = true
-                                interactionNonce++
                             }
                             downId = null
                         }
@@ -404,13 +376,17 @@ fun LyricsScreen(
                     )
                 }
                 LyricsBackgroundMode.ANIMATED_GRADIENT -> {
-                    AnimatedFluidArtworkBackdrop(
-                        artworkUri = song.artworkUri,
-                        fallbackColors = fallbackColors,
-                        isAnimating = true,
-                        isDark = isDark,
-                        darkenOverlay = if (isDark) 0.14f else 0.06f
-                    )
+                    if (!suppressAnimatedBackdrop) {
+                        AnimatedFluidArtworkBackdrop(
+                            artworkUri = song.artworkUri,
+                            fallbackColors = fallbackColors,
+                            isAnimating = true,
+                            isDark = isDark,
+                            darkenOverlay = if (isDark) 0.14f else 0.06f
+                        )
+                    } else {
+                        Box(modifier = Modifier.fillMaxSize())
+                    }
                 }
             }
         }
@@ -418,7 +394,7 @@ fun LyricsScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding()
+                .stableStatusBarsPadding()
                 .navigationBarsPadding()
         ) {
             // Shared-element Top Bar: artwork shrinks to top-left, title + artist glide beside it
@@ -443,18 +419,10 @@ fun LyricsScreen(
                         shape = RoundedCornerShape(12.dp),
                         iconSize = 22.dp,
                         crossfade = false,
+                        maxSizePx = 512,
                         useRotatingDiscFallback = song.contentUri.startsWith("tdlib://"),
                         isPlaying = isPlaying,
                         modifier = Modifier.fillMaxSize()
-                    )
-                    AnimatedArtworkOverlay(
-                        artist = song.artist,
-                        title = song.title,
-                        album = song.album,
-                        enabled = animatedArtworkEnabled,
-                        useAppleMusic = useAppleMusicCovers,
-                        durationMs = durationMs,
-                        isPlaying = isPlaying
                     )
                 }
 
@@ -510,6 +478,7 @@ fun LyricsScreen(
                     Box(
                         modifier = Modifier
                             .size(34.dp)
+                            .onGloballyPositioned { styleAnchorInRoot = it.boundsInRoot().center }
                             .clip(CircleShape)
                             .background(chipGlassBg)
                             .border(0.75.dp, chipGlassBorder, CircleShape)
@@ -527,6 +496,7 @@ fun LyricsScreen(
                     Box(
                         modifier = Modifier
                             .size(34.dp)
+                            .onGloballyPositioned { bgAnchorInRoot = it.boundsInRoot().center }
                             .clip(CircleShape)
                             .background(if (showBgDialog) accentColor.copy(alpha = 0.30f) else chipGlassBg)
                             .border(0.75.dp, chipGlassBorder, CircleShape)
@@ -561,377 +531,46 @@ fun LyricsScreen(
                 }
             }
 
-            // Collapsible Sync Offset Bar (-3.0s .. +3.0s)
-            AnimatedVisibility(
-                visible = showOffsetBar,
-                enter = expandVertically(tween(220)) + fadeIn(tween(180)),
-                exit = shrinkVertically(tween(180)) + fadeOut(tween(140))
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 18.dp, vertical = 4.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(chipGlassBg)
-                        .border(0.75.dp, chipGlassBorder, RoundedCornerShape(16.dp))
-                        .padding(horizontal = 14.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = "Offset  ${String.format(java.util.Locale.US, "%+.1fs", lyricsOffsetMs / 1000f)}",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = inkColor
-                    )
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = { onAdjustOffsetMs(lyricsOffsetMs - 100) }, modifier = Modifier.size(32.dp)) {
-                            Icon(Icons.Rounded.Remove, contentDescription = "Earlier", tint = inkColor, modifier = Modifier.size(17.dp))
-                        }
-                        TextButton(onClick = { onAdjustOffsetMs(0) }) {
-                            Text("Reset", color = if (isDark) Color.White else tokens.accent, style = MaterialTheme.typography.labelMedium)
-                        }
-                        IconButton(onClick = { onAdjustOffsetMs(lyricsOffsetMs + 100) }, modifier = Modifier.size(32.dp)) {
-                            Icon(Icons.Rounded.Add, contentDescription = "Later", tint = inkColor, modifier = Modifier.size(17.dp))
-                        }
-                    }
-                }
-            }
-
-            // Lyrics Stage (fades & slides in cleanly and expands to full screen when controls hide)
-            BoxWithConstraints(
+            // Lyrics Stage (shared reusable viewport)
+            LyricsViewportStage(
+                song = song,
+                lyrics = lyrics,
+                effectivePosMs = effectivePosMs,
+                isPlaying = isPlaying,
+                wordSyncEnabled = wordSyncEnabled,
+                lyricsStyle = lyricsStyle,
+                blurUnfocused = blurUnfocused,
+                lyricsOffsetMs = lyricsOffsetMs,
+                reducedEffects = reducedEffects,
+                accentColor = accentColor,
+                secondaryAccent = secondaryAccent,
+                artworkColors = artworkColors,
+                inkColor = inkColor,
+                inkSecondary = inkSecondary,
+                chipGlassBg = chipGlassBg,
+                chipGlassBorder = chipGlassBorder,
+                showOffsetBar = showOffsetBar,
+                onAdjustOffsetMs = onAdjustOffsetMs,
+                onSeekTo = onSeekTo,
+                onImportLrc = { lrcPicker.launch(arrayOf("*/*")) },
+                onRefreshSources = onRefreshSources,
+                onUserInteract = {
+                    controlsVisible = true
+                    interactionNonce++
+                },
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
                     .then(lyricsStageEnterExitMod)
-            ) {
-                val viewportHeightPx = with(LocalDensity.current) { maxHeight.toPx() }
-                val targetFocusOffset = -(viewportHeightPx * 0.28f).toInt()
-
-                LaunchedEffect(activeIndex, lyricsStyle, isUserBrowsing) {
-                    if (
-                        activeIndex >= 0 && lyrics.isSynced && !isUserBrowsing &&
-                        lyricsStyle != LyricsStyleMode.CHASE &&
-                        lyricsStyle != LyricsStyleMode.BUBBLE
-                    ) {
-                        listState.animateScrollToItem(
-                            index = activeIndex,
-                            scrollOffset = targetFocusOffset
-                        )
-                    }
-                }
-
-                when {
-                    lyrics.isLoading -> LyricsShimmerSkeleton(inkColor)
-
-                    lyrics.isSynced && lyricsStyle == LyricsStyleMode.CHASE -> {
-                        ChaseLyricsStage(
-                            lines = lyrics.syncedLines,
-                            positionMs = effectivePosMs,
-                            wordSyncEnabled = wordSyncEnabled,
-                            isDark = isDark,
-                            inkColor = inkColor,
-                            artworkColors = artworkColors,
-                            onSeekTo = { seekMs ->
-                                isUserBrowsing = false
-                                onSeekTo(seekMs)
-                            },
-                            isPlaying = isPlaying,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    }
-
-                    lyrics.isSynced && lyricsStyle == LyricsStyleMode.BUBBLE -> {
-                        BubbleLyricsStage(
-                            song = song,
-                            lines = lyrics.syncedLines,
-                            listState = listState,
-                            activeIndex = activeIndex,
-                            positionMs = effectivePosMs,
-                            isPlaying = isPlaying,
-                            isUserBrowsing = isUserBrowsing,
-                            blurUnfocused = blurUnfocused,
-                            reducedEffects = reducedEffects,
-                            wordSyncEnabled = wordSyncEnabled,
-                            artworkColors = artworkColors,
-                            inkColor = inkColor,
-                            isDark = isDark,
-                            targetFocusOffset = -(viewportHeightPx * 0.34f).toInt(),
-                            onSeekTo = onSeekTo,
-                            onStopBrowsing = { isUserBrowsing = false },
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    }
-
-                    lyrics.isSynced -> {
-                        val edgeFadeBrush = remember {
-                            Brush.verticalGradient(
-                                0.0f to Color.Transparent,
-                                0.11f to Color.Black,
-                                0.84f to Color.Black,
-                                1.0f to Color.Transparent
-                            )
-                        }
-                        val effectiveLines = lyrics.syncedLines
-                        val isCompactH = maxHeight < 420.dp
-                        LazyColumn(
-                            state = listState,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .fadingEdge(edgeFadeBrush),
-                            contentPadding = PaddingValues(
-                                start = if (lyricsStyle == LyricsStyleMode.TIMELINE) 18.dp else 24.dp,
-                                end = if (lyricsStyle == LyricsStyleMode.TIMELINE) 18.dp else 24.dp,
-                                top = if (isCompactH) 36.dp else 120.dp,
-                                bottom = if (isCompactH) 64.dp else 220.dp
-                            ),
-                            verticalArrangement = Arrangement.spacedBy(
-                                when (lyricsStyle) {
-                                    LyricsStyleMode.MINIMAL -> 26.dp
-                                    LyricsStyleMode.CENTERED -> 28.dp
-                                    LyricsStyleMode.TIMELINE -> 0.dp
-                                    LyricsStyleMode.CHASE -> 0.dp
-                                    LyricsStyleMode.BUBBLE -> 0.dp
-                                }
-                            )
-                        ) {
-                            itemsIndexed(
-                                items = effectiveLines,
-                                key = { idx, line -> "${idx}_${line.timestampMs}" }
-                            ) { idx, line ->
-                                val isActive = idx == activeIndex
-                                val isPast = activeIndex >= 0 && idx < activeIndex
-                                val distance = if (activeIndex >= 0) abs(idx - activeIndex) else idx.coerceAtMost(4)
-                                val nextLineStartMs = effectiveLines.getOrNull(idx + 1)?.timestampMs
-                                    ?: (line.timestampMs + 4200L)
-
-                                // Real word timestamps if available, otherwise smooth synthesized word sweep
-                                val lineWords = remember(line, nextLineStartMs, wordSyncEnabled) {
-                                    when {
-                                        !wordSyncEnabled -> emptyList()
-                                        line.hasWordSync -> line.words
-                                        else -> LrcParser.effectiveWordsForLine(line, nextLineStartMs)
-                                    }
-                                }
-
-                                val blurDp by animateDpAsState(
-                                    targetValue = when {
-                                        reducedEffects || !blurUnfocused || isActive || isUserBrowsing -> 0.dp
-                                        distance == 1 -> 0.9.dp
-                                        distance == 2 -> 1.7.dp
-                                        else -> 2.6.dp
-                                    },
-                                    animationSpec = tween(360, easing = LyricScrollEasing),
-                                    label = "lyric_blur"
-                                )
-
-                                val blurModifier = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && blurDp > 0.05.dp) {
-                                    Modifier.blur(blurDp)
-                                } else Modifier
-
-                                val inactiveAlpha = when {
-                                    isUserBrowsing -> 0.72f
-                                    distance == 1 -> if (isPast) 0.42f else 0.56f
-                                    distance == 2 -> if (isPast) 0.30f else 0.40f
-                                    else -> 0.24f
-                                }
-
-                                if (line.isGap) {
-                                    androidx.compose.animation.AnimatedVisibility(
-                                        visible = isActive,
-                                        enter = fadeIn(tween(260)) + scaleIn(initialScale = 0.7f, animationSpec = NivakMotion.SoftSpring),
-                                        exit = fadeOut(tween(220)) + scaleOut(targetScale = 0.7f)
-                                    ) {
-                                        InstrumentalBreakDots(
-                                            dotColor = inkColor,
-                                            modifier = Modifier.padding(vertical = 8.dp)
-                                        )
-                                    }
-                                } else {
-                                    when (lyricsStyle) {
-                                        LyricsStyleMode.MINIMAL -> MinimalLyricRow(
-                                            line = line,
-                                            words = lineWords,
-                                            isActive = isActive,
-                                            inactiveAlpha = inactiveAlpha,
-                                            positionMs = effectivePosMs,
-                                            inkColor = inkColor,
-                                            isDark = isDark,
-                                            blurModifier = blurModifier,
-                                            onClick = {
-                                                isUserBrowsing = false
-                                                onSeekTo(line.timestampMs)
-                                            }
-                                        )
-
-                                        LyricsStyleMode.CENTERED -> ObsidianLyricRow(
-                                            line = line,
-                                            words = lineWords,
-                                            isActive = isActive,
-                                            inactiveAlpha = inactiveAlpha,
-                                            positionMs = effectivePosMs,
-                                            lineEndMs = nextLineStartMs,
-                                            inkColor = inkColor,
-                                            glowColor = if (isDark) secondaryAccent else accentColor,
-                                            isDark = isDark,
-                                            centered = true,
-                                            kineticPop = true,
-                                            fontSize = 30.sp,
-                                            lineHeight = 40.sp,
-                                            blurModifier = blurModifier,
-                                            onClick = {
-                                                isUserBrowsing = false
-                                                onSeekTo(line.timestampMs)
-                                            }
-                                        )
-
-                                        LyricsStyleMode.TIMELINE -> TimelineLyricRow(
-                                            line = line,
-                                            words = lineWords,
-                                            isActive = isActive,
-                                            isPast = isPast,
-                                            isFirst = idx == 0,
-                                            isLast = idx == effectiveLines.lastIndex,
-                                            inactiveAlpha = inactiveAlpha,
-                                            positionMs = effectivePosMs,
-                                            inkColor = inkColor,
-                                            accent = if (isDark) Color.White else accentColor,
-                                            blurModifier = blurModifier,
-                                            onClick = {
-                                                isUserBrowsing = false
-                                                onSeekTo(line.timestampMs)
-                                            }
-                                        )
-
-                                        LyricsStyleMode.CHASE,
-                                        LyricsStyleMode.BUBBLE -> Unit
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    !lyrics.plainText.isNullOrBlank() -> {
-                        val edgeFadeBrush = remember {
-                            Brush.verticalGradient(
-                                0.0f to Color.Transparent,
-                                0.08f to Color.Black,
-                                0.88f to Color.Black,
-                                1.0f to Color.Transparent
-                            )
-                        }
-                        Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .fadingEdge(edgeFadeBrush)
-                                .verticalScroll(rememberScrollState())
-                                .padding(horizontal = 24.dp, vertical = 32.dp)
-                        ) {
-                            Text(
-                                text = lyrics.plainText,
-                                fontSize = 21.sp,
-                                lineHeight = 34.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = inkColor.copy(alpha = 0.88f)
-                            )
-                        }
-                    }
-
-                    else -> {
-                        Column(
-                            modifier = Modifier.fillMaxSize().padding(32.dp),
-                            verticalArrangement = Arrangement.Center,
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Lyrics,
-                                contentDescription = null,
-                                tint = inkColor.copy(alpha = 0.42f),
-                                modifier = Modifier.size(56.dp)
-                            )
-                            Spacer(modifier = Modifier.height(16.dp))
-                            Text(
-                                text = "No lyrics found",
-                                style = MaterialTheme.typography.headlineSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = inkColor
-                            )
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Text(
-                                text = "Searched your enabled providers. Try again or import a local .lrc file.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = inkSecondary,
-                                textAlign = TextAlign.Center
-                            )
-                            Spacer(modifier = Modifier.height(22.dp))
-                            Button(
-                                onClick = onRefreshSources,
-                                shape = RoundedCornerShape(999.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = tokens.primaryButtonBg,
-                                    contentColor = tokens.primaryButtonFg
-                                ),
-                                modifier = Modifier.pressableScale()
-                            ) {
-                                Icon(Icons.Rounded.AutoAwesome, null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text("Retry Sources")
-                            }
-                            Spacer(modifier = Modifier.height(10.dp))
-                            OutlinedButton(
-                                onClick = { lrcPicker.launch(arrayOf("*/*")) },
-                                shape = RoundedCornerShape(999.dp),
-                                border = androidx.compose.foundation.BorderStroke(1.dp, chipGlassBorder),
-                                modifier = Modifier.pressableScale()
-                            ) {
-                                Icon(Icons.Rounded.FileUpload, null, tint = inkColor, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text("Import .lrc", color = inkColor)
-                            }
-                        }
-                    }
-                }
-
-                // Floating "Resume Sync" pill when user manually scrolls away
-                androidx.compose.animation.AnimatedVisibility(
-                    visible = isUserBrowsing && lyrics.isSynced && activeIndex >= 0,
-                    enter = fadeIn(tween(180)) + slideInVertically { it / 2 },
-                    exit = fadeOut(tween(160)) + slideOutVertically { it / 2 },
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(end = 20.dp, bottom = 14.dp)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(chipGlassBg)
-                            .border(0.75.dp, chipGlassBorder, RoundedCornerShape(999.dp))
-                            .pressableScale(pressedScale = 0.92f)
-                            .clickable {
-                                isUserBrowsing = false
-                                coroutineScope.launch {
-                                    listState.animateScrollToItem(
-                                        index = activeIndex.coerceAtLeast(0),
-                                        scrollOffset = targetFocusOffset
-                                    )
-                                }
-                            }
-                            .padding(horizontal = 14.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(Icons.Rounded.Sync, null, tint = inkColor, modifier = Modifier.size(14.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Sync", style = MaterialTheme.typography.labelMedium, color = inkColor)
-                    }
-                }
-            }
+            )
 
             // Bottom Controls Dock + Source Switcher (auto-hides smoothly after 5s without touch)
             AnimatedVisibility(
                 visible = controlsVisible,
                 enter = fadeIn(spring(dampingRatio = 0.90f, stiffness = 360f)) +
-                    expandVertically(spring(dampingRatio = 0.88f, stiffness = 360f)),
-                exit = fadeOut(spring(dampingRatio = 0.92f, stiffness = 360f)) +
-                    shrinkVertically(spring(dampingRatio = 0.88f, stiffness = 360f)),
+                    slideInVertically(spring(dampingRatio = 0.88f, stiffness = 360f)) { it / 5 },
+                exit = fadeOut(spring(dampingRatio = 0.92f, stiffness = 380f)) +
+                    slideOutVertically(spring(dampingRatio = 0.88f, stiffness = 380f)) { it / 5 },
                 modifier = Modifier.fillMaxWidth()
             ) {
                 val safeDuration = durationMs.coerceAtLeast(1L)
@@ -959,9 +598,7 @@ fun LyricsScreen(
                         ?: lyrics.source.takeIf { it != com.nivak.player.domain.model.LyricsSource.NONE }?.name
                         ?: "Source").uppercase()
                     Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .playerSharedBounds("player_controls_${song.id}"),
+                        modifier = Modifier.fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Column(modifier = Modifier.fillMaxWidth()) {
@@ -998,6 +635,7 @@ fun LyricsScreen(
                                 )
                                 Row(
                                     modifier = Modifier
+                                        .onGloballyPositioned { sourceAnchorInRoot = it.boundsInRoot().center }
                                         .clip(RoundedCornerShape(999.dp))
                                         .pressableScale(pressedScale = 0.92f)
                                         .clickable {
@@ -1041,45 +679,47 @@ fun LyricsScreen(
                             horizontalArrangement = Arrangement.SpaceEvenly,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Box(
+                            AnimatedSkipButton(
+                                isNext = false,
+                                icon = Icons.Rounded.SkipPrevious,
+                                contentDescription = "Previous",
+                                tint = inkColor,
+                                iconSize = 40.dp,
+                                onClick = {
+                                    interactionNonce++
+                                    onPrevious()
+                                },
                                 modifier = Modifier
                                     .size(54.dp)
                                     .clip(CircleShape)
-                                    .pressableScale(pressedScale = 0.84f)
-                                    .clickable {
-                                        interactionNonce++
-                                        onPrevious()
-                                    },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(Icons.Rounded.SkipPrevious, contentDescription = "Previous", tint = inkColor, modifier = Modifier.size(40.dp))
-                            }
-                            Box(
+                            )
+                            AnimatedPlayPauseButton(
+                                isPlaying = isPlaying,
+                                tint = inkColor,
+                                size = 46.dp,
+                                haloColor = inkColor,
+                                onClick = {
+                                    interactionNonce++
+                                    onPlayPause()
+                                },
                                 modifier = Modifier
                                     .size(68.dp)
                                     .clip(CircleShape)
-                                    .pressableScale(pressedScale = 0.86f)
-                                    .clickable {
-                                        interactionNonce++
-                                        onPlayPause()
-                                    },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                AnimatedPlayPauseGlyph(isPlaying = isPlaying, tint = inkColor, size = 46.dp)
-                            }
-                            Box(
+                            )
+                            AnimatedSkipButton(
+                                isNext = true,
+                                icon = Icons.Rounded.SkipNext,
+                                contentDescription = "Next",
+                                tint = inkColor,
+                                iconSize = 40.dp,
+                                onClick = {
+                                    interactionNonce++
+                                    onNext()
+                                },
                                 modifier = Modifier
                                     .size(54.dp)
                                     .clip(CircleShape)
-                                    .pressableScale(pressedScale = 0.84f)
-                                    .clickable {
-                                        interactionNonce++
-                                        onNext()
-                                    },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(Icons.Rounded.SkipNext, contentDescription = "Next", tint = inkColor, modifier = Modifier.size(40.dp))
-                            }
+                            )
                         }
                     }
 
@@ -1106,11 +746,13 @@ fun LyricsScreen(
                                 modifier = Modifier
                                     .width(68.dp)
                                     .clip(RoundedCornerShape(12.dp))
+                                    .background(inkColor.copy(alpha = 0.16f))
                                     .pressableScale(pressedScale = 0.88f)
-                                    .clickable {
-                                        interactionNonce++
-                                        onBack()
-                                    }
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null,
+                                        onClick = onBack
+                                    )
                                     .padding(vertical = 8.dp),
                                 contentAlignment = Alignment.Center
                             ) {
@@ -1187,6 +829,7 @@ fun LyricsScreen(
     if (showSourceDialog) {
         LyricsSourcePickerDialog(
             currentProviderName = lyrics.providerName,
+            anchorInRoot = sourceAnchorInRoot,
             onSelectAuto = {
                 showSourceDialog = false
                 onSelectSource(null)
@@ -1206,6 +849,7 @@ fun LyricsScreen(
     if (showStyleDialog) {
         LyricsStylePickerDialog(
             selected = lyricsStyle,
+            anchorInRoot = styleAnchorInRoot,
             onSelect = {
                 onSelectStyle(it)
                 showStyleDialog = false
@@ -1218,12 +862,459 @@ fun LyricsScreen(
         LyricsBackgroundPickerDialog(
             selected = lyricsBackgroundMode,
             previewColors = artworkColors,
+            anchorInRoot = bgAnchorInRoot,
             onSelect = {
                 onSelectBackgroundMode(it)
                 showBgDialog = false
             },
             onDismiss = { showBgDialog = false }
         )
+    }
+}
+
+@Composable
+internal fun LyricsViewportStage(
+    song: Song,
+    lyrics: LyricsData,
+    effectivePosMs: Long,
+    isPlaying: Boolean,
+    wordSyncEnabled: Boolean,
+    lyricsStyle: LyricsStyleMode,
+    blurUnfocused: Boolean,
+    lyricsOffsetMs: Int,
+    reducedEffects: Boolean,
+    accentColor: Color,
+    secondaryAccent: Color,
+    artworkColors: List<Color>,
+    inkColor: Color,
+    inkSecondary: Color,
+    chipGlassBg: Color,
+    chipGlassBorder: Color,
+    showOffsetBar: Boolean,
+    onAdjustOffsetMs: (Int) -> Unit,
+    onSeekTo: (Long) -> Unit,
+    onImportLrc: () -> Unit,
+    onRefreshSources: () -> Unit,
+    onUserInteract: () -> Unit = {},
+    modifier: Modifier = Modifier
+) {
+    val tokens = NivakThemeTokens.colors
+    val isDark = tokens.isDark || (inkColor == Color.White)
+    val listState = rememberLazyListState()
+    val coroutineScope = rememberCoroutineScope()
+    val activeIndex = if (lyrics.isSynced) {
+        LrcParser.findActiveLineIndex(lyrics.syncedLines, effectivePosMs)
+    } else -1
+
+    var isUserBrowsing by remember(song.id) { mutableStateOf(false) }
+    val browseResumeMs = if (lyricsStyle == LyricsStyleMode.APPLE_MUSIC) 3_000L else 10_000L
+    LaunchedEffect(listState.interactionSource, browseResumeMs) {
+        var resumeJob: kotlinx.coroutines.Job? = null
+        listState.interactionSource.interactions.collect { interaction ->
+            when (interaction) {
+                is DragInteraction.Start -> {
+                    resumeJob?.cancel()
+                    isUserBrowsing = true
+                    onUserInteract()
+                }
+                is DragInteraction.Stop, is DragInteraction.Cancel -> {
+                    onUserInteract()
+                    resumeJob?.cancel()
+                    resumeJob = launch {
+                        delay(browseResumeMs)
+                        isUserBrowsing = false
+                    }
+                }
+            }
+        }
+    }
+
+    Column(modifier = modifier) {
+        AnimatedVisibility(
+            visible = showOffsetBar,
+            enter = expandVertically(tween(220)) + fadeIn(tween(180)),
+            exit = shrinkVertically(tween(180)) + fadeOut(tween(140))
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp, vertical = 4.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(chipGlassBg)
+                    .border(0.75.dp, chipGlassBorder, RoundedCornerShape(16.dp))
+                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "Offset  ${String.format(java.util.Locale.US, "%+.1fs", lyricsOffsetMs / 1000f)}",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = inkColor
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = { onAdjustOffsetMs(lyricsOffsetMs - 100) }, modifier = Modifier.size(32.dp)) {
+                        Icon(Icons.Rounded.Remove, contentDescription = "Earlier", tint = inkColor, modifier = Modifier.size(17.dp))
+                    }
+                    TextButton(onClick = { onAdjustOffsetMs(0) }) {
+                        Text("Reset", color = if (isDark) Color.White else tokens.accent, style = MaterialTheme.typography.labelMedium)
+                    }
+                    IconButton(onClick = { onAdjustOffsetMs(lyricsOffsetMs + 100) }, modifier = Modifier.size(32.dp)) {
+                        Icon(Icons.Rounded.Add, contentDescription = "Later", tint = inkColor, modifier = Modifier.size(17.dp))
+                    }
+                }
+            }
+        }
+
+        BoxWithConstraints(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+        ) {
+            val viewportHeightPx = with(LocalDensity.current) { maxHeight.toPx() }
+            val targetFocusOffset = -(viewportHeightPx * 0.28f).toInt()
+
+            LaunchedEffect(activeIndex, lyricsStyle, isUserBrowsing) {
+                if (
+                    activeIndex >= 0 && lyrics.isSynced && !isUserBrowsing &&
+                    lyricsStyle != LyricsStyleMode.APPLE_MUSIC &&
+                    lyricsStyle != LyricsStyleMode.CHASE &&
+                    lyricsStyle != LyricsStyleMode.BUBBLE
+                ) {
+                    listState.animateScrollToItem(
+                        index = activeIndex,
+                        scrollOffset = targetFocusOffset
+                    )
+                }
+            }
+
+            when {
+                lyrics.isLoading -> LyricsShimmerSkeleton(inkColor)
+
+                lyrics.isSynced && lyricsStyle == LyricsStyleMode.APPLE_MUSIC -> {
+                    val isCompactH = maxHeight < 420.dp
+                    AppleMusicLyricsStage(
+                        lines = lyrics.syncedLines,
+                        listState = listState,
+                        activeSourceIndex = activeIndex,
+                        positionMs = effectivePosMs,
+                        isUserBrowsing = isUserBrowsing,
+                        blurUnfocused = blurUnfocused,
+                        reducedEffects = reducedEffects,
+                        wordSyncEnabled = wordSyncEnabled,
+                        inkColor = inkColor,
+                        glowColor = if (isDark) secondaryAccent else accentColor,
+                        isDark = isDark,
+                        viewportHeightPx = viewportHeightPx,
+                        isCompactHeight = isCompactH,
+                        onSeekTo = { seekMs ->
+                            isUserBrowsing = false
+                            onSeekTo(seekMs)
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+
+                lyrics.isSynced && lyricsStyle == LyricsStyleMode.CHASE -> {
+                    ChaseLyricsStage(
+                        lines = lyrics.syncedLines,
+                        positionMs = effectivePosMs,
+                        wordSyncEnabled = wordSyncEnabled,
+                        isDark = isDark,
+                        inkColor = inkColor,
+                        artworkColors = artworkColors,
+                        onSeekTo = { seekMs ->
+                            isUserBrowsing = false
+                            onSeekTo(seekMs)
+                        },
+                        isPlaying = isPlaying,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+
+                lyrics.isSynced && lyricsStyle == LyricsStyleMode.BUBBLE -> {
+                    BubbleLyricsStage(
+                        song = song,
+                        lines = lyrics.syncedLines,
+                        listState = listState,
+                        activeIndex = activeIndex,
+                        positionMs = effectivePosMs,
+                        isPlaying = isPlaying,
+                        isUserBrowsing = isUserBrowsing,
+                        blurUnfocused = blurUnfocused,
+                        reducedEffects = reducedEffects,
+                        wordSyncEnabled = wordSyncEnabled,
+                        artworkColors = artworkColors,
+                        inkColor = inkColor,
+                        isDark = isDark,
+                        targetFocusOffset = -(viewportHeightPx * 0.34f).toInt(),
+                        onSeekTo = onSeekTo,
+                        onStopBrowsing = { isUserBrowsing = false },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+
+                lyrics.isSynced -> {
+                    val edgeFadeBrush = remember {
+                        Brush.verticalGradient(
+                            0.0f to Color.Transparent,
+                            0.11f to Color.Black,
+                            0.84f to Color.Black,
+                            1.0f to Color.Transparent
+                        )
+                    }
+                    val effectiveLines = lyrics.syncedLines
+                    val isCompactH = maxHeight < 420.dp
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .fadingEdge(edgeFadeBrush),
+                        contentPadding = PaddingValues(
+                            start = if (lyricsStyle == LyricsStyleMode.TIMELINE) 18.dp else 24.dp,
+                            end = if (lyricsStyle == LyricsStyleMode.TIMELINE) 18.dp else 24.dp,
+                            top = if (isCompactH) 36.dp else 120.dp,
+                            bottom = if (isCompactH) 64.dp else 220.dp
+                        ),
+                        verticalArrangement = Arrangement.spacedBy(
+                            when (lyricsStyle) {
+                                LyricsStyleMode.APPLE_MUSIC -> 22.dp
+                                LyricsStyleMode.MINIMAL -> 26.dp
+                                LyricsStyleMode.CENTERED -> 28.dp
+                                LyricsStyleMode.TIMELINE -> 0.dp
+                                LyricsStyleMode.CHASE -> 0.dp
+                                LyricsStyleMode.BUBBLE -> 0.dp
+                            }
+                        )
+                    ) {
+                        itemsIndexed(
+                            items = effectiveLines,
+                            key = { idx, line -> "${idx}_${line.timestampMs}" }
+                        ) { idx, line ->
+                            val isActive = idx == activeIndex
+                            val isPast = activeIndex >= 0 && idx < activeIndex
+                            val distance = if (activeIndex >= 0) abs(idx - activeIndex) else idx.coerceAtMost(4)
+                            val nextLineStartMs = effectiveLines.getOrNull(idx + 1)?.timestampMs
+                                ?: (line.timestampMs + 4200L)
+
+                            val lineWords = remember(line, nextLineStartMs, wordSyncEnabled) {
+                                when {
+                                    !wordSyncEnabled -> emptyList()
+                                    line.hasWordSync -> line.words
+                                    else -> LrcParser.effectiveWordsForLine(line, nextLineStartMs)
+                                }
+                            }
+
+                            val blurDp by animateDpAsState(
+                                targetValue = when {
+                                    reducedEffects || !blurUnfocused || isActive || isUserBrowsing -> 0.dp
+                                    distance == 1 -> 0.9.dp
+                                    distance == 2 -> 1.7.dp
+                                    else -> 2.6.dp
+                                },
+                                animationSpec = tween(360, easing = LyricScrollEasing),
+                                label = "lyric_blur"
+                            )
+
+                            val blurModifier = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && blurDp > 0.05.dp) {
+                                Modifier.blur(blurDp)
+                            } else Modifier
+
+                            val inactiveAlpha = when {
+                                isUserBrowsing -> 0.72f
+                                distance == 1 -> if (isPast) 0.42f else 0.56f
+                                distance == 2 -> if (isPast) 0.30f else 0.40f
+                                else -> 0.24f
+                            }
+
+                            if (line.isGap) {
+                                androidx.compose.animation.AnimatedVisibility(
+                                    visible = isActive,
+                                    enter = fadeIn(tween(260)) + scaleIn(initialScale = 0.7f, animationSpec = NivakMotion.SoftSpring),
+                                    exit = fadeOut(tween(220)) + scaleOut(targetScale = 0.7f)
+                                ) {
+                                    InstrumentalBreakDots(
+                                        dotColor = inkColor,
+                                        modifier = Modifier.padding(vertical = 8.dp)
+                                    )
+                                }
+                            } else {
+                                when (lyricsStyle) {
+                                    LyricsStyleMode.MINIMAL -> MinimalLyricRow(
+                                        line = line,
+                                        words = lineWords,
+                                        isActive = isActive,
+                                        inactiveAlpha = inactiveAlpha,
+                                        positionMs = effectivePosMs,
+                                        inkColor = inkColor,
+                                        isDark = isDark,
+                                        blurModifier = blurModifier,
+                                        onClick = {
+                                            isUserBrowsing = false
+                                            onSeekTo(line.timestampMs)
+                                        }
+                                    )
+
+                                    LyricsStyleMode.CENTERED -> ObsidianLyricRow(
+                                        line = line,
+                                        words = lineWords,
+                                        isActive = isActive,
+                                        inactiveAlpha = inactiveAlpha,
+                                        positionMs = effectivePosMs,
+                                        lineEndMs = nextLineStartMs,
+                                        inkColor = inkColor,
+                                        glowColor = if (isDark) secondaryAccent else accentColor,
+                                        isDark = isDark,
+                                        centered = true,
+                                        kineticPop = true,
+                                        fontSize = 30.sp,
+                                        lineHeight = 40.sp,
+                                        blurModifier = blurModifier,
+                                        onClick = {
+                                            isUserBrowsing = false
+                                            onSeekTo(line.timestampMs)
+                                        }
+                                    )
+
+                                    LyricsStyleMode.TIMELINE -> TimelineLyricRow(
+                                        line = line,
+                                        words = lineWords,
+                                        isActive = isActive,
+                                        isPast = isPast,
+                                        isFirst = idx == 0,
+                                        isLast = idx == effectiveLines.lastIndex,
+                                        inactiveAlpha = inactiveAlpha,
+                                        positionMs = effectivePosMs,
+                                        inkColor = inkColor,
+                                        accent = if (isDark) Color.White else accentColor,
+                                        blurModifier = blurModifier,
+                                        onClick = {
+                                            isUserBrowsing = false
+                                            onSeekTo(line.timestampMs)
+                                        }
+                                    )
+
+                                    LyricsStyleMode.APPLE_MUSIC,
+                                    LyricsStyleMode.CHASE,
+                                    LyricsStyleMode.BUBBLE -> Unit
+                                }
+                            }
+                        }
+                    }
+                }
+
+                !lyrics.plainText.isNullOrBlank() -> {
+                    val edgeFadeBrush = remember {
+                        Brush.verticalGradient(
+                            0.0f to Color.Transparent,
+                            0.08f to Color.Black,
+                            0.88f to Color.Black,
+                            1.0f to Color.Transparent
+                        )
+                    }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .fadingEdge(edgeFadeBrush)
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 24.dp, vertical = 32.dp)
+                    ) {
+                        Text(
+                            text = lyrics.plainText,
+                            fontSize = 21.sp,
+                            lineHeight = 34.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = inkColor.copy(alpha = 0.88f)
+                        )
+                    }
+                }
+
+                else -> {
+                    Column(
+                        modifier = Modifier.fillMaxSize().padding(32.dp),
+                        verticalArrangement = Arrangement.Center,
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Lyrics,
+                            contentDescription = null,
+                            tint = inkColor.copy(alpha = 0.42f),
+                            modifier = Modifier.size(56.dp)
+                        )
+                        Spacer(modifier = Modifier.height(16.dp))
+                        Text(
+                            text = "No lyrics found",
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = inkColor
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = "Searched your enabled providers. Try again or import a local .lrc file.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = inkSecondary,
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(modifier = Modifier.height(22.dp))
+                        Button(
+                            onClick = onRefreshSources,
+                            shape = RoundedCornerShape(999.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = tokens.primaryButtonBg,
+                                contentColor = tokens.primaryButtonFg
+                            ),
+                            modifier = Modifier.pressableScale()
+                        ) {
+                            Icon(Icons.Rounded.AutoAwesome, null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Retry Sources")
+                        }
+                        Spacer(modifier = Modifier.height(10.dp))
+                        OutlinedButton(
+                            onClick = onImportLrc,
+                            shape = RoundedCornerShape(999.dp),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, chipGlassBorder),
+                            modifier = Modifier.pressableScale()
+                        ) {
+                            Icon(Icons.Rounded.FileUpload, null, tint = inkColor, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Import .lrc", color = inkColor)
+                        }
+                    }
+                }
+            }
+
+            androidx.compose.animation.AnimatedVisibility(
+                visible = isUserBrowsing && lyrics.isSynced && activeIndex >= 0,
+                enter = fadeIn(tween(180)) + slideInVertically { it / 2 },
+                exit = fadeOut(tween(160)) + slideOutVertically { it / 2 },
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 20.dp, bottom = 14.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(chipGlassBg)
+                        .border(0.75.dp, chipGlassBorder, RoundedCornerShape(999.dp))
+                        .pressableScale(pressedScale = 0.92f)
+                        .clickable {
+                            isUserBrowsing = false
+                            coroutineScope.launch {
+                                listState.animateScrollToItem(
+                                    index = activeIndex.coerceAtLeast(0),
+                                    scrollOffset = targetFocusOffset
+                                )
+                            }
+                        }
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Rounded.Sync, null, tint = inkColor, modifier = Modifier.size(14.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Sync", style = MaterialTheme.typography.labelMedium, color = inkColor)
+                }
+            }
+        }
     }
 }
 
@@ -1613,27 +1704,23 @@ private fun TimelineLyricRow(
 fun LyricsStylePickerDialog(
     selected: LyricsStyleMode,
     onSelect: (LyricsStyleMode) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    anchorInRoot: Offset? = null
 ) {
     val tokens = NivakThemeTokens.colors
-    Dialog(onDismissRequest = onDismiss) {
+    GlassOverlayCard(
+        title = "Lyrics Style",
+        centeredHeader = true,
+        showCloseButton = false,
+        anchorInRoot = anchorInRoot,
+        onDismiss = onDismiss
+    ) { dismissAnimated ->
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(28.dp))
-                .background(tokens.dialogBg)
-                .border(0.8.dp, tokens.dialogBorder, RoundedCornerShape(28.dp))
-                .padding(horizontal = 18.dp, vertical = 20.dp)
                 .verticalScroll(rememberScrollState()),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Text(
-                text = "Lyrics Style",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.SemiBold,
-                color = tokens.textPrimary
-            )
-            Spacer(modifier = Modifier.height(14.dp))
             LyricsStyleMode.entries.forEach { mode ->
                 val isSelected = mode == selected
                 val rowBg by animateColorAsState(
@@ -1647,7 +1734,10 @@ fun LyricsStylePickerDialog(
                         .clip(RoundedCornerShape(16.dp))
                         .background(rowBg)
                         .pressableScale(pressedScale = 0.96f)
-                        .clickable { onSelect(mode) }
+                        .clickable {
+                            dismissAnimated()
+                            onSelect(mode)
+                        }
                         .padding(horizontal = 10.dp, vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -1725,27 +1815,23 @@ fun LyricsBackgroundPickerDialog(
         Color(0xFFB44C6D),
         Color(0xFF2D6A8A),
         Color(0xFF12131F)
-    )
+    ),
+    anchorInRoot: Offset? = null
 ) {
     val tokens = NivakThemeTokens.colors
-    Dialog(onDismissRequest = onDismiss) {
+    GlassOverlayCard(
+        title = "Lyrics Background",
+        centeredHeader = true,
+        showCloseButton = false,
+        anchorInRoot = anchorInRoot,
+        onDismiss = onDismiss
+    ) { dismissAnimated ->
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(28.dp))
-                .background(tokens.dialogBg)
-                .border(0.8.dp, tokens.dialogBorder, RoundedCornerShape(28.dp))
-                .padding(horizontal = 18.dp, vertical = 20.dp)
                 .verticalScroll(rememberScrollState()),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Text(
-                text = "Lyrics Background",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.SemiBold,
-                color = tokens.textPrimary
-            )
-            Spacer(modifier = Modifier.height(14.dp))
             LyricsBackgroundMode.entries.forEach { mode ->
                 val isSelected = mode == selected
                 val rowBg by animateColorAsState(if (isSelected) tokens.selectedRowBg else Color.Transparent, tween(180), label = "bg_opt")
@@ -1755,7 +1841,10 @@ fun LyricsBackgroundPickerDialog(
                         .clip(RoundedCornerShape(16.dp))
                         .background(rowBg)
                         .pressableScale(pressedScale = 0.96f)
-                        .clickable { onSelect(mode) }
+                        .clickable {
+                            dismissAnimated()
+                            onSelect(mode)
+                        }
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -1838,33 +1927,28 @@ private fun LyricsShimmerSkeleton(inkColor: Color) {
 }
 
 @Composable
-private fun LyricsSourcePickerDialog(
+internal fun LyricsSourcePickerDialog(
     currentProviderName: String?,
     onSelectAuto: () -> Unit,
     onSelectProvider: (LyricsProvider) -> Unit,
     onImportLrc: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    anchorInRoot: Offset? = null
 ) {
     val tokens = NivakThemeTokens.colors
-    Dialog(onDismissRequest = onDismiss) {
+    GlassOverlayCard(
+        title = "Lyrics Source",
+        centeredHeader = true,
+        showCloseButton = false,
+        anchorInRoot = anchorInRoot,
+        onDismiss = onDismiss
+    ) { dismissAnimated ->
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(28.dp))
-                .background(tokens.dialogBg)
-                .border(0.8.dp, tokens.dialogBorder, RoundedCornerShape(28.dp))
-                .padding(horizontal = 18.dp, vertical = 20.dp)
                 .verticalScroll(rememberScrollState()),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Text(
-                text = "Lyrics Source",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.SemiBold,
-                color = tokens.textPrimary
-            )
-            Spacer(modifier = Modifier.height(14.dp))
-
             val isAuto = currentProviderName.isNullOrBlank() || currentProviderName.equals("Auto", ignoreCase = true)
             Row(
                 modifier = Modifier
@@ -1872,7 +1956,10 @@ private fun LyricsSourcePickerDialog(
                     .clip(RoundedCornerShape(16.dp))
                     .background(if (isAuto) tokens.selectedRowBg else Color.Transparent)
                     .pressableScale(pressedScale = 0.96f)
-                    .clickable(onClick = onSelectAuto)
+                    .clickable {
+                        dismissAnimated()
+                        onSelectAuto()
+                    }
                     .padding(horizontal = 14.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -1896,7 +1983,10 @@ private fun LyricsSourcePickerDialog(
                         .clip(RoundedCornerShape(16.dp))
                         .background(rowBg)
                         .pressableScale(pressedScale = 0.96f)
-                        .clickable { onSelectProvider(provider) }
+                        .clickable {
+                            dismissAnimated()
+                            onSelectProvider(provider)
+                        }
                         .padding(horizontal = 14.dp, vertical = 11.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -1917,13 +2007,16 @@ private fun LyricsSourcePickerDialog(
                     .background(tokens.selectedRowBg.copy(alpha = 0.55f))
                     .border(0.75.dp, tokens.divider, RoundedCornerShape(16.dp))
                     .pressableScale(pressedScale = 0.96f)
-                    .clickable(onClick = onImportLrc)
+                    .clickable {
+                        dismissAnimated()
+                        onImportLrc()
+                    }
                     .padding(horizontal = 14.dp, vertical = 11.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(Icons.Rounded.FileUpload, null, tint = tokens.textPrimary, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(12.dp))
-                Text("Import .lrc file", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium, color = tokens.textPrimary)
+                Text("Import .lrc / .ttml file", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium, color = tokens.textPrimary)
             }
         }
     }

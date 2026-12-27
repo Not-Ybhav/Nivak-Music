@@ -118,7 +118,7 @@ interface PlaylistDao {
         SELECT s.* FROM songs s
         INNER JOIN playlist_songs ps ON s.id = ps.songId
         WHERE ps.playlistId = :playlistId
-        ORDER BY ps.position ASC, ps.addedAt ASC
+        ORDER BY ps.position ASC, ps.addedAt DESC
         """
     )
     fun observeSongsForPlaylist(playlistId: Long): Flow<List<SongEntity>>
@@ -131,6 +131,15 @@ interface PlaylistDao {
 
     @Update
     suspend fun updatePlaylist(playlist: PlaylistEntity)
+
+    @Query("UPDATE playlists SET name = :newName WHERE id = :playlistId")
+    suspend fun renamePlaylist(playlistId: Long, newName: String)
+
+    @Query("SELECT songId FROM playlist_songs WHERE playlistId = :playlistId ORDER BY position ASC, addedAt ASC")
+    suspend fun getOrderedSongIds(playlistId: Long): List<Long>
+
+    @Query("UPDATE playlist_songs SET position = :position WHERE playlistId = :playlistId AND songId = :songId")
+    suspend fun updateSongPosition(playlistId: Long, songId: Long, position: Int)
 
     @Query("DELETE FROM playlists WHERE id = :playlistId")
     suspend fun deletePlaylistById(playlistId: Long)
@@ -156,10 +165,26 @@ interface PlaylistDao {
         deletePlaylistById(playlistId)
     }
 
+    @Query("UPDATE playlist_songs SET position = position + 1 WHERE playlistId = :playlistId")
+    suspend fun shiftPositionsDown(playlistId: Long)
+
     @Transaction
     suspend fun insertSongAtEnd(playlistId: Long, songId: Long) {
         val nextPos = getNextPosition(playlistId)
         addSongToPlaylist(PlaylistSongCrossRef(playlistId = playlistId, songId = songId, position = nextPos))
+    }
+
+    @Transaction
+    suspend fun insertSongAtTop(playlistId: Long, songId: Long) {
+        shiftPositionsDown(playlistId)
+        addSongToPlaylist(
+            PlaylistSongCrossRef(
+                playlistId = playlistId,
+                songId = songId,
+                position = 0,
+                addedAt = System.currentTimeMillis()
+            )
+        )
     }
 }
 

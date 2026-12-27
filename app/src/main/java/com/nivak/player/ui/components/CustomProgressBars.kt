@@ -1,6 +1,11 @@
 package com.nivak.player.ui.components
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -18,12 +23,15 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
@@ -84,6 +92,62 @@ fun Modifier.scrubbableSeekGesture(
             }
         }
     }
+}
+
+@Composable
+fun rememberAutoMixBlinkAlpha(isAutoMixing: Boolean): Float {
+    if (!isAutoMixing) return 1f
+    val infinite = rememberInfiniteTransition(label = "automix_blink")
+    val alpha by infinite.animateFloat(
+        initialValue = 0.42f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 520, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "automix_blink_alpha"
+    )
+    return alpha
+}
+
+/**
+ * Draws the tiny vertical AutoMix cue marker at `(1f - autoMixWindowFraction) * w`
+ * and pulses smoothly while AutoMix is actively crossfading.
+ */
+fun DrawScope.drawAutoMixTriggerMarker(
+    w: Float,
+    cy: Float,
+    autoMixWindowFraction: Float,
+    activeColor: Color,
+    isAutoMixing: Boolean,
+    blinkAlpha: Float,
+    barHeightPx: Float
+) {
+    if (autoMixWindowFraction !in 0.01f..0.45f || w <= 4f) return
+    val markX = (w * (1f - autoMixWindowFraction)).coerceIn(4f, w - 4f)
+    val tickW = 2.6.dp.toPx()
+    val tickH = (barHeightPx * 2.2f).coerceIn(11.dp.toPx(), 16.dp.toPx())
+    val markerAlpha = if (isAutoMixing) blinkAlpha else 0.78f
+
+    if (isAutoMixing) {
+        val haloR = 11.dp.toPx()
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(activeColor.copy(alpha = 0.45f * blinkAlpha), Color.Transparent),
+                center = Offset(markX, cy),
+                radius = haloR
+            ),
+            radius = haloR,
+            center = Offset(markX, cy)
+        )
+    }
+
+    drawRoundRect(
+        color = activeColor.copy(alpha = markerAlpha),
+        topLeft = Offset(markX - tickW * 0.5f, cy - tickH * 0.5f),
+        size = Size(tickW, tickH),
+        cornerRadius = CornerRadius(tickW * 0.5f, tickW * 0.5f)
+    )
 }
 
 @Composable

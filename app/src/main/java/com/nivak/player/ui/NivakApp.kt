@@ -1,25 +1,28 @@
 package com.nivak.player.ui
 
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -38,13 +41,16 @@ import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -52,24 +58,51 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.toRect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp as lerpColor
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import kotlin.math.roundToInt
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.nivak.player.CrashLogStore
+import com.nivak.player.domain.model.Song
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -82,10 +115,12 @@ import com.nivak.player.ui.ytmusic.OnlineArtistPageScreen
 import com.nivak.player.ui.ytmusic.OnlinePlaylistPageScreen
 import com.nivak.player.ui.ytmusic.YtMusicLoginScreen
 import com.nivak.player.ui.components.AddToPlaylistBottomSheet
+import com.nivak.player.ui.components.AlbumArt
 import com.nivak.player.ui.components.ContextMenuAction
 import com.nivak.player.ui.components.FluidBottomNavBar
 import com.nivak.player.ui.components.NavTabItem
 import com.nivak.player.ui.components.NivakContextMenu
+import com.nivak.player.ui.components.NivakModernIcons
 import com.nivak.player.ui.components.SongInfoDialog
 import com.nivak.player.ui.home.HomeScreen
 import com.nivak.player.ui.home.HomeViewModel
@@ -94,15 +129,27 @@ import com.nivak.player.ui.library.LibraryViewModel
 import com.nivak.player.ui.library.SongCollectionScreen
 import com.nivak.player.ui.onboarding.OnboardingScreen
 import com.nivak.player.ui.player.FullPlayerScreen
+import com.nivak.player.ui.player.LocalPlaybackPositionFlow
+import com.nivak.player.ui.player.LocalPlayerExpandProgress
+import com.nivak.player.ui.player.LocalPlayerExpandProgressProvider
+import com.nivak.player.ui.player.LocalPlayerMorphAnchors
 import com.nivak.player.ui.player.PlayerActions
+import com.nivak.player.ui.player.PlayerMorphAnchors
 import com.nivak.player.ui.player.PlayerSettings
 import com.nivak.player.ui.search.SearchScreen
 import com.nivak.player.ui.search.SearchViewModel
 import com.nivak.player.ui.settings.SettingsScreen
 import com.nivak.player.ui.settings.SettingsViewModel
+import com.nivak.player.ui.theme.AnimatedPlayPauseGlyph
+import com.nivak.player.ui.theme.CoverFlightRegistry
+import com.nivak.player.ui.theme.LocalAppAnimatedScope
+import com.nivak.player.ui.theme.LocalPrefersReducedMotion
+import com.nivak.player.ui.theme.LocalStableStatusBarTopDp
 import com.nivak.player.ui.theme.NivakFloatingPopupPill
 import com.nivak.player.ui.theme.NivakMotion
 import com.nivak.player.ui.theme.NivakTheme
+import com.nivak.player.ui.theme.rememberStableStatusBarTopDp
+import com.nivak.player.ui.theme.stableStatusBarsPadding
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -114,11 +161,19 @@ private val BottomTabs = listOf(
     NavTabItem("library", "Library", Icons.Rounded.LibraryMusic)
 )
 
-private fun tabOrder(route: String?): Int = when (route) {
-    "home" -> 0
-    "search" -> 1
-    "library" -> 2
-    else -> 3
+private class MorphExpandShape(
+    private val progressProvider: () -> Float,
+    private val maxCorner: Dp = 36.dp
+) : Shape {
+    override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
+        val p = progressProvider().coerceIn(0f, 1f)
+        val rPx = with(density) { maxCorner.toPx() } * (1f - p)
+        return if (rPx <= 0.5f) {
+            Outline.Rectangle(size.toRect())
+        } else {
+            Outline.Rounded(RoundRect(0f, 0f, size.width, size.height, CornerRadius(rPx, rPx)))
+        }
+    }
 }
 
 @Composable
@@ -188,7 +243,8 @@ fun NivakApp(
         themeMode = settings.themeMode,
         colorProfile = settings.colorProfile,
         dynamicColor = settings.dynamicColor,
-        hapticsEnabled = settings.hapticsEnabled
+        hapticsEnabled = settings.hapticsEnabled,
+        reducedEffects = settings.reducedEffects
     ) {
         if (loadedSettings == null) {
             Box(
@@ -208,10 +264,15 @@ fun NivakApp(
             return@NivakTheme
         }
 
+        val prefersReducedMotion = LocalPrefersReducedMotion.current
         val navController = rememberNavController()
         val navBackStackEntry by navController.currentBackStackEntryAsState()
         val currentRoute = navBackStackEntry?.destination?.route
         val coroutineScope = rememberCoroutineScope()
+
+        var activeTabIndex by rememberSaveable { mutableIntStateOf(0) }
+        var previousTabIndex by remember { mutableIntStateOf(0) }
+        var visitedTabs by remember { mutableStateOf(setOf(0)) }
 
         val homeListState = rememberLazyListState()
         val searchListState = rememberLazyListState()
@@ -220,18 +281,36 @@ fun NivakApp(
         var isPlayerExpandedTarget by remember { mutableStateOf(false) }
         val playerExpandAnim = remember { Animatable(0f) }
         var playerExpandJob by remember { mutableStateOf<Job?>(null) }
-        val playerExpandSpring = remember {
-            spring<Float>(dampingRatio = 0.86f, stiffness = 360f, visibilityThreshold = 0.001f)
+        val expandProgressProvider = remember(playerExpandAnim) {
+            { playerExpandAnim.value.coerceIn(0f, 1f) }
+        }
+        val isPlayerOverlayVisible by remember {
+            derivedStateOf { isPlayerExpandedTarget || playerExpandAnim.value > 0.002f }
+        }
+        val playerExpandShape = remember(expandProgressProvider) {
+            MorphExpandShape(progressProvider = expandProgressProvider)
+        }
+        var hasWarmPlayer by remember { mutableStateOf(false) }
+        LaunchedEffect(isPlayerOverlayVisible, playbackState.currentSong?.id) {
+            if (playbackState.currentSong == null) {
+                hasWarmPlayer = false
+            } else if (isPlayerOverlayVisible) {
+                hasWarmPlayer = true
+            }
         }
         val animatePlayerExpanded: (Boolean, Float) -> Unit = { expanded, initialVelocity ->
             isPlayerExpandedTarget = expanded
             playerExpandJob?.cancel()
             playerExpandJob = coroutineScope.launch {
-                playerExpandAnim.animateTo(
-                    targetValue = if (expanded) 1f else 0f,
-                    animationSpec = playerExpandSpring,
-                    initialVelocity = initialVelocity
-                )
+                if (prefersReducedMotion) {
+                    playerExpandAnim.snapTo(if (expanded) 1f else 0f)
+                } else {
+                    playerExpandAnim.animateTo(
+                        targetValue = if (expanded) 1f else 0f,
+                        animationSpec = NivakMotion.PlayerSpring,
+                        initialVelocity = initialVelocity
+                    )
+                }
             }
         }
         LaunchedEffect(playbackState.currentSong?.id) {
@@ -249,10 +328,8 @@ fun NivakApp(
         var lastSearchTapMs by remember { mutableLongStateOf(0L) }
 
         val homeViewModel: HomeViewModel = hiltViewModel()
-        val searchViewModel: SearchViewModel = hiltViewModel()
-        val libraryViewModel: LibraryViewModel = hiltViewModel()
-        val settingsViewModel: SettingsViewModel = hiltViewModel()
         val addonViewModel: AddonViewModel = hiltViewModel()
+        val isLoadingHomeFeed by addonViewModel.isLoadingHomeFeed.collectAsState()
         val addonDownloadTasks by addonViewModel.downloadTasks.collectAsState()
         val ytSession by addonViewModel.ytSession.collectAsState()
         val ytHomeShelves by addonViewModel.ytHomeShelves.collectAsState()
@@ -263,6 +340,8 @@ fun NivakApp(
         val onlineArtistPage by addonViewModel.onlineArtistPage.collectAsState()
         val isLoadingOnlinePage by addonViewModel.isLoadingOnlinePage.collectAsState()
         val ytMenuSong by addonViewModel.ytMenuSong.collectAsState()
+        val editableYtPlaylists by addonViewModel.editableYtPlaylists.collectAsState()
+        val syncedLocalPlaylistIds by mainViewModel.syncedLocalPlaylistIds.collectAsState()
         val downloadingKeys = remember(addonDownloadTasks) {
             addonDownloadTasks
                 .filter {
@@ -281,6 +360,35 @@ fun NivakApp(
 
         val allSongs by mainViewModel.allSongs.collectAsState()
 
+        val isCollectionRoute = currentRoute?.startsWith("playlist/") == true ||
+            currentRoute?.startsWith("album/") == true ||
+            currentRoute?.startsWith("artist/") == true ||
+            currentRoute?.startsWith("mix/") == true ||
+            currentRoute?.startsWith("auto/") == true ||
+            currentRoute?.startsWith("folder/") == true
+        val shouldHideStatusBar = settings.hideStatusBar && (
+            isPlayerOverlayVisible ||
+                onlinePlaylistPage != null ||
+                onlineArtistPage != null ||
+                isCollectionRoute
+            )
+        LaunchedEffect(shouldHideStatusBar, hostContext) {
+            var ctx = hostContext
+            while (ctx is android.content.ContextWrapper && ctx !is android.app.Activity) {
+                ctx = ctx.baseContext
+            }
+            val activity = ctx as? android.app.Activity ?: return@LaunchedEffect
+            val window = activity.window ?: return@LaunchedEffect
+            val insetsController = WindowCompat.getInsetsController(window, window.decorView)
+            insetsController.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            if (shouldHideStatusBar) {
+                insetsController.hide(WindowInsetsCompat.Type.statusBars())
+            } else {
+                insetsController.show(WindowInsetsCompat.Type.statusBars())
+            }
+        }
+
         LaunchedEffect(openAnnouncementsNonce) {
             if (openAnnouncementsNonce > 0 && currentRoute != "settings") {
                 navController.navigate("settings") {
@@ -289,17 +397,26 @@ fun NivakApp(
             }
         }
 
-        // Keep selected tab index accurate even on nested routes
-        val selectedTabIndex = when {
-            currentRoute == "search" -> 1
-            currentRoute == "library" -> 2
-            else -> 0
+        val switchToTab: (Int) -> Unit = { targetIdx ->
+            if (targetIdx != activeTabIndex) {
+                previousTabIndex = activeTabIndex
+                activeTabIndex = targetIdx
+            }
+            visitedTabs = visitedTabs + targetIdx
+            if (currentRoute != "tabs_root") {
+                navController.popBackStack("tabs_root", inclusive = false)
+            }
+        }
+
+        // Handle hardware Back from Search / Library tabs smoothly back to Home before exiting
+        BackHandler(enabled = currentRoute == "tabs_root" && activeTabIndex != 0 && !isPlayerOverlayVisible && onlinePlaylistPage == null && onlineArtistPage == null) {
+            switchToTab(0)
         }
 
         // Auto-collapse expanded navigation-bar MiniPlayer as soon as the user starts scrolling
-        val activeListState = when (currentRoute) {
-            "search" -> searchListState
-            "library" -> libraryListState
+        val activeListState = when (activeTabIndex) {
+            1 -> searchListState
+            2 -> libraryListState
             else -> homeListState
         }
         LaunchedEffect(activeListState, isMiniPlayerExpanded) {
@@ -311,6 +428,11 @@ fun NivakApp(
                 }
         }
 
+        val stableStatusTop = rememberStableStatusBarTopDp()
+        CompositionLocalProvider(
+            LocalPlaybackPositionFlow provides mainViewModel.playbackPositionState,
+            LocalStableStatusBarTopDp provides stableStatusTop
+        ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -318,11 +440,17 @@ fun NivakApp(
         ) {
                 Scaffold(
                     containerColor = MaterialTheme.colorScheme.background,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            alpha = if (expandProgressProvider() >= 0.999f) 0f else 1f
+                        }
+                        .then(if (isPlayerExpandedTarget) Modifier.clearAndSetSemantics {} else Modifier),
                     bottomBar = {
                         Column(modifier = Modifier.navigationBarsPadding()) {
                             FluidBottomNavBar(
                                 tabs = BottomTabs,
-                                selectedIndex = selectedTabIndex,
+                                selectedIndex = activeTabIndex,
                                 playbackState = playbackState,
                                 onExpandPlayer = { animatePlayerExpanded(true, 0f) },
                                 onPlayPause = mainViewModel::togglePlayPause,
@@ -334,14 +462,20 @@ fun NivakApp(
                                 isMusicExpanded = isMiniPlayerExpanded,
                                 onMusicExpandedChange = { isMiniPlayerExpanded = it },
                                 onMiniPlayerBoundsChanged = { miniPlayerBoundsInRoot = it },
+                                externalExpandProgressProvider = expandProgressProvider,
                                 onSelectTab = { tab ->
-                                    // Always close overlays, expanded player & expanded MiniPlayer on tab tap
                                     addonViewModel.dismissOnlinePlaylistPage()
                                     addonViewModel.dismissOnlineArtistPage()
                                     animatePlayerExpanded(false, 0f)
                                     isMiniPlayerExpanded = false
 
-                                    if (tab.route == "search") {
+                                    val targetIdx = when (tab.route) {
+                                        "search" -> 1
+                                        "library" -> 2
+                                        else -> 0
+                                    }
+
+                                    if (targetIdx == 1) {
                                         val now = android.os.SystemClock.elapsedRealtime()
                                         if (now - lastSearchTapMs <= 420L) {
                                             searchFocusTrigger++
@@ -353,32 +487,16 @@ fun NivakApp(
                                         lastSearchTapMs = 0L
                                     }
 
-                                    if (currentRoute == tab.route) {
-                                        // Smooth scroll-to-top when re-tapping the active tab
+                                    if (currentRoute == "tabs_root" && activeTabIndex == targetIdx) {
                                         coroutineScope.launch {
-                                            when (tab.route) {
-                                                "home" -> homeListState.animateScrollToItem(0)
-                                                "search" -> searchListState.animateScrollToItem(0)
-                                                "library" -> libraryListState.animateScrollToItem(0)
-                                            }
-                                        }
-                                    } else if (tab.route == "home") {
-                                        // Guarantee Home button ALWAYS returns cleanly to Home
-                                        val popped = navController.popBackStack("home", inclusive = false)
-                                        if (!popped) {
-                                            navController.navigate("home") {
-                                                popUpTo(0) { inclusive = true }
-                                                launchSingleTop = true
+                                            when (targetIdx) {
+                                                0 -> homeListState.animateScrollToItem(0)
+                                                1 -> searchListState.animateScrollToItem(0)
+                                                2 -> libraryListState.animateScrollToItem(0)
                                             }
                                         }
                                     } else {
-                                        navController.navigate(tab.route) {
-                                            popUpTo("home") {
-                                                saveState = true
-                                            }
-                                            launchSingleTop = true
-                                            restoreState = true
-                                        }
+                                        switchToTab(targetIdx)
                                     }
                                 }
                             )
@@ -388,198 +506,456 @@ fun NivakApp(
                     Box(modifier = Modifier.fillMaxSize()) {
                     NavHost(
                         navController = navController,
-                        startDestination = "home",
+                        startDestination = "tabs_root",
                         enterTransition = {
-                            val from = tabOrder(initialState.destination.route)
-                            val to = tabOrder(targetState.destination.route)
-                            val dir = if (to >= from) 1 else -1
-                            slideInHorizontally(tween(260, easing = NivakMotion.FluidEasing)) { dir * it / 8 } + fadeIn(tween(210))
+                            if (prefersReducedMotion) fadeIn(tween(80))
+                            else scaleIn(
+                                initialScale = 0.88f,
+                                animationSpec = tween(NivakMotion.PageMs, easing = NivakMotion.FluidEasing)
+                            ) + fadeIn(tween(NivakMotion.PageMs - 40, easing = NivakMotion.FluidEasing))
                         },
                         exitTransition = {
-                            val from = tabOrder(initialState.destination.route)
-                            val to = tabOrder(targetState.destination.route)
-                            val dir = if (to >= from) -1 else 1
-                            slideOutHorizontally(tween(220, easing = NivakMotion.FluidEasing)) { dir * it / 10 } + fadeOut(tween(150))
+                            if (prefersReducedMotion) fadeOut(tween(80))
+                            else scaleOut(
+                                targetScale = 0.95f,
+                                animationSpec = tween(NivakMotion.PageMs, easing = NivakMotion.FluidEasing)
+                            ) + fadeOut(tween(NivakMotion.PageMs - 60, easing = NivakMotion.FluidEasing))
                         },
                         popEnterTransition = {
-                            slideInHorizontally(tween(250, easing = NivakMotion.FluidEasing)) { -it / 10 } + fadeIn(tween(200))
+                            if (prefersReducedMotion) fadeIn(tween(80))
+                            else scaleIn(
+                                initialScale = 0.95f,
+                                animationSpec = tween(NivakMotion.PageMs, easing = NivakMotion.FluidEasing)
+                            ) + fadeIn(tween(NivakMotion.PageMs - 40, easing = NivakMotion.FluidEasing))
                         },
                         popExitTransition = {
-                            slideOutHorizontally(tween(220, easing = NivakMotion.FluidEasing)) { it / 8 } + fadeOut(tween(150))
+                            if (prefersReducedMotion) fadeOut(tween(80))
+                            else scaleOut(
+                                targetScale = 0.88f,
+                                animationSpec = tween(NivakMotion.PageMs, easing = NivakMotion.FluidEasing)
+                            ) + fadeOut(tween(NivakMotion.PageMs - 60, easing = NivakMotion.FluidEasing))
                         },
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(bottom = innerPadding.calculateBottomPadding() * 0.0f)
                     ) {
-                        composable("home") {
-                            val speedDial by homeViewModel.speedDial.collectAsState()
-                            val topPicks by homeViewModel.topPicks.collectAsState()
-                            val mixes by homeViewModel.mixes.collectAsState()
-                            val favArtists by homeViewModel.favoriteArtists.collectAsState()
-                            val recentlyPlayed by homeViewModel.recentlyPlayed.collectAsState()
-                            val recentlyAdded by homeViewModel.recentlyAdded.collectAsState()
+                        composable("tabs_root") {
+                            CompositionLocalProvider(LocalAppAnimatedScope provides this) {
+                                Box(modifier = Modifier.fillMaxSize()) {
+                                    // Tab 0: Home (always warm on launch)
+                                    PersistentTabSlot(
+                                        tabIndex = 0,
+                                        activeTabIndex = activeTabIndex,
+                                        previousTabIndex = previousTabIndex,
+                                        prefersReducedMotion = prefersReducedMotion
+                                    ) {
+                                        val speedDial by homeViewModel.speedDial.collectAsState()
+                                        val topPicks by homeViewModel.topPicks.collectAsState()
+                                        val mixes by homeViewModel.mixes.collectAsState()
+                                        val favArtists by homeViewModel.favoriteArtists.collectAsState()
+                                        val recentlyPlayed by homeViewModel.recentlyPlayed.collectAsState()
+                                        val recentlyAdded by homeViewModel.recentlyAdded.collectAsState()
+                                        val homeLocalPlaylists by homeViewModel.playlists.collectAsState()
 
-                            HomeScreen(
-                                userName = settings.userName,
-                                allSongs = allSongs,
-                                speedDial = speedDial,
-                                topPicks = topPicks,
-                                mixes = mixes,
-                                favoriteArtists = favArtists,
-                                recentlyPlayed = recentlyPlayed,
-                                recentlyAdded = recentlyAdded,
-                                scanProgress = scanProgress,
-                                listState = homeListState,
-                                // Playing a song smoothly updates the floating Mini Player instead of hijacking full screen!
-                                onPlaySong = { song, queue ->
-                                    mainViewModel.playSong(song, queue)
-                                },
-                                onSongMore = mainViewModel::openSongOptionsMenu,
-                                onTogglePin = mainViewModel::togglePin,
-                                onDiceClick = { mainViewModel.playRandomSong() },
-                                onOpenArtist = { artist -> addonViewModel.openYtArtistByName(artist) },
-                                onOpenMix = { mix -> navController.navigate("mix/${Uri.encode(mix.id)}") },
-                                onOpenSettings = { navController.navigate("settings") },
-                                onRescan = {
-                                    mainViewModel.triggerLibraryScan(forceFull = false)
-                                    addonViewModel.refreshYtMusicAccountAndFeed()
-                                },
-                                modifier = Modifier.statusBarsPadding(),
-                                showSpeedDial = settings.showSpeedDial,
-                                ytSignedIn = ytSession.isSignedIn,
-                                ytAvatarUrl = ytSession.accountAvatarUrl,
-                                ytHomeShelves = ytHomeShelves,
-                                ytMoods = ytMoods,
-                                ytPlaylists = ytPlaylists,
-                                onOpenYtLogin = addonViewModel::openYtLogin,
-                                onOpenYtLiked = addonViewModel::openYtLikedSongs,
-                                onPlayYtItem = addonViewModel::playYtMusicItem,
-                                onYtSongLongPress = addonViewModel::openYtSongMenu,
-                                onOpenYtMood = addonViewModel::openYtMood,
-                                unreadBadgeCount = announcementsUiState.unreadCount + if (updateUiState.isUpdateAvailable) 1 else 0
-                            )
-                        }
+                                        HomeScreen(
+                                            userName = settings.userName,
+                                            allSongs = allSongs,
+                                            speedDial = speedDial,
+                                            topPicks = topPicks,
+                                            mixes = mixes,
+                                            favoriteArtists = favArtists,
+                                            recentlyPlayed = recentlyPlayed,
+                                            recentlyAdded = recentlyAdded,
+                                            scanProgress = scanProgress,
+                                            listState = homeListState,
+                                            onPlaySong = { song, queue ->
+                                                mainViewModel.playSong(song, queue)
+                                            },
+                                            onSongMore = mainViewModel::openSongOptionsMenu,
+                                            onTogglePin = mainViewModel::togglePin,
+                                            onDiceClick = { mainViewModel.playRandomSong() },
+                                            onOpenArtist = { artist -> addonViewModel.openYtArtistByName(artist) },
+                                            onOpenMix = { mix -> navController.navigate("mix/${Uri.encode(mix.id)}") },
+                                            onOpenSettings = { navController.navigate("settings") },
+                                            onRescan = {
+                                                mainViewModel.triggerLibraryScan(forceFull = false)
+                                                addonViewModel.refreshYtMusicAccountAndFeed()
+                                            },
+                                            modifier = Modifier.statusBarsPadding(),
+                                            showSpeedDial = settings.showSpeedDial,
+                                            homeSectionOrder = settings.homeSectionOrder,
+                                            hiddenHomeSections = settings.hiddenHomeSections,
+                                            hideRecents = settings.hideRecents,
+                                            hideVideosFromHome = settings.hideVideosFromHome,
+                                            hideTopPicks = settings.hideTopPicks,
+                                            hideFindYourMood = settings.hideFindYourMood,
+                                            hideCategoryChips = settings.hideCategoryChips,
+                                            ytSignedIn = ytSession.isSignedIn,
+                                            ytAvatarUrl = ytSession.accountAvatarUrl,
+                                            ytHomeShelves = ytHomeShelves,
+                                            ytMoods = ytMoods,
+                                            ytPlaylists = ytPlaylists,
+                                            localPlaylists = homeLocalPlaylists,
+                                            isLoadingHomeFeed = isLoadingHomeFeed,
+                                            onOpenYtLogin = addonViewModel::openYtLogin,
+                                            onOpenYtLiked = addonViewModel::openYtLikedSongs,
+                                            onOpenLiked = {
+                                                if (ytSession.isSignedIn) {
+                                                    addonViewModel.openYtLikedSongs()
+                                                } else {
+                                                    navController.navigate("auto/liked")
+                                                }
+                                            },
+                                            onOpenLocalPlaylist = { pl ->
+                                                val sk = Uri.encode("cover_home_pl_${pl.id}")
+                                                navController.navigate("playlist/${pl.id}/${Uri.encode(pl.name)}?sharedKey=$sk")
+                                            },
+                                            onPlayYtItem = addonViewModel::playYtMusicItem,
+                                            onYtSongLongPress = addonViewModel::openYtSongMenu,
+                                            onOpenYtMood = addonViewModel::openYtMood,
+                                            unreadBadgeCount = announcementsUiState.unreadCount + if (updateUiState.isUpdateAvailable) 1 else 0
+                                        )
+                                    }
 
-                        composable("search") {
-                            val query by searchViewModel.query.collectAsState()
-                            val results by searchViewModel.results.collectAsState()
-                            val isSearching by searchViewModel.isSearching.collectAsState()
-                            val recent by searchViewModel.recentSearches.collectAsState()
-                            val recommended by searchViewModel.recommendedQueries.collectAsState()
-                            val searchSection by addonViewModel.searchSection.collectAsState()
-                            val searchSuggestions by addonViewModel.searchSuggestions.collectAsState()
-                            val ytSearchError by addonViewModel.ytSearchError.collectAsState()
-                            val addonSearchError by addonViewModel.addonSearchError.collectAsState()
-                            val onlineResults by addonViewModel.onlineResults.collectAsState()
-                            val isSearchingOnline by addonViewModel.isSearchingOnline.collectAsState()
-                            val onlineFilter by addonViewModel.onlineSearchFilter.collectAsState()
-                            val ytSearchResults by addonViewModel.ytSearchResults.collectAsState()
-                            val likedOnlineKeys by addonViewModel.likedOnlineKeys.collectAsState()
+                                    // Tab 1: Search (hydrated once visited, then retained seamlessly)
+                                    if (1 in visitedTabs) {
+                                        PersistentTabSlot(
+                                            tabIndex = 1,
+                                            activeTabIndex = activeTabIndex,
+                                            previousTabIndex = previousTabIndex,
+                                            prefersReducedMotion = prefersReducedMotion
+                                        ) {
+                                            val searchViewModel: SearchViewModel = hiltViewModel()
+                                            val query by searchViewModel.query.collectAsState()
+                                            val results by searchViewModel.results.collectAsState()
+                                            val isSearching by searchViewModel.isSearching.collectAsState()
+                                            val recent by searchViewModel.recentSearches.collectAsState()
+                                            val searchSection by addonViewModel.searchSection.collectAsState()
+                                            val searchSuggestions by addonViewModel.searchSuggestions.collectAsState()
+                                            val searchEntitySuggestions by addonViewModel.searchEntitySuggestions.collectAsState()
+                                            val ytSearchError by addonViewModel.ytSearchError.collectAsState()
+                                            val addonSearchError by addonViewModel.addonSearchError.collectAsState()
+                                            val onlineResults by addonViewModel.onlineResults.collectAsState()
+                                            val isSearchingOnline by addonViewModel.isSearchingOnline.collectAsState()
+                                            val onlineFilter by addonViewModel.onlineSearchFilter.collectAsState()
+                                            val ytSearchResults by addonViewModel.ytSearchResults.collectAsState()
+                                            val likedOnlineKeys by addonViewModel.likedOnlineKeys.collectAsState()
 
-                            SearchScreen(
-                                query = query,
-                                results = results,
-                                isSearching = isSearching,
-                                recentSearches = recent,
-                                recommendedQueries = recommended,
-                                currentSongId = playbackState.currentSong?.id,
-                                listState = searchListState,
-                                onQueryChange = searchViewModel::onQueryChange,
-                                onSubmitQuery = searchViewModel::submitQuery,
-                                onDeleteRecent = searchViewModel::deleteRecent,
-                                onClearRecent = searchViewModel::clearRecent,
-                                onPlaySong = { song, queue ->
-                                    mainViewModel.playSong(song, queue)
-                                },
-                                onOpenArtist = { artist -> navController.navigate("artist/${Uri.encode(artist.name)}") },
-                                onOpenAlbum = { album -> navController.navigate("album/${Uri.encode(album.key)}") },
-                                onOpenPlaylist = { playlist -> navController.navigate("playlist/${playlist.id}/${Uri.encode(playlist.name)}") },
-                                onSongMore = mainViewModel::openSongOptionsMenu,
-                                onToggleLikeLocalSong = { s -> mainViewModel.toggleLike(s.id) },
-                                onPlayNextLocalSong = mainViewModel::playNext,
-                                onAddToQueueLocalSong = mainViewModel::addToQueue,
-                                onAddToPlaylistLocalSong = mainViewModel::openAddToPlaylistSheet,
-                                modifier = Modifier.statusBarsPadding(),
-                                searchSection = searchSection,
-                                onSearchSectionChange = { sec -> addonViewModel.setSearchSection(sec, query) },
-                                searchFocusTrigger = searchFocusTrigger,
-                                searchSuggestions = searchSuggestions,
-                                ytSearchError = ytSearchError,
-                                addonSearchError = addonSearchError,
-                                onRetryOnlineSearch = { addonViewModel.searchOnline(query, immediate = true) },
-                                onlineResults = onlineResults,
-                                isSearchingOnline = isSearchingOnline,
-                                onSearchOnline = addonViewModel::searchOnline,
-                                onStreamOnlineTrack = addonViewModel::streamTrack,
-                                onDownloadOnlineTrack = addonViewModel::downloadTrack,
-                                onOpenAddonsSettings = { navController.navigate("settings") },
-                                onlineSearchFilter = onlineFilter,
-                                onSelectOnlineFilter = { filter -> addonViewModel.setOnlineSearchFilter(filter, query) },
-                                ytSearchResults = ytSearchResults,
-                                likedOnlineKeys = likedOnlineKeys,
-                                onPlayYtItem = addonViewModel::playYtMusicItem,
-                                onDownloadYtItem = addonViewModel::downloadYtItem,
-                                onToggleLikeYtItem = addonViewModel::toggleLikeYtItem,
-                                onPlayNextYtItem = addonViewModel::playNextYtItem,
-                                onAddToQueueYtItem = addonViewModel::addToQueueYtItem,
-                                onAddToPlaylistYtItem = { item ->
-                                    mainViewModel.openAddToPlaylistSheet(addonViewModel.placeholderSongFor(item))
-                                },
-                                onToggleLikeAddonTrack = addonViewModel::toggleLikeAddonTrack,
-                                onPlayNextAddonTrack = addonViewModel::playNextAddonTrack,
-                                onAddToQueueAddonTrack = addonViewModel::addToQueueAddonTrack,
-                                onAddToPlaylistAddonTrack = { track ->
-                                    mainViewModel.openAddToPlaylistSheet(addonViewModel.placeholderSongForTrack(track))
+                                            SearchScreen(
+                                                query = query,
+                                                results = results,
+                                                isSearching = isSearching,
+                                                recentSearches = recent,
+                                                currentSongId = playbackState.currentSong?.id,
+                                                listState = searchListState,
+                                                onQueryChange = searchViewModel::onQueryChange,
+                                                onSubmitQuery = searchViewModel::submitQuery,
+                                                onDeleteRecent = searchViewModel::deleteRecent,
+                                                onClearRecent = searchViewModel::clearRecent,
+                                                onPlaySong = { song, queue ->
+                                                    mainViewModel.playSong(song, queue)
+                                                },
+                                                onOpenArtist = { artist ->
+                                                    val sk = Uri.encode("cover_search_art_${artist.name.lowercase()}")
+                                                    navController.navigate("artist/${Uri.encode(artist.name)}?sharedKey=$sk")
+                                                },
+                                                onOpenAlbum = { album ->
+                                                    val sk = Uri.encode("cover_search_alb_${album.key}")
+                                                    navController.navigate("album/${Uri.encode(album.key)}?sharedKey=$sk")
+                                                },
+                                                onOpenPlaylist = { playlist ->
+                                                    val sk = Uri.encode("cover_search_pl_${playlist.id}")
+                                                    navController.navigate("playlist/${playlist.id}/${Uri.encode(playlist.name)}?sharedKey=$sk")
+                                                },
+                                                onSongMore = mainViewModel::openSongOptionsMenu,
+                                                onToggleLikeLocalSong = { s -> mainViewModel.toggleLike(s.id) },
+                                                onPlayNextLocalSong = mainViewModel::playNext,
+                                                onAddToQueueLocalSong = mainViewModel::addToQueue,
+                                                onAddToPlaylistLocalSong = mainViewModel::openAddToPlaylistSheet,
+                                                modifier = Modifier.statusBarsPadding(),
+                                                searchSection = searchSection,
+                                                onSearchSectionChange = { sec -> addonViewModel.setSearchSection(sec, query) },
+                                                searchFocusTrigger = searchFocusTrigger,
+                                                searchSuggestions = searchSuggestions,
+                                                searchEntitySuggestions = searchEntitySuggestions,
+                                                ytSearchError = ytSearchError,
+                                                addonSearchError = addonSearchError,
+                                                onRetryOnlineSearch = { addonViewModel.searchOnline(query, immediate = true) },
+                                                onUpdateSuggestions = addonViewModel::updateSuggestions,
+                                                onlineResults = onlineResults,
+                                                isSearchingOnline = isSearchingOnline,
+                                                onSearchOnline = { q -> addonViewModel.searchOnline(q, immediate = true) },
+                                                onStreamOnlineTrack = addonViewModel::streamTrack,
+                                                onDownloadOnlineTrack = addonViewModel::downloadTrack,
+                                                onOpenAddonsSettings = { navController.navigate("settings") },
+                                                onlineSearchFilter = onlineFilter,
+                                                onSelectOnlineFilter = { filter -> addonViewModel.setOnlineSearchFilter(filter, query) },
+                                                ytSearchResults = ytSearchResults,
+                                                likedOnlineKeys = likedOnlineKeys,
+                                                onPlayYtItem = addonViewModel::playYtMusicItem,
+                                                onDownloadYtItem = addonViewModel::downloadYtItem,
+                                                onToggleLikeYtItem = addonViewModel::toggleLikeYtItem,
+                                                onPlayNextYtItem = addonViewModel::playNextYtItem,
+                                                onAddToQueueYtItem = addonViewModel::addToQueueYtItem,
+                                                onAddToPlaylistYtItem = { item ->
+                                                    mainViewModel.openAddToPlaylistSheet(addonViewModel.placeholderSongFor(item))
+                                                },
+                                                onToggleLikeAddonTrack = addonViewModel::toggleLikeAddonTrack,
+                                                onPlayNextAddonTrack = addonViewModel::playNextAddonTrack,
+                                                onAddToQueueAddonTrack = addonViewModel::addToQueueAddonTrack,
+                                                onAddToPlaylistAddonTrack = { track ->
+                                                    mainViewModel.openAddToPlaylistSheet(addonViewModel.placeholderSongForTrack(track))
+                                                }
+                                            )
+                                        }
+                                    }
+
+                                    // Tab 2: Library (hydrated once visited, then retained seamlessly)
+                                    if (2 in visitedTabs) {
+                                        PersistentTabSlot(
+                                            tabIndex = 2,
+                                            activeTabIndex = activeTabIndex,
+                                            previousTabIndex = previousTabIndex,
+                                            prefersReducedMotion = prefersReducedMotion
+                                        ) {
+                                            val libraryViewModel: LibraryViewModel = hiltViewModel()
+                                            val sectionsState by libraryViewModel.sectionsState.collectAsState()
+                                            val selectedMode by libraryViewModel.libraryMode.collectAsState()
+                                            val detailSection by libraryViewModel.detailSection.collectAsState()
+                                            val detailSort by libraryViewModel.detailSort.collectAsState()
+                                            val detailLayout by libraryViewModel.detailLayout.collectAsState()
+                                            val detailQuery by libraryViewModel.detailQuery.collectAsState()
+                                            val allFolders by libraryViewModel.allFolders.collectAsState()
+                                            val isScanning by libraryViewModel.isScanning.collectAsState()
+                                            val spotifyImportState by libraryViewModel.spotifyImportState.collectAsState()
+
+                                            LibraryScreen(
+                                                sectionsState = sectionsState,
+                                                selectedMode = selectedMode,
+                                                detailSection = detailSection,
+                                                detailSort = detailSort,
+                                                detailLayout = detailLayout,
+                                                detailQuery = detailQuery,
+                                                allFolders = allFolders,
+                                                isScanning = isScanning,
+                                                onlineListState = libraryListState,
+                                                onSelectMode = libraryViewModel::setLibraryMode,
+                                                onOpenDetailSection = libraryViewModel::openSectionDetail,
+                                                onCloseDetailSection = libraryViewModel::closeSectionDetail,
+                                                onSelectDetailSort = libraryViewModel::setDetailSort,
+                                                onToggleDetailLayout = libraryViewModel::toggleDetailLayout,
+                                                onDetailQueryChange = libraryViewModel::setDetailQuery,
+                                                onCreatePlaylist = { name, coverUri, syncYt, privacy ->
+                                                    libraryViewModel.createPlaylist(
+                                                        name = name,
+                                                        coverUri = coverUri,
+                                                        syncWithYtMusic = syncYt,
+                                                        privacy = privacy,
+                                                        onYtSyncedCreated = { addonViewModel.refreshYtMusicAccountAndFeed() }
+                                                    )
+                                                },
+                                                onDeletePlaylist = { pid, deleteRemote ->
+                                                    libraryViewModel.deletePlaylist(
+                                                        playlistId = pid,
+                                                        deleteRemoteYtToo = deleteRemote,
+                                                        onYtDeleted = { addonViewModel.refreshYtMusicAccountAndFeed() }
+                                                    )
+                                                },
+                                                onDeletePlaylistCard = { card, deleteRemote ->
+                                                    libraryViewModel.deletePlaylistCard(
+                                                        card = card,
+                                                        deleteRemoteYtToo = deleteRemote,
+                                                        onYtDeleted = { addonViewModel.refreshYtMusicAccountAndFeed() }
+                                                    )
+                                                },
+                                                isPlaylistSyncedWithYt = libraryViewModel::isPlaylistSyncedWithYt,
+                                                onToggleFolderExclusion = libraryViewModel::toggleFolderExclusion,
+                                                onRescanFolders = libraryViewModel::rescanLibrary,
+                                                onOpenLiked = { navController.navigate("auto/liked") },
+                                                onOpenDownloads = { navController.navigate("auto/downloads") },
+                                                onOpenPlaylistCard = { card ->
+                                                    libraryViewModel.recordPlaylistOpened(card.statKey)
+                                                    when {
+                                                        card.localPlaylist != null -> {
+                                                            val pl = card.localPlaylist
+                                                            val sk = Uri.encode("cover_lib_pl_${pl.id}")
+                                                            navController.navigate("playlist/${pl.id}/${Uri.encode(pl.name)}?sharedKey=$sk")
+                                                        }
+                                                        card.ytItem != null -> addonViewModel.playYtMusicItem(card.ytItem)
+                                                        card.spotifyPlaylistId != null -> addonViewModel.openSpotifySavedPlaylist(
+                                                            spotifyPlaylistId = card.spotifyPlaylistId,
+                                                            title = card.title,
+                                                            artworkUrl = card.artworkUrl
+                                                        )
+                                                    }
+                                                },
+                                                onOpenAlbumCard = { card ->
+                                                    if (selectedMode == com.nivak.player.ui.library.LibraryMode.LOCAL || card.ytItem == null) {
+                                                        card.localAlbum?.let { alb ->
+                                                            val sk = Uri.encode("cover_lib_alb_${alb.key}")
+                                                            navController.navigate("album/${Uri.encode(alb.key)}?sharedKey=$sk")
+                                                        }
+                                                    } else {
+                                                        addonViewModel.openYtCollection(card.ytItem)
+                                                    }
+                                                },
+                                                onOpenArtistCard = { card ->
+                                                    if (selectedMode == com.nivak.player.ui.library.LibraryMode.LOCAL) {
+                                                        val sk = Uri.encode("cover_lib_art_${card.name.lowercase()}")
+                                                        navController.navigate("artist/${Uri.encode(card.name)}?sharedKey=$sk")
+                                                    } else if (card.ytItem != null) {
+                                                        addonViewModel.openYtCollection(card.ytItem)
+                                                    } else {
+                                                        addonViewModel.openYtArtistByName(card.name)
+                                                    }
+                                                },
+                                                onPlayNextPlaylistCard = { card ->
+                                                    when {
+                                                        card.localPlaylist != null -> coroutineScope.launch {
+                                                            val list = libraryViewModel.songsForPlaylist(card.localPlaylist.id).first()
+                                                            mainViewModel.playNextList(list, card.title)
+                                                        }
+                                                        else -> addonViewModel.playNextCollectionOnline(
+                                                            item = card.ytItem,
+                                                            spotifyPlaylistId = card.spotifyPlaylistId,
+                                                            title = card.title,
+                                                            fallbackArt = card.artworkUrl
+                                                        )
+                                                    }
+                                                },
+                                                onAddToQueuePlaylistCard = { card ->
+                                                    when {
+                                                        card.localPlaylist != null -> coroutineScope.launch {
+                                                            val list = libraryViewModel.songsForPlaylist(card.localPlaylist.id).first()
+                                                            mainViewModel.addListToQueue(list, card.title)
+                                                        }
+                                                        else -> addonViewModel.addToQueueCollectionOnline(
+                                                            item = card.ytItem,
+                                                            spotifyPlaylistId = card.spotifyPlaylistId,
+                                                            title = card.title,
+                                                            fallbackArt = card.artworkUrl
+                                                        )
+                                                    }
+                                                },
+                                                onPlayNextAlbumCard = { card ->
+                                                    if (selectedMode == com.nivak.player.ui.library.LibraryMode.LOCAL || card.ytItem == null) {
+                                                        card.localAlbum?.let { alb ->
+                                                            coroutineScope.launch {
+                                                                val list = libraryViewModel.songsForAlbum(alb.key).first()
+                                                                mainViewModel.playNextList(list, card.title)
+                                                            }
+                                                        }
+                                                    } else {
+                                                        addonViewModel.playNextCollectionOnline(
+                                                            item = card.ytItem,
+                                                            spotifyPlaylistId = null,
+                                                            title = card.title,
+                                                            fallbackArt = card.artworkUrl
+                                                        )
+                                                    }
+                                                },
+                                                onAddToQueueAlbumCard = { card ->
+                                                    if (selectedMode == com.nivak.player.ui.library.LibraryMode.LOCAL || card.ytItem == null) {
+                                                        card.localAlbum?.let { alb ->
+                                                            coroutineScope.launch {
+                                                                val list = libraryViewModel.songsForAlbum(alb.key).first()
+                                                                mainViewModel.addListToQueue(list, card.title)
+                                                            }
+                                                        }
+                                                    } else {
+                                                        addonViewModel.addToQueueCollectionOnline(
+                                                            item = card.ytItem,
+                                                            spotifyPlaylistId = null,
+                                                            title = card.title,
+                                                            fallbackArt = card.artworkUrl
+                                                        )
+                                                    }
+                                                },
+                                                onPlayNextArtistCard = { card ->
+                                                    if (selectedMode == com.nivak.player.ui.library.LibraryMode.LOCAL) {
+                                                        coroutineScope.launch {
+                                                            val list = libraryViewModel.songsForArtist(card.name).first()
+                                                            mainViewModel.playNextList(list, card.name)
+                                                        }
+                                                    } else {
+                                                        val artistItem = card.ytItem ?: com.nivak.player.data.ytmusic.YtMusicItem(
+                                                            id = card.name,
+                                                            title = card.name,
+                                                            subtitle = "Artist",
+                                                            artist = card.name,
+                                                            artworkUrl = card.artworkUrl,
+                                                            kind = com.nivak.player.data.ytmusic.YtMusicItemKind.ARTIST
+                                                        )
+                                                        addonViewModel.playNextCollectionOnline(
+                                                            item = artistItem,
+                                                            spotifyPlaylistId = null,
+                                                            title = card.name,
+                                                            fallbackArt = card.artworkUrl
+                                                        )
+                                                    }
+                                                },
+                                                onAddToQueueArtistCard = { card ->
+                                                    if (selectedMode == com.nivak.player.ui.library.LibraryMode.LOCAL) {
+                                                        coroutineScope.launch {
+                                                            val list = libraryViewModel.songsForArtist(card.name).first()
+                                                            mainViewModel.addListToQueue(list, card.name)
+                                                        }
+                                                    } else {
+                                                        val artistItem = card.ytItem ?: com.nivak.player.data.ytmusic.YtMusicItem(
+                                                            id = card.name,
+                                                            title = card.name,
+                                                            subtitle = "Artist",
+                                                            artist = card.name,
+                                                            artworkUrl = card.artworkUrl,
+                                                            kind = com.nivak.player.data.ytmusic.YtMusicItemKind.ARTIST
+                                                        )
+                                                        addonViewModel.addToQueueCollectionOnline(
+                                                            item = artistItem,
+                                                            spotifyPlaylistId = null,
+                                                            title = card.name,
+                                                            fallbackArt = card.artworkUrl
+                                                        )
+                                                    }
+                                                },
+                                                onRemoveOnlineAlbumCard = libraryViewModel::removeOnlineAlbumCard,
+                                                onRemoveOnlineArtistCard = libraryViewModel::removeOnlineArtistCard,
+                                                onLoadLocalSongsForAlbumCard = libraryViewModel::localSongsForAlbumCard,
+                                                onLoadLocalSongsForArtistCard = libraryViewModel::localSongsForArtistCard,
+                                                onLocalSongsDeletedFromSystem = libraryViewModel::onLocalSongsDeletedFromSystem,
+                                                onDeleteLocalSongsLegacy = libraryViewModel::deleteLocalSongsLegacy,
+                                                onOpenFolder = { fld ->
+                                                    navController.navigate("folder/${Uri.encode(fld.path)}/${Uri.encode(fld.name)}")
+                                                },
+                                                modifier = Modifier.statusBarsPadding(),
+                                                ytSignedIn = ytSession.isSignedIn,
+                                                spotifyImportState = spotifyImportState,
+                                                onStartSpotifyImport = { link, langPref, manualLang, privacy ->
+                                                    libraryViewModel.startSpotifyImport(
+                                                        link = link,
+                                                        languagePref = langPref,
+                                                        manualLanguage = manualLang,
+                                                        privacy = privacy,
+                                                        onYtPlaylistCreated = { addonViewModel.refreshYtMusicAccountAndFeed() }
+                                                    )
+                                                },
+                                                onChooseUnmatchedCandidate = { track, cand ->
+                                                    libraryViewModel.chooseUnmatchedCandidate(
+                                                        track = track,
+                                                        candidate = cand,
+                                                        onYtPlaylistUpdated = { addonViewModel.refreshYtMusicAccountAndFeed() }
+                                                    )
+                                                },
+                                                onCancelSpotifyImport = libraryViewModel::cancelSpotifyImport,
+                                                onResetSpotifyImport = libraryViewModel::resetSpotifyImport
+                                            )
+                                        }
+                                    }
                                 }
-                            )
-                        }
-
-                        composable("library") {
-                            val filter by libraryViewModel.selectedFilter.collectAsState()
-                            val sort by libraryViewModel.selectedSort.collectAsState()
-                            val liked by libraryViewModel.likedSongs.collectAsState()
-                            val favorites by libraryViewModel.favoriteSongs.collectAsState()
-                            val libPlaylists by libraryViewModel.playlists.collectAsState()
-                            val albums by libraryViewModel.albums.collectAsState()
-                            val artists by libraryViewModel.artists.collectAsState()
-                            val folders by libraryViewModel.folders.collectAsState()
-                            val allFolders by libraryViewModel.allFolders.collectAsState()
-                            val isScanning by libraryViewModel.isScanning.collectAsState()
-
-                            LibraryScreen(
-                                selectedFilter = filter,
-                                selectedSort = sort,
-                                likedSongs = liked,
-                                favoriteSongs = favorites,
-                                playlists = libPlaylists,
-                                albums = albums,
-                                artists = artists,
-                                folders = folders,
-                                allFolders = allFolders,
-                                isScanning = isScanning,
-                                listState = libraryListState,
-                                onSelectFilter = libraryViewModel::selectFilter,
-                                onSelectSort = libraryViewModel::selectSort,
-                                onCreatePlaylist = libraryViewModel::createPlaylist,
-                                onDeletePlaylist = libraryViewModel::deletePlaylist,
-                                onToggleFolderExclusion = libraryViewModel::toggleFolderExclusion,
-                                onRescanFolders = libraryViewModel::rescanLibrary,
-                                onOpenLiked = { navController.navigate("auto/liked") },
-                                onOpenFavorites = { navController.navigate("auto/favorites") },
-                                onOpenPlaylist = { pl -> navController.navigate("playlist/${pl.id}/${Uri.encode(pl.name)}") },
-                                onOpenAlbum = { alb -> navController.navigate("album/${Uri.encode(alb.key)}") },
-                                onOpenArtist = { art -> navController.navigate("artist/${Uri.encode(art.name)}") },
-                                onOpenFolder = { fld -> navController.navigate("folder/${Uri.encode(fld.path)}/${Uri.encode(fld.name)}") },
-                                modifier = Modifier.statusBarsPadding(),
-                                ytSignedIn = ytSession.isSignedIn,
-                                ytLikedCount = addonViewModel.ytLikedSongs.collectAsState().value.size,
-                                ytPlaylists = ytPlaylists,
-                                onOpenYtLiked = addonViewModel::openYtLikedSongs,
-                                onOpenYtPlaylist = addonViewModel::playYtMusicItem
-                            )
+                            }
                         }
 
                         composable("settings") {
+                            val settingsViewModel: SettingsViewModel = hiltViewModel()
                             val st by settingsViewModel.settings.collectAsState()
                             val flds by settingsViewModel.folders.collectAsState()
                             val prog by settingsViewModel.scanProgress.collectAsState()
@@ -588,6 +964,43 @@ fun NivakApp(
                             val scAuth by settingsViewModel.spotifyCanvasAuth.collectAsState()
                             val updState by settingsViewModel.updateUiState.collectAsState()
                             val annState by settingsViewModel.announcementsUiState.collectAsState()
+                            val audioTelemetry by settingsViewModel.audioPipelineTelemetry.collectAsState()
+                            val activeRouteLabel by settingsViewModel.activeRouteLabel.collectAsState()
+                            val floatOutputConfigured by settingsViewModel.floatOutputConfigured.collectAsState()
+                            val prefActions = remember(settingsViewModel) {
+                                com.nivak.player.ui.settings.SettingsPreferenceActions(
+                                    onOutputPrecisionChange = settingsViewModel::setOutputPrecisionMode,
+                                    onPreferUsbDacChange = settingsViewModel::setPreferUsbDac,
+                                    onBitPerfectOutputChange = settingsViewModel::setBitPerfectOutput,
+                                    onLoudnessNormalizationChange = settingsViewModel::setLoudnessNormalization,
+                                    onLoudnessDisableOnSpeakerChange = settingsViewModel::setLoudnessDisableOnSpeaker,
+                                    onAutoMixMixAlbumTracksChange = settingsViewModel::setAutoMixMixAlbumTracks,
+                                    onAutoMixArtTransitionChange = settingsViewModel::setAutoMixArtTransition,
+                                    onAutoMixMiniPlayerArtTransitionChange = settingsViewModel::setAutoMixMiniPlayerArtTransition,
+                                    onAutoMixPerformanceChange = settingsViewModel::setAutoMixPerformanceMode,
+                                    onSkipSilenceChange = settingsViewModel::setSkipSilence,
+                                    onSmartTrackBufferingChange = settingsViewModel::setSmartTrackBuffering,
+                                    onFadeOutBeforePausingChange = settingsViewModel::setFadeOutBeforePausing,
+                                    onAutoPlayOnBluetoothChange = settingsViewModel::setAutoPlayOnBluetoothConnection,
+                                    onSpatialAudioEnabledChange = settingsViewModel::setSpatialAudioEnabled,
+                                    onDownloadQualityChange = settingsViewModel::setDownloadQuality,
+                                    onDownloadOverWifiOnlyChange = settingsViewModel::setDownloadOverWifiOnly,
+                                    onKeepPlaylistsUpdatedChange = settingsViewModel::setKeepPlaylistsUpdated,
+                                    onDownloadLikedSongsChange = settingsViewModel::setDownloadLikedSongs,
+                                    onToggleLocalMusicFolder = settingsViewModel::toggleLocalMusicFolder,
+                                    onClearLocalMusicFolders = settingsViewModel::clearLocalMusicFolders,
+                                    onFilterNonMusicAudioChange = settingsViewModel::setFilterNonMusicAudio,
+                                    onSaveHomeCustomization = settingsViewModel::saveHomeCustomization,
+                                    onResetHomeCustomization = settingsViewModel::resetHomeCustomization,
+                                    onReplaceMusicVideosChange = settingsViewModel::setReplaceMusicVideosWithTracks,
+                                    onHideRecentsChange = settingsViewModel::setHideRecents,
+                                    onHideVideosFromHomeChange = settingsViewModel::setHideVideosFromHome,
+                                    onHideTopPicksChange = settingsViewModel::setHideTopPicks,
+                                    onHideFindYourMoodChange = settingsViewModel::setHideFindYourMood,
+                                    onHideCategoryChipsChange = settingsViewModel::setHideCategoryChips,
+                                    onSquareVideoThumbnailsChange = settingsViewModel::setSquareVideoThumbnails
+                                )
+                            }
 
                             SettingsScreen(
                                 settings = st,
@@ -596,6 +1009,10 @@ fun NivakApp(
                                 eqInfo = eq,
                                 openAnnouncementsNonce = openAnnouncementsNonce,
                                 updateUiState = updState,
+                                audioPipelineTelemetry = audioTelemetry,
+                                activeRouteLabel = activeRouteLabel,
+                                floatOutputConfigured = floatOutputConfigured,
+                                preferenceActions = prefActions,
                                 onCheckForUpdates = settingsViewModel::checkForUpdates,
                                 onSelectUpdateAsset = settingsViewModel::selectUpdateAsset,
                                 onDownloadAndVerifyUpdate = settingsViewModel::downloadAndVerifyUpdate,
@@ -648,6 +1065,8 @@ fun NivakApp(
                                 onHapticsChange = settingsViewModel::setHapticsEnabled,
                                 onForceMaxRefreshRateChange = settingsViewModel::setForceMaxRefreshRate,
                                 onShowSpeedDialChange = settingsViewModel::setShowSpeedDial,
+                                onHideStatusBarChange = settingsViewModel::setHideStatusBar,
+                                onHideVideoSongsChange = settingsViewModel::setHideVideoSongs,
                                 onDefaultLibraryTabChange = settingsViewModel::setDefaultLibraryTab,
                                 ytAccountLabel = ytSession.accountName,
                                 ytAccountHandle = ytSession.accountHandle,
@@ -694,11 +1113,7 @@ fun NivakApp(
                                         onBack = onAddonsBack,
                                         onOpenOnlineSearch = {
                                             addonViewModel.setOnlineSearchMode(true)
-                                            navController.navigate("search") {
-                                                popUpTo("home") { saveState = true }
-                                                launchSingleTop = true
-                                                restoreState = true
-                                            }
+                                            switchToTab(1)
                                         },
                                         onTestConnection = addonViewModel::testConnection,
                                         onClearConnectionTest = addonViewModel::clearConnectionTestResult,
@@ -727,126 +1142,223 @@ fun NivakApp(
                         }
 
                         composable("auto/liked") {
-                            val liked by libraryViewModel.likedSongs.collectAsState()
-                            SongCollectionScreen(
-                                title = "Liked Music",
-                                subtitle = "${liked.size} liked tracks",
-                                artworkUri = null,
-                                songs = liked,
-                                currentSongId = playbackState.currentSong?.id,
-                                onBack = { navController.popBackStack() },
-                                onPlayAll = { list -> mainViewModel.playSong(list.first(), list) },
-                                onShufflePlay = { list -> val sh = list.shuffled(); mainViewModel.playSong(sh.first(), sh) },
-                                onPlaySong = { s, q -> mainViewModel.playSong(s, q) },
-                                onToggleLike = mainViewModel::toggleLike,
-                                onSongMore = mainViewModel::openSongOptionsMenu,
-                                isArtistHeader = true,
-                                animatedArtistCanvasEnabled = settings.animatedArtistCanvasEnabled,
-                                animatedArtworkOnMobileData = settings.animatedArtworkOnMobileData
-                            )
+                            val rootOwner = remember(navController) { navController.getBackStackEntry("tabs_root") }
+                            val libraryViewModel: LibraryViewModel = hiltViewModel(rootOwner)
+                            val mode by libraryViewModel.libraryMode.collectAsState()
+                            val onlineLiked by libraryViewModel.onlineLikedSongs.collectAsState()
+                            val localLiked by libraryViewModel.localOfflineLikedSongs.collectAsState()
+                            val liked = if (mode == com.nivak.player.ui.library.LibraryMode.ONLINE) onlineLiked else localLiked
+                            CompositionLocalProvider(LocalAppAnimatedScope provides this) {
+                                SongCollectionScreen(
+                                    title = "Liked Songs",
+                                    subtitle = if (mode == com.nivak.player.ui.library.LibraryMode.ONLINE) {
+                                        "${liked.size} merged likes"
+                                    } else {
+                                        "${liked.size} offline likes"
+                                    },
+                                    artworkUri = liked.firstOrNull { !it.artworkUri.isNullOrBlank() }?.artworkUri,
+                                    songs = liked,
+                                    currentSongId = playbackState.currentSong?.id,
+                                    onBack = { navController.popBackStack() },
+                                    onPlayAll = { list -> list.firstOrNull()?.let { addonViewModel.playMergedLibraryList(it, list) } },
+                                    onShufflePlay = { list ->
+                                        val sh = list.shuffled()
+                                        sh.firstOrNull()?.let { addonViewModel.playMergedLibraryList(it, sh) }
+                                    },
+                                    onPlaySong = { s, q -> addonViewModel.playMergedLibraryList(s, q) },
+                                    onToggleLike = mainViewModel::toggleLike,
+                                    onSongMore = mainViewModel::openSongOptionsMenu,
+                                    isArtistHeader = true,
+                                    animatedArtistCanvasEnabled = settings.animatedArtistCanvasEnabled,
+                                    animatedArtworkOnMobileData = settings.animatedArtworkOnMobileData
+                                )
+                            }
+                        }
+
+                        composable("auto/downloads") {
+                            val rootOwner = remember(navController) { navController.getBackStackEntry("tabs_root") }
+                            val libraryViewModel: LibraryViewModel = hiltViewModel(rootOwner)
+                            val downloads by libraryViewModel.downloadedSongs.collectAsState()
+                            CompositionLocalProvider(LocalAppAnimatedScope provides this) {
+                                SongCollectionScreen(
+                                    title = "Downloads",
+                                    subtitle = "${downloads.size} downloaded tracks",
+                                    artworkUri = downloads.firstOrNull { !it.artworkUri.isNullOrBlank() }?.artworkUri,
+                                    songs = downloads,
+                                    currentSongId = playbackState.currentSong?.id,
+                                    onBack = { navController.popBackStack() },
+                                    onPlayAll = { list -> list.firstOrNull()?.let { mainViewModel.playSong(it, list) } },
+                                    onShufflePlay = { list ->
+                                        val sh = list.shuffled()
+                                        sh.firstOrNull()?.let { mainViewModel.playSong(it, sh) }
+                                    },
+                                    onPlaySong = { s, q -> mainViewModel.playSong(s, q) },
+                                    onToggleLike = mainViewModel::toggleLike,
+                                    onSongMore = mainViewModel::openSongOptionsMenu,
+                                    isArtistHeader = true,
+                                    animatedArtistCanvasEnabled = settings.animatedArtistCanvasEnabled,
+                                    animatedArtworkOnMobileData = settings.animatedArtworkOnMobileData
+                                )
+                            }
                         }
 
                         composable("auto/favorites") {
+                            val rootOwner = remember(navController) { navController.getBackStackEntry("tabs_root") }
+                            val libraryViewModel: LibraryViewModel = hiltViewModel(rootOwner)
                             val favorites by libraryViewModel.favoriteSongs.collectAsState()
-                            SongCollectionScreen(
-                                title = "Favorites",
-                                subtitle = "${favorites.size} pinned & top tracks",
-                                artworkUri = null,
-                                songs = favorites,
-                                currentSongId = playbackState.currentSong?.id,
-                                onBack = { navController.popBackStack() },
-                                onPlayAll = { list -> mainViewModel.playSong(list.first(), list) },
-                                onShufflePlay = { list -> val sh = list.shuffled(); mainViewModel.playSong(sh.first(), sh) },
-                                onPlaySong = { s, q -> mainViewModel.playSong(s, q) },
-                                onToggleLike = mainViewModel::toggleLike,
-                                onSongMore = mainViewModel::openSongOptionsMenu,
-                                isArtistHeader = true,
-                                animatedArtistCanvasEnabled = settings.animatedArtistCanvasEnabled,
-                                animatedArtworkOnMobileData = settings.animatedArtworkOnMobileData
-                            )
+                            CompositionLocalProvider(LocalAppAnimatedScope provides this) {
+                                SongCollectionScreen(
+                                    title = "Favorites",
+                                    subtitle = "${favorites.size} pinned & top tracks",
+                                    artworkUri = null,
+                                    songs = favorites,
+                                    currentSongId = playbackState.currentSong?.id,
+                                    onBack = { navController.popBackStack() },
+                                    onPlayAll = { list -> mainViewModel.playSong(list.first(), list) },
+                                    onShufflePlay = { list -> val sh = list.shuffled(); mainViewModel.playSong(sh.first(), sh) },
+                                    onPlaySong = { s, q -> mainViewModel.playSong(s, q) },
+                                    onToggleLike = mainViewModel::toggleLike,
+                                    onSongMore = mainViewModel::openSongOptionsMenu,
+                                    isArtistHeader = true,
+                                    animatedArtistCanvasEnabled = settings.animatedArtistCanvasEnabled,
+                                    animatedArtworkOnMobileData = settings.animatedArtworkOnMobileData
+                                )
+                            }
                         }
 
                         composable(
-                            route = "playlist/{id}/{name}",
+                            route = "playlist/{id}/{name}?sharedKey={sharedKey}",
                             arguments = listOf(
                                 navArgument("id") { type = NavType.LongType },
-                                navArgument("name") { type = NavType.StringType }
+                                navArgument("name") { type = NavType.StringType },
+                                navArgument("sharedKey") { type = NavType.StringType; nullable = true; defaultValue = null }
                             )
                         ) { entry ->
+                            val rootOwner = remember(navController) { navController.getBackStackEntry("tabs_root") }
+                            val libraryViewModel: LibraryViewModel = hiltViewModel(rootOwner)
                             val id = entry.arguments?.getLong("id") ?: 0L
                             val name = entry.arguments?.getString("name") ?: "Playlist"
+                            val sharedKey = entry.arguments?.getString("sharedKey")?.let { Uri.decode(it) }
                             val playlistObj by remember(id) { libraryViewModel.observePlaylist(id) }
                                 .collectAsState(initial = null)
                             val songs by remember(id) { libraryViewModel.songsForPlaylist(id) }
                                 .collectAsState(initial = emptyList())
-                            SongCollectionScreen(
-                                title = playlistObj?.name ?: name,
-                                subtitle = "${songs.size} tracks",
-                                artworkUri = playlistObj?.coverUri ?: playlistObj?.fallbackArtworkUri,
-                                songs = songs,
-                                currentSongId = playbackState.currentSong?.id,
-                                onBack = { navController.popBackStack() },
-                                onPlayAll = { list -> mainViewModel.playSong(list.first(), list) },
-                                onShufflePlay = { list -> val sh = list.shuffled(); mainViewModel.playSong(sh.first(), sh) },
-                                onPlaySong = { s, q -> mainViewModel.playSong(s, q) },
-                                onToggleLike = mainViewModel::toggleLike,
-                                onSongMore = mainViewModel::openSongOptionsMenu,
-                                onChangeCover = if (id >= 0L) { uri -> mainViewModel.updatePlaylistCover(id, uri.toString()) } else null
-                            )
+                            val isImportedSp = remember(id) { libraryViewModel.isImportedPlaylist(id) }
+                            var fixMatchSongTarget by remember { mutableStateOf<Song?>(null) }
+                            CompositionLocalProvider(LocalAppAnimatedScope provides this) {
+                                SongCollectionScreen(
+                                    title = playlistObj?.name ?: name,
+                                    subtitle = "${songs.size} tracks",
+                                    artworkUri = playlistObj?.coverUri ?: playlistObj?.fallbackArtworkUri,
+                                    songs = songs,
+                                    currentSongId = playbackState.currentSong?.id,
+                                    onBack = { navController.popBackStack() },
+                                    onPlayAll = { list -> mainViewModel.playSong(list.first(), list) },
+                                    onShufflePlay = { list -> val sh = list.shuffled(); mainViewModel.playSong(sh.first(), sh) },
+                                    onPlaySong = { s, q -> mainViewModel.playSong(s, q) },
+                                    onToggleLike = mainViewModel::toggleLike,
+                                    onSongMore = mainViewModel::openSongOptionsMenu,
+                                    onChangeCover = if (id >= 0L) { uri -> mainViewModel.updatePlaylistCover(id, uri.toString()) } else null,
+                                    onRenameCollection = if (id >= 0L) { newName -> libraryViewModel.renamePlaylist(id, newName) } else null,
+                                    onRemoveSong = { s -> libraryViewModel.removeSongFromPlaylist(id, s) },
+                                    onFixMatchSong = if (isImportedSp) { s -> fixMatchSongTarget = s } else null,
+                                    onMoveSong = if (id >= 0L) { fromIdx, toIdx -> libraryViewModel.reorderPlaylistSong(id, fromIdx, toIdx, songs) } else null,
+                                    onDeleteCollection = { deleteYtRemote ->
+                                        libraryViewModel.deletePlaylist(
+                                            playlistId = id,
+                                            deleteRemoteYtToo = deleteYtRemote,
+                                            onYtDeleted = { addonViewModel.refreshYtMusicAccountAndFeed() }
+                                        )
+                                        navController.popBackStack()
+                                    },
+                                    isSyncedWithYt = libraryViewModel.isPlaylistSyncedWithYt(id),
+                                    sharedCoverKey = sharedKey
+                                )
+                            }
+                            fixMatchSongTarget?.let { targetSong ->
+                                com.nivak.player.ui.ytmusic.FixMatchDialog(
+                                    initialTitle = targetSong.title,
+                                    initialArtist = targetSong.artist,
+                                    onSearchCandidates = libraryViewModel::searchFixMatchCandidates,
+                                    onSelectCandidate = { replacement ->
+                                        libraryViewModel.fixImportedSongMatch(id, targetSong, replacement)
+                                        fixMatchSongTarget = null
+                                    },
+                                    onDismiss = { fixMatchSongTarget = null }
+                                )
+                            }
                         }
 
                         composable(
-                            route = "album/{key}",
-                            arguments = listOf(navArgument("key") { type = NavType.StringType })
+                            route = "album/{key}?sharedKey={sharedKey}",
+                            arguments = listOf(
+                                navArgument("key") { type = NavType.StringType },
+                                navArgument("sharedKey") { type = NavType.StringType; nullable = true; defaultValue = null }
+                            )
                         ) { entry ->
+                            val rootOwner = remember(navController) { navController.getBackStackEntry("tabs_root") }
+                            val libraryViewModel: LibraryViewModel = hiltViewModel(rootOwner)
                             val key = Uri.decode(entry.arguments?.getString("key").orEmpty())
+                            val sharedKey = entry.arguments?.getString("sharedKey")?.let { Uri.decode(it) }
                             val allAlbums by libraryViewModel.albums.collectAsState()
                             val albumObj = remember(allAlbums, key) { allAlbums.firstOrNull { it.key == key } }
                             val songs by remember(key) { libraryViewModel.songsForAlbum(key) }
                                 .collectAsState(initial = emptyList())
                             val title = albumObj?.title ?: key.substringBefore("||").ifBlank { "Album" }
                             val artist = albumObj?.artist ?: songs.firstOrNull()?.albumArtist?.ifBlank { songs.first().artist } ?: key.substringAfter("||", "")
-                            SongCollectionScreen(
-                                title = title,
-                                subtitle = "$artist • ${songs.size} ${if (songs.size == 1) "track" else "tracks"}",
-                                artworkUri = albumObj?.artworkUri ?: songs.firstOrNull { it.artworkUri != null }?.artworkUri,
-                                songs = songs,
-                                currentSongId = playbackState.currentSong?.id,
-                                onBack = { navController.popBackStack() },
-                                onPlayAll = { list -> mainViewModel.playSong(list.first(), list) },
-                                onShufflePlay = { list -> val sh = list.shuffled(); mainViewModel.playSong(sh.first(), sh) },
-                                onPlaySong = { s, q -> mainViewModel.playSong(s, q) },
-                                onToggleLike = mainViewModel::toggleLike,
-                                onSongMore = mainViewModel::openSongOptionsMenu,
-                                isArtistHeader = true,
-                                animatedArtistCanvasEnabled = settings.animatedArtistCanvasEnabled,
-                                animatedArtworkOnMobileData = settings.animatedArtworkOnMobileData
-                            )
+                            CompositionLocalProvider(LocalAppAnimatedScope provides this) {
+                                SongCollectionScreen(
+                                    title = title,
+                                    subtitle = "$artist • ${songs.size} ${if (songs.size == 1) "track" else "tracks"}",
+                                    artworkUri = albumObj?.artworkUri ?: songs.firstOrNull { it.artworkUri != null }?.artworkUri,
+                                    songs = songs,
+                                    currentSongId = playbackState.currentSong?.id,
+                                    onBack = { navController.popBackStack() },
+                                    onPlayAll = { list -> mainViewModel.playSong(list.first(), list) },
+                                    onShufflePlay = { list -> val sh = list.shuffled(); mainViewModel.playSong(sh.first(), sh) },
+                                    onPlaySong = { s, q -> mainViewModel.playSong(s, q) },
+                                    onToggleLike = mainViewModel::toggleLike,
+                                    onSongMore = mainViewModel::openSongOptionsMenu,
+                                    sharedCoverKey = sharedKey,
+                                    isArtistHeader = true,
+                                    animatedArtistCanvasEnabled = settings.animatedArtistCanvasEnabled,
+                                    animatedArtworkOnMobileData = settings.animatedArtworkOnMobileData
+                                )
+                            }
                         }
 
                         composable(
-                            route = "artist/{name}",
-                            arguments = listOf(navArgument("name") { type = NavType.StringType })
+                            route = "artist/{name}?sharedKey={sharedKey}",
+                            arguments = listOf(
+                                navArgument("name") { type = NavType.StringType },
+                                navArgument("sharedKey") { type = NavType.StringType; nullable = true; defaultValue = null }
+                            )
                         ) { entry ->
+                            val rootOwner = remember(navController) { navController.getBackStackEntry("tabs_root") }
+                            val libraryViewModel: LibraryViewModel = hiltViewModel(rootOwner)
                             val name = Uri.decode(entry.arguments?.getString("name").orEmpty())
+                            val sharedKey = entry.arguments?.getString("sharedKey")?.let { Uri.decode(it) }
                             val songs by remember(name) { libraryViewModel.songsForArtist(name) }
                                 .collectAsState(initial = emptyList())
-                            SongCollectionScreen(
-                                title = name.ifBlank { "Artist" },
-                                subtitle = "${songs.size} tracks",
-                                artworkUri = songs.firstOrNull { it.artworkUri != null }?.artworkUri,
-                                songs = songs,
-                                currentSongId = playbackState.currentSong?.id,
-                                onBack = { navController.popBackStack() },
-                                onPlayAll = { list -> mainViewModel.playSong(list.first(), list) },
-                                onShufflePlay = { list -> val sh = list.shuffled(); mainViewModel.playSong(sh.first(), sh) },
-                                onPlaySong = { s, q -> mainViewModel.playSong(s, q) },
-                                onToggleLike = mainViewModel::toggleLike,
-                                onSongMore = mainViewModel::openSongOptionsMenu,
-                                isArtistHeader = true,
-                                animatedArtistCanvasEnabled = settings.animatedArtistCanvasEnabled,
-                                animatedArtworkOnMobileData = settings.animatedArtworkOnMobileData
-                            )
+                            CompositionLocalProvider(LocalAppAnimatedScope provides this) {
+                                SongCollectionScreen(
+                                    title = name.ifBlank { "Artist" },
+                                    subtitle = "${songs.size} tracks",
+                                    artworkUri = songs.firstOrNull { it.artworkUri != null }?.artworkUri,
+                                    songs = songs,
+                                    currentSongId = playbackState.currentSong?.id,
+                                    onBack = { navController.popBackStack() },
+                                    onPlayAll = { list -> mainViewModel.playSong(list.first(), list) },
+                                    onShufflePlay = { list -> val sh = list.shuffled(); mainViewModel.playSong(sh.first(), sh) },
+                                    onPlaySong = { s, q -> mainViewModel.playSong(s, q) },
+                                    onToggleLike = mainViewModel::toggleLike,
+                                    onSongMore = mainViewModel::openSongOptionsMenu,
+                                    sharedCoverKey = sharedKey,
+                                    isArtistHeader = true,
+                                    animatedArtistCanvasEnabled = settings.animatedArtistCanvasEnabled,
+                                    animatedArtworkOnMobileData = settings.animatedArtworkOnMobileData
+                                )
+                            }
                         }
 
                         composable(
@@ -856,26 +1368,30 @@ fun NivakApp(
                                 navArgument("name") { type = NavType.StringType }
                             )
                         ) { entry ->
+                            val rootOwner = remember(navController) { navController.getBackStackEntry("tabs_root") }
+                            val libraryViewModel: LibraryViewModel = hiltViewModel(rootOwner)
                             val path = Uri.decode(entry.arguments?.getString("path").orEmpty())
                             val name = Uri.decode(entry.arguments?.getString("name").orEmpty())
                             val songs by remember(path) { libraryViewModel.songsForFolder(path) }
                                 .collectAsState(initial = emptyList())
-                            SongCollectionScreen(
-                                title = name.ifBlank { "Folder" },
-                                subtitle = "${songs.size} tracks • $path",
-                                artworkUri = songs.firstOrNull { it.artworkUri != null }?.artworkUri,
-                                songs = songs,
-                                currentSongId = playbackState.currentSong?.id,
-                                onBack = { navController.popBackStack() },
-                                onPlayAll = { list -> mainViewModel.playSong(list.first(), list) },
-                                onShufflePlay = { list -> val sh = list.shuffled(); mainViewModel.playSong(sh.first(), sh) },
-                                onPlaySong = { s, q -> mainViewModel.playSong(s, q) },
-                                onToggleLike = mainViewModel::toggleLike,
-                                onSongMore = mainViewModel::openSongOptionsMenu,
-                                isArtistHeader = true,
-                                animatedArtistCanvasEnabled = settings.animatedArtistCanvasEnabled,
-                                animatedArtworkOnMobileData = settings.animatedArtworkOnMobileData
-                            )
+                            CompositionLocalProvider(LocalAppAnimatedScope provides this) {
+                                SongCollectionScreen(
+                                    title = name.ifBlank { "Folder" },
+                                    subtitle = "${songs.size} tracks • $path",
+                                    artworkUri = songs.firstOrNull { it.artworkUri != null }?.artworkUri,
+                                    songs = songs,
+                                    currentSongId = playbackState.currentSong?.id,
+                                    onBack = { navController.popBackStack() },
+                                    onPlayAll = { list -> mainViewModel.playSong(list.first(), list) },
+                                    onShufflePlay = { list -> val sh = list.shuffled(); mainViewModel.playSong(sh.first(), sh) },
+                                    onPlaySong = { s, q -> mainViewModel.playSong(s, q) },
+                                    onToggleLike = mainViewModel::toggleLike,
+                                    onSongMore = mainViewModel::openSongOptionsMenu,
+                                    isArtistHeader = true,
+                                    animatedArtistCanvasEnabled = settings.animatedArtistCanvasEnabled,
+                                    animatedArtworkOnMobileData = settings.animatedArtworkOnMobileData
+                                )
+                            }
                         }
 
                         composable(
@@ -890,83 +1406,131 @@ fun NivakApp(
                                 val byId = allSongs.associateBy { it.id }
                                 idOrder.mapNotNull { byId[it] }
                             }
-                            SongCollectionScreen(
-                                title = mix?.title ?: "Mix",
-                                subtitle = mix?.subtitle ?: "${mixSongs.size} tracks",
-                                artworkUri = mix?.artworkUri,
-                                songs = mixSongs,
-                                currentSongId = playbackState.currentSong?.id,
-                                onBack = { navController.popBackStack() },
-                                onPlayAll = { list -> mainViewModel.playSong(list.first(), list) },
-                                onShufflePlay = { list -> val sh = list.shuffled(); mainViewModel.playSong(sh.first(), sh) },
-                                onPlaySong = { s, q -> mainViewModel.playSong(s, q) },
-                                onToggleLike = mainViewModel::toggleLike,
-                                onSongMore = mainViewModel::openSongOptionsMenu,
-                                isArtistHeader = true,
-                                animatedArtistCanvasEnabled = settings.animatedArtistCanvasEnabled,
-                                animatedArtworkOnMobileData = settings.animatedArtworkOnMobileData
-                            )
+                            CompositionLocalProvider(LocalAppAnimatedScope provides this) {
+                                SongCollectionScreen(
+                                    title = mix?.title ?: "Mix",
+                                    subtitle = mix?.subtitle ?: "${mixSongs.size} tracks",
+                                    artworkUri = mix?.artworkUri,
+                                    songs = mixSongs,
+                                    currentSongId = playbackState.currentSong?.id,
+                                    onBack = { navController.popBackStack() },
+                                    onPlayAll = { list -> mainViewModel.playSong(list.first(), list) },
+                                    onShufflePlay = { list -> val sh = list.shuffled(); mainViewModel.playSong(sh.first(), sh) },
+                                    onPlaySong = { s, q -> mainViewModel.playSong(s, q) },
+                                    onToggleLike = mainViewModel::toggleLike,
+                                    onSongMore = mainViewModel::openSongOptionsMenu,
+                                    sharedCoverKey = "cover_mix_$id",
+                                    isArtistHeader = true,
+                                    animatedArtistCanvasEnabled = settings.animatedArtistCanvasEnabled,
+                                    animatedArtworkOnMobileData = settings.animatedArtworkOnMobileData
+                                )
+                            }
                         }
                     }
 
-                    // Render Playlist & Artist pages UNDER the MiniPlayer / Bottom NavBar so the MiniPlayer remains accessible everywhere!
-                    onlinePlaylistPage?.let { plPage ->
-                        OnlinePlaylistPageScreen(
-                            page = plPage,
-                            isLoading = isLoadingOnlinePage,
-                            onBack = addonViewModel::dismissOnlinePlaylistPage,
-                            onPlayTrack = addonViewModel::playYtTrackWithList,
-                            onShufflePlay = { list ->
-                                if (list.isNotEmpty()) {
-                                    val sh = list.shuffled()
-                                    addonViewModel.playYtTrackWithList(sh.first(), sh)
-                                }
-                            },
-                            onPlayNext = addonViewModel::playNextYtItem,
-                            onAddToQueue = addonViewModel::addToQueueYtItem,
-                            onDownloadTrack = addonViewModel::downloadYtItem,
-                            onDownloadAll = addonViewModel::downloadAllYtItems,
-                            onShareUrl = addonViewModel::shareUrl,
-                            onOpenArtist = { artistName ->
-                                addonViewModel.dismissOnlinePlaylistPage()
-                                addonViewModel.openYtArtistByName(artistName)
-                            },
-                            onLikeTrack = { track -> mainViewModel.showMessage("Saved ${track.title}") }
-                        )
+                    // Render Online Playlist & Artist pages with smooth centered Zoom-in / Zoom-out transitions
+                    AnimatedVisibility(
+                        visible = onlinePlaylistPage != null,
+                        enter = if (prefersReducedMotion) fadeIn(tween(80)) else scaleIn(
+                            initialScale = 0.88f,
+                            animationSpec = tween(NivakMotion.PageMs, easing = NivakMotion.FluidEasing)
+                        ) + fadeIn(tween(NivakMotion.PageMs - 40, easing = NivakMotion.FluidEasing)),
+                        exit = if (prefersReducedMotion) fadeOut(tween(80)) else scaleOut(
+                            targetScale = 0.88f,
+                            animationSpec = tween(NivakMotion.PageMs, easing = NivakMotion.FluidEasing)
+                        ) + fadeOut(tween(NivakMotion.PageMs - 60, easing = NivakMotion.FluidEasing))
+                    ) {
+                        onlinePlaylistPage?.let { plPage ->
+                            CompositionLocalProvider(LocalAppAnimatedScope provides this) {
+                                OnlinePlaylistPageScreen(
+                                    page = plPage,
+                                    isLoading = isLoadingOnlinePage,
+                                    onBack = addonViewModel::dismissOnlinePlaylistPage,
+                                    onPlayTrack = addonViewModel::playYtTrackWithList,
+                                    onShufflePlay = { list ->
+                                        if (list.isNotEmpty()) {
+                                            val sh = list.shuffled()
+                                            addonViewModel.playYtTrackWithList(sh.first(), sh)
+                                        }
+                                    },
+                                    onPlayNext = addonViewModel::playNextYtItem,
+                                    onAddToQueue = addonViewModel::addToQueueYtItem,
+                                    onDownloadTrack = addonViewModel::downloadYtItem,
+                                    onDownloadAll = { tracks ->
+                                        addonViewModel.downloadAllYtItems(
+                                            items = tracks,
+                                            collectionTitle = plPage.title,
+                                            collectionArtwork = plPage.artworkUrl,
+                                            isAlbum = plPage.isAlbum
+                                        )
+                                    },
+                                    onShareUrl = addonViewModel::shareUrl,
+                                    onOpenArtist = { artistName ->
+                                        addonViewModel.dismissOnlinePlaylistPage()
+                                        addonViewModel.openYtArtistByName(artistName)
+                                    },
+                                    onLikeTrack = addonViewModel::toggleLikeYtItem,
+                                    onAddToPlaylist = { track -> mainViewModel.openAddToPlaylistSheet(addonViewModel.placeholderSongFor(track)) },
+                                    onRenamePlaylist = addonViewModel::renameOnlinePlaylist,
+                                    onRemoveTrack = addonViewModel::removeTrackFromOnlinePlaylist,
+                                    onMoveTrack = addonViewModel::moveTrackInOnlinePlaylist,
+                                    onDeletePlaylist = addonViewModel::deleteOnlinePlaylistConfirmed,
+                                    isImportedSpotifyPlaylist = addonViewModel.isSpotifyImportedPlaylist(plPage.browseId),
+                                    onSearchFixMatch = addonViewModel::searchFixMatchCandidates,
+                                    onApplyFixMatch = addonViewModel::fixOnlinePlaylistTrackMatch
+                                )
+                            }
+                        }
                     }
 
-                    onlineArtistPage?.let { arPage ->
-                        OnlineArtistPageScreen(
-                            page = arPage,
-                            isLoading = isLoadingOnlinePage,
-                            userAvatarUrl = ytSession.accountAvatarUrl,
-                            onBack = addonViewModel::dismissOnlineArtistPage,
-                            onPlayTrack = addonViewModel::playYtTrackWithList,
-                            onShufflePlay = { list ->
-                                if (list.isNotEmpty()) {
-                                    val sh = list.shuffled()
-                                    addonViewModel.playYtTrackWithList(sh.first(), sh)
-                                }
-                            },
-                            onPlayNext = addonViewModel::playNextYtItem,
-                            onAddToQueue = addonViewModel::addToQueueYtItem,
-                            onDownloadTrack = addonViewModel::downloadYtItem,
-                            onOpenItem = { item ->
-                                addonViewModel.dismissOnlineArtistPage()
-                                addonViewModel.playYtMusicItem(item)
-                            },
-                            onShareUrl = addonViewModel::shareUrl,
-                            onLikeTrack = { track -> mainViewModel.showMessage("Saved ${track.title}") },
-                            animatedArtistCanvasEnabled = settings.animatedArtistCanvasEnabled,
-                            animatedArtworkOnMobileData = settings.animatedArtworkOnMobileData
-                        )
+                    AnimatedVisibility(
+                        visible = onlineArtistPage != null,
+                        enter = if (prefersReducedMotion) fadeIn(tween(80)) else scaleIn(
+                            initialScale = 0.88f,
+                            animationSpec = tween(NivakMotion.PageMs, easing = NivakMotion.FluidEasing)
+                        ) + fadeIn(tween(NivakMotion.PageMs - 40, easing = NivakMotion.FluidEasing)),
+                        exit = if (prefersReducedMotion) fadeOut(tween(80)) else scaleOut(
+                            targetScale = 0.88f,
+                            animationSpec = tween(NivakMotion.PageMs, easing = NivakMotion.FluidEasing)
+                        ) + fadeOut(tween(NivakMotion.PageMs - 60, easing = NivakMotion.FluidEasing))
+                    ) {
+                        onlineArtistPage?.let { arPage ->
+                            CompositionLocalProvider(LocalAppAnimatedScope provides this) {
+                                OnlineArtistPageScreen(
+                                    page = arPage,
+                                    isLoading = isLoadingOnlinePage,
+                                    userAvatarUrl = ytSession.accountAvatarUrl,
+                                    onBack = addonViewModel::dismissOnlineArtistPage,
+                                    onPlayTrack = addonViewModel::playYtTrackWithList,
+                                    onShufflePlay = { list ->
+                                        if (list.isNotEmpty()) {
+                                            val sh = list.shuffled()
+                                            addonViewModel.playYtTrackWithList(sh.first(), sh)
+                                        }
+                                    },
+                                    onPlayNext = addonViewModel::playNextYtItem,
+                                    onAddToQueue = addonViewModel::addToQueueYtItem,
+                                    onDownloadTrack = addonViewModel::downloadYtItem,
+                                    onOpenItem = { item ->
+                                        addonViewModel.dismissOnlineArtistPage()
+                                        addonViewModel.playYtMusicItem(item)
+                                    },
+                                    onShareUrl = addonViewModel::shareUrl,
+                                    onLikeTrack = addonViewModel::toggleLikeYtItem,
+                                    onAddToPlaylist = { track -> mainViewModel.openAddToPlaylistSheet(addonViewModel.placeholderSongFor(track)) },
+                                    onToggleSubscribe = addonViewModel::toggleArtistSubscription,
+                                    animatedArtistCanvasEnabled = settings.animatedArtistCanvasEnabled,
+                                    animatedArtworkOnMobileData = settings.animatedArtworkOnMobileData
+                                )
+                            }
+                        }
                     }
                     }
                 }
 
-                // Interactive Full Player morph: follows downward drag 1:1, rounds corners, fades, and morphs into MiniPlayer
-                val expandProgress = playerExpandAnim.value.coerceIn(0f, 1f)
-                if (playbackState.currentSong != null && (isPlayerExpandedTarget || expandProgress > 0.003f)) {
+                // Interactive Full Player GPU-only morph: kept warm once opened so repeat open/close incurs zero inflation
+                val activeSong = playbackState.currentSong
+                if (activeSong != null && (isPlayerOverlayVisible || hasWarmPlayer)) {
                     val density = LocalDensity.current
                     val rootW = rootSizePx.width.toFloat().coerceAtLeast(1f)
                     val rootH = rootSizePx.height.toFloat().coerceAtLeast(1f)
@@ -984,22 +1548,21 @@ fun NivakApp(
                         )
                     }
 
-                    val endScaleX = (targetRect.width / rootW).coerceIn(0.10f, 0.90f)
-                    val endScaleY = (targetRect.height / rootH).coerceIn(0.06f, 0.90f)
-                    val endScale = ((endScaleX + endScaleY) * 0.5f).coerceIn(0.10f, 0.42f)
-                    val currentScale = endScale + (1f - endScale) * expandProgress
-                    val tx = (targetRect.center.x - rootW * 0.5f) * (1f - expandProgress)
-                    val ty = (targetRect.center.y - rootH * 0.5f) * (1f - expandProgress)
-                    val screenCornerDp = 31f * (1f - expandProgress)
-                    val unscaledCorner = (screenCornerDp / currentScale.coerceAtLeast(0.10f)).dp
-                    val playerAlpha = ((expandProgress - 0.03f) / 0.25f).coerceIn(0f, 1f)
-                    val backdropAlpha = (expandProgress * 0.44f).coerceIn(0f, 0.44f)
+                    val morphAnchors = remember(activeSong.id) { PlayerMorphAnchors() }
+                    val latestTargetRect by rememberUpdatedState(targetRect)
                     val latestDragTravelPx by rememberUpdatedState(dragTravelPx)
 
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(Color.Black.copy(alpha = backdropAlpha))
+                            .zIndex(if (isPlayerOverlayVisible) 1f else -2f)
+                            .graphicsLayer {
+                                alpha = (expandProgressProvider() * 0.48f).coerceIn(0f, 0.48f)
+                            }
+                            .drawWithContent {
+                                if (expandProgressProvider() > 0.002f) drawContent()
+                            }
+                            .background(Color.Black)
                     )
 
                     val presetNames = remember(
@@ -1064,9 +1627,11 @@ fun NivakApp(
                             onDownloadCurrentSong = addonViewModel::downloadCurrentSong,
                             onRevertToOriginalStream = mainViewModel::revertCurrentToOriginalStream,
                             onRevertToOriginalThumbnail = mainViewModel::revertToOriginalThumbnail,
+                            onRestoreAnimatedCanvas = mainViewModel::restoreAnimatedCanvas,
                             onPlayNext = mainViewModel::playNext,
                             onAddToQueue = mainViewModel::addToQueue,
                             onAddToPlaylist = mainViewModel::openAddToPlaylistSheet,
+                            onShareSong = mainViewModel::shareSongAsYtMusicLink,
                             onShowSongInfo = mainViewModel::openSongInfo,
                             onGoToArtist = { artist ->
                                 val isOnline = mainViewModel.playbackState.value.currentSong?.id?.let { it < 0L } == true
@@ -1093,126 +1658,163 @@ fun NivakApp(
                             onShowMessage = mainViewModel::showMessage
                         )
                     }
-                    FullPlayerScreen(
-                        playbackState = playbackState,
-                        lyrics = lyrics,
-                        settings = playerSettings,
-                        actions = playerActions,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .graphicsLayer {
-                                scaleX = currentScale
-                                scaleY = currentScale
-                                translationX = tx
-                                translationY = ty
-                                alpha = playerAlpha
-                                if (unscaledCorner > 0.5.dp) {
-                                    shape = RoundedCornerShape(unscaledCorner)
-                                    clip = true
+
+                    CompositionLocalProvider(
+                        LocalPlayerMorphAnchors provides morphAnchors,
+                        LocalPlayerExpandProgress provides (if (isPlayerOverlayVisible) 1f else 0f),
+                        LocalPlayerExpandProgressProvider provides expandProgressProvider
+                    ) {
+                        FullPlayerScreen(
+                            playbackState = playbackState,
+                            lyrics = lyrics,
+                            settings = playerSettings,
+                            actions = playerActions,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .zIndex(if (isPlayerOverlayVisible) 2f else -1f)
+                                .graphicsLayer {
+                                    val p = expandProgressProvider()
+                                    val tRect = latestTargetRect
+                                    val minScale = 0.24f
+                                    val s = minScale + (1f - minScale) * p
+                                    val startCx = tRect.center.x
+                                    val startCy = tRect.center.y
+                                    val endCx = size.width * 0.5f
+                                    val endCy = size.height * 0.5f
+                                    translationX = (startCx - endCx) * (1f - p)
+                                    translationY = (startCy - endCy) * (1f - p)
+                                    scaleX = s
+                                    scaleY = s
+                                    alpha = if (prefersReducedMotion) p else (p / 0.22f).coerceIn(0f, 1f)
+                                    shape = playerExpandShape
+                                    clip = p < 0.999f
                                 }
-                            }
-                    )
+                                .drawWithContent {
+                                    if (expandProgressProvider() > 0.001f) drawContent()
+                                }
+                                .then(if (!isPlayerOverlayVisible) Modifier.clearAndSetSemantics {} else Modifier)
+                        )
+                    }
                 }
 
-                // Dynamic-Island-inspired floating glass popup toast at the top
-                NivakFloatingPopupPill(
-                    message = playbackState.statusMessage,
-                    accentColor = MaterialTheme.colorScheme.secondary,
+                // Global overlays (status pill, 3-dot context menus, Add to Playlist, YT Login) rendered above FullPlayerScreen
+                Box(
                     modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .statusBarsPadding()
-                        .padding(top = 6.dp)
-                )
+                        .fillMaxSize()
+                        .zIndex(24f)
+                ) {
+                    NivakFloatingPopupPill(
+                        message = playbackState.statusMessage,
+                        accentColor = MaterialTheme.colorScheme.secondary,
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .stableStatusBarsPadding()
+                            .padding(top = 6.dp)
+                    )
 
-                songForOptionsMenu?.let { song ->
-                    val optionsActions = remember(song) {
-                        listOf(
-                            ContextMenuAction(
-                                label = "Play next",
-                                icon = Icons.AutoMirrored.Rounded.PlaylistPlay,
-                                onClick = { mainViewModel.playNext(song) }
-                            ),
-                            ContextMenuAction(
-                                label = "Add to queue",
-                                icon = Icons.AutoMirrored.Rounded.QueueMusic,
-                                onClick = { mainViewModel.addToQueue(song) }
-                            ),
-                            ContextMenuAction(
-                                label = "Add to playlist",
-                                icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
-                                dividerBefore = true,
-                                onClick = { mainViewModel.openAddToPlaylistSheet(song) }
-                            ),
-                            ContextMenuAction(
-                                label = if (song.isLiked) "Remove from Liked" else "Like song",
-                                icon = if (song.isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                                onClick = { mainViewModel.toggleLike(song.id) }
-                            ),
-                            ContextMenuAction(
-                                label = if (song.isPinned) "Unpin from Speed Dial" else "Pin to Speed Dial",
-                                icon = Icons.Rounded.PushPin,
-                                onClick = { mainViewModel.togglePin(song.id) }
-                            ),
-                            ContextMenuAction(
-                                label = "Song info",
-                                icon = Icons.Rounded.Info,
-                                dividerBefore = true,
-                                onClick = { mainViewModel.openSongInfo(song) }
+                    songForOptionsMenu?.let { song ->
+                        val optionsActions = remember(song) {
+                            listOf(
+                                ContextMenuAction(
+                                    label = "Play next",
+                                    icon = Icons.AutoMirrored.Rounded.PlaylistPlay,
+                                    onClick = { mainViewModel.playNext(song) }
+                                ),
+                                ContextMenuAction(
+                                    label = "Add to queue",
+                                    icon = Icons.AutoMirrored.Rounded.QueueMusic,
+                                    onClick = { mainViewModel.addToQueue(song) }
+                                ),
+                                ContextMenuAction(
+                                    label = "Add to playlist",
+                                    icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                                    dividerBefore = true,
+                                    onClick = { mainViewModel.openAddToPlaylistSheet(song) }
+                                ),
+                                ContextMenuAction(
+                                    label = if (song.isLiked) "Remove from Liked" else "Like song",
+                                    icon = if (song.isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                    onClick = { mainViewModel.toggleLike(song.id) }
+                                ),
+                                ContextMenuAction(
+                                    label = if (song.isPinned) "Unpin from Speed Dial" else "Pin to Speed Dial",
+                                    icon = Icons.Rounded.PushPin,
+                                    onClick = { mainViewModel.togglePin(song.id) }
+                                ),
+                                ContextMenuAction(
+                                    label = "Song info",
+                                    icon = Icons.Rounded.Info,
+                                    dividerBefore = true,
+                                    onClick = { mainViewModel.openSongInfo(song) }
+                                )
+                            )
+                        }
+                        NivakContextMenu(
+                            expanded = true,
+                            onDismiss = mainViewModel::dismissSongOptionsMenu,
+                            actions = optionsActions,
+                            title = song.title
+                        )
+                    }
+
+                    songForPlaylist?.let { song ->
+                        AddToPlaylistBottomSheet(
+                            song = song,
+                            playlists = playlists,
+                            editableYtPlaylists = editableYtPlaylists,
+                            syncedPlaylistIds = syncedLocalPlaylistIds,
+                            ytSignedIn = ytSession.isSignedIn,
+                            onDismiss = mainViewModel::dismissAddToPlaylistSheet,
+                            onAddToPlaylist = { playlistId -> mainViewModel.addSongToPlaylist(playlistId, song.id) },
+                            onAddToYtPlaylist = { ytPl -> mainViewModel.addSongToYtPlaylist(ytPl, song) },
+                            onCreateNewPlaylist = { name, coverUri, syncYt, privacy ->
+                                mainViewModel.createPlaylistAndAddSong(
+                                    name = name,
+                                    coverUri = coverUri,
+                                    songId = song.id,
+                                    syncWithYtMusic = syncYt,
+                                    privacy = privacy,
+                                    onYtSyncedCreated = { addonViewModel.refreshYtMusicAccountAndFeed() }
+                                )
+                            }
+                        )
+                    }
+
+                    ytMenuSong?.let { item ->
+                        androidx.activity.compose.BackHandler { addonViewModel.dismissYtSongMenu() }
+                        NivakContextMenu(
+                            expanded = true,
+                            onDismiss = addonViewModel::dismissYtSongMenu,
+                            title = item.title,
+                            actions = listOf(
+                                ContextMenuAction("Play next", Icons.AutoMirrored.Rounded.PlaylistPlay) {
+                                    addonViewModel.playNextYtItem(item)
+                                },
+                                ContextMenuAction("Add to queue", Icons.AutoMirrored.Rounded.QueueMusic) {
+                                    addonViewModel.addToQueueYtItem(item)
+                                },
+                                ContextMenuAction("Add to playlist", Icons.AutoMirrored.Rounded.PlaylistAdd, dividerBefore = true) {
+                                    mainViewModel.openAddToPlaylistSheet(addonViewModel.placeholderSongFor(item))
+                                },
+                                ContextMenuAction("Like", Icons.Rounded.FavoriteBorder) {
+                                    addonViewModel.toggleLikeYtItem(item)
+                                },
+                                ContextMenuAction("Download", Icons.Rounded.Download, dividerBefore = true) {
+                                    addonViewModel.downloadYtItem(item)
+                                },
+                                ContextMenuAction("Share", Icons.Rounded.Share) {
+                                    addonViewModel.shareUrl(item.title, "https://music.youtube.com/watch?v=${item.id}")
+                                }
                             )
                         )
                     }
-                    NivakContextMenu(
-                        expanded = true,
-                        onDismiss = mainViewModel::dismissSongOptionsMenu,
-                        actions = optionsActions,
-                        title = song.title
-                    )
-                }
 
-                songForPlaylist?.let { song ->
-                    AddToPlaylistBottomSheet(
-                        song = song,
-                        playlists = playlists,
-                        onDismiss = mainViewModel::dismissAddToPlaylistSheet,
-                        onAddToPlaylist = { playlistId -> mainViewModel.addSongToPlaylist(playlistId, song.id) },
-                        onCreateNewPlaylist = { name, coverUri -> mainViewModel.createPlaylistAndAddSong(name, coverUri, song.id) }
-                    )
-                }
-
-                ytMenuSong?.let { item ->
-                    androidx.activity.compose.BackHandler { addonViewModel.dismissYtSongMenu() }
-                    NivakContextMenu(
-                        expanded = true,
-                        onDismiss = addonViewModel::dismissYtSongMenu,
-                        title = item.title,
-                        actions = listOf(
-                            ContextMenuAction("Play next", Icons.AutoMirrored.Rounded.PlaylistPlay) {
-                                addonViewModel.playNextYtItem(item)
-                            },
-                            ContextMenuAction("Add to queue", Icons.AutoMirrored.Rounded.QueueMusic) {
-                                addonViewModel.addToQueueYtItem(item)
-                            },
-                            ContextMenuAction("Add to playlist", Icons.AutoMirrored.Rounded.PlaylistAdd, dividerBefore = true) {
-                                mainViewModel.showMessage("Added ${item.title}")
-                            },
-                            ContextMenuAction("Like", Icons.Rounded.FavoriteBorder) {
-                                mainViewModel.showMessage("Liked ${item.title}")
-                            },
-                            ContextMenuAction("Download", Icons.Rounded.Download, dividerBefore = true) {
-                                addonViewModel.downloadYtItem(item)
-                            },
-                            ContextMenuAction("Share", Icons.Rounded.Share) {
-                                addonViewModel.shareUrl(item.title, "https://music.youtube.com/watch?v=${item.id}")
-                            }
+                    if (showYtLogin) {
+                        YtMusicLoginScreen(
+                            onCaptured = addonViewModel::onYtSessionCaptured,
+                            onClose = addonViewModel::closeYtLogin
                         )
-                    )
-                }
-
-                if (showYtLogin) {
-                    YtMusicLoginScreen(
-                        onCaptured = addonViewModel::onYtSessionCaptured,
-                        onClose = addonViewModel::closeYtLogin
-                    )
+                    }
                 }
         }
 
@@ -1252,5 +1854,98 @@ fun NivakApp(
                 }
             )
         }
+        }
+    }
+}
+
+@Composable
+private fun CoverFlightOverlayHost(prefersReducedMotion: Boolean) {
+    val req = CoverFlightRegistry.activeRequest ?: return
+    if (prefersReducedMotion) {
+        LaunchedEffect(req.id) { CoverFlightRegistry.activeRequest = null }
+        return
+    }
+    val density = LocalDensity.current
+    val anim = remember(req.id) { Animatable(0f) }
+    LaunchedEffect(req.id) {
+        anim.animateTo(1f, tween(NivakMotion.PageMs, easing = NivakMotion.FluidEasing))
+        if (CoverFlightRegistry.activeRequest?.id == req.id) {
+            CoverFlightRegistry.activeRequest = null
+        }
+    }
+    val targetW = req.toRect.width.coerceAtLeast(1f)
+    val targetH = req.toRect.height.coerceAtLeast(1f)
+    AlbumArt(
+        artworkUri = req.artworkUri,
+        seed = req.seed,
+        shape = RoundedCornerShape(14.dp),
+        maxSizePx = 384,
+        crossfade = false,
+        modifier = Modifier
+            .size(
+                width = with(density) { targetW.toDp() },
+                height = with(density) { targetH.toDp() }
+            )
+            .graphicsLayer {
+                val p = anim.value.coerceIn(0f, 1f)
+                val sx = req.fromRect.width / targetW
+                val sy = req.fromRect.height / targetH
+                scaleX = sx + (1f - sx) * p
+                scaleY = sy + (1f - sy) * p
+                val curCx = req.fromRect.center.x + (req.toRect.center.x - req.fromRect.center.x) * p
+                val curCy = req.fromRect.center.y + (req.toRect.center.y - req.fromRect.center.y) * p
+                translationX = curCx - targetW * 0.5f
+                translationY = curCy - targetH * 0.5f
+                alpha = if (p > 0.85f) (1f - p) / 0.15f else 1f
+            }
+    )
+}
+
+@Composable
+private fun PersistentTabSlot(
+    tabIndex: Int,
+    activeTabIndex: Int,
+    previousTabIndex: Int,
+    prefersReducedMotion: Boolean,
+    content: @Composable () -> Unit
+) {
+    val isActive = tabIndex == activeTabIndex
+    val animProgress by animateFloatAsState(
+        targetValue = if (isActive) 1f else 0f,
+        animationSpec = if (prefersReducedMotion) snap() else NivakMotion.tabTween(),
+        label = "tab_slot_$tabIndex"
+    )
+    val slideDir = if (isActive) {
+        if (tabIndex >= previousTabIndex) 1f else -1f
+    } else {
+        if (tabIndex > activeTabIndex) 1f else -1f
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .zIndex(if (isActive) 1f else 0f)
+            .graphicsLayer {
+                alpha = animProgress
+                translationX = if (prefersReducedMotion) 0f else (1f - animProgress) * 20.dp.toPx() * slideDir
+            }
+            .drawWithContent {
+                if (animProgress > 0.005f) drawContent()
+            }
+            .then(
+                if (!isActive) {
+                    Modifier
+                        .clearAndSetSemantics {}
+                        .pointerInput(Unit) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                                    event.changes.forEach { it.consume() }
+                                }
+                            }
+                        }
+                } else Modifier
+            )
+    ) {
+        content()
     }
 }

@@ -39,15 +39,6 @@ class SearchViewModel @Inject constructor(
     val recentSearches: StateFlow<List<String>> = searchRepository.recentSearches
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val recommendedQueries: StateFlow<List<String>> = combine(
-        musicRepository.artists,
-        musicRepository.topPicksSongs
-    ) { artists, topSongs ->
-        val topArtists = artists.sortedByDescending { it.totalPlays }.take(5).map { it.name }
-        val topTitles = topSongs.take(5).map { it.title }
-        (topArtists + topTitles).filter { it.isNotBlank() && !it.startsWith("Unknown") }.distinct().take(8)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-
     init {
         // Keep the in-memory fuzzy index fresh whenever library data changes
         viewModelScope.launch {

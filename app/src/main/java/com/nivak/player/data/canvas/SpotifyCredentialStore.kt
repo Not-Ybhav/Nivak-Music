@@ -5,9 +5,13 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -32,9 +36,17 @@ class SpotifyCredentialStore @Inject constructor(
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     }
     private val lock = Any()
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    private val _hasSpDcFlow = MutableStateFlow(checkStoredPresent())
+    private val _hasSpDcFlow = MutableStateFlow(false)
     val hasSpDcFlow: StateFlow<Boolean> = _hasSpDcFlow.asStateFlow()
+
+    init {
+        ioScope.launch {
+            val present = checkStoredPresent()
+            if (present) _hasSpDcFlow.value = true
+        }
+    }
 
     fun hasSpDc(): Boolean = _hasSpDcFlow.value
 

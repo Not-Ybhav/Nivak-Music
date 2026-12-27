@@ -1,14 +1,21 @@
 package com.nivak.player.ui.theme
 
+import android.animation.ValueAnimator
 import android.app.ActivityManager
 import android.graphics.Bitmap
 import android.graphics.drawable.BitmapDrawable
 import android.os.Build
 import android.os.PowerManager
+import android.provider.Settings
 import androidx.annotation.RequiresApi
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.BoundsTransform
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
@@ -33,13 +40,18 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -60,6 +72,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -68,6 +81,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -78,6 +94,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -96,6 +113,7 @@ import coil.imageLoader
 import coil.request.ImageRequest
 import coil.request.SuccessResult
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Collections
 import kotlin.math.abs
@@ -104,6 +122,140 @@ import kotlin.math.min
 import kotlin.math.sin
 
 val LocalHapticsEnabled = compositionLocalOf { true }
+val LocalPrefersReducedMotion = compositionLocalOf { false }
+val LocalStableStatusBarTopDp = compositionLocalOf { 0.dp }
+
+/**
+ * Returns the device's physical status bar height even when [WindowInsetsCompat.Type.statusBars]
+ * is hidden via "Hide Status Bar", keeping top controls, 3-dot buttons, and Lyrics headers
+ * anchored cleanly in place instead of jumping to the top bezel.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun rememberStableStatusBarTopDp(): Dp {
+    val visibleTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val ignoringTop = WindowInsets.statusBarsIgnoringVisibility.asPaddingValues().calculateTopPadding()
+    val localCaptured = LocalStableStatusBarTopDp.current
+    var highestObserved by remember { mutableStateOf(0.dp) }
+    val liveBest = maxOf(visibleTop, ignoringTop, localCaptured)
+    if (liveBest > highestObserved) {
+        highestObserved = liveBest
+    }
+    return maxOf(liveBest, highestObserved)
+}
+
+fun Modifier.stableStatusBarsPadding(): Modifier = composed {
+    this.padding(top = rememberStableStatusBarTopDp())
+}
+
+@OptIn(ExperimentalSharedTransitionApi::class)
+val LocalAppSharedTransitionScope = compositionLocalOf<SharedTransitionScope?> { null }
+val LocalAppAnimatedScope = compositionLocalOf<AnimatedVisibilityScope?> { null }
+
+/**
+ * Lightweight zero-LookaheadScope cover origin registry for smooth cover-expand & exact-reverse
+ * transitions without imposing double-pass Lookahead layout across lazy home/library feeds.
+ */
+object CoverFlightRegistry {
+    data class Request(
+        val id: Long,
+        val fromRect: Rect,
+        val toRect: Rect,
+        val artworkUri: String?,
+        val seed: String,
+        val fromCornerDp: Float,
+        val toCornerDp: Float
+    )
+
+    private val origins = java.util.Collections.synchronizedMap(
+        object : LinkedHashMap<String, Rect>(64, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Rect>?): Boolean = size > 64
+        }
+    )
+
+    var activeRequest by mutableStateOf<Request?>(null)
+    private var nextId = 1L
+
+    fun registerOrigin(key: String, rect: Rect) {
+        if (!rect.isEmpty && rect.width > 4f && rect.height > 4f) {
+            origins[key] = rect
+        }
+    }
+
+    fun launchOpen(key: String?, artworkUri: String?, seed: String, heroHeightPx: Float, rootWidthPx: Float) {
+        if (key.isNullOrBlank() || heroHeightPx <= 1f || rootWidthPx <= 1f) return
+        val from = origins[key] ?: return
+        val to = Rect(0f, 0f, rootWidthPx, heroHeightPx)
+        activeRequest = Request(
+            id = nextId++,
+            fromRect = from,
+            toRect = to,
+            artworkUri = artworkUri,
+            seed = seed,
+            fromCornerDp = 16f,
+            toCornerDp = 0f
+        )
+    }
+
+    fun launchClose(key: String?, artworkUri: String?, seed: String, heroHeightPx: Float, rootWidthPx: Float) {
+        if (key.isNullOrBlank() || heroHeightPx <= 1f || rootWidthPx <= 1f) return
+        val to = origins[key] ?: return
+        val from = Rect(0f, 0f, rootWidthPx, heroHeightPx)
+        activeRequest = Request(
+            id = nextId++,
+            fromRect = from,
+            toRect = to,
+            artworkUri = artworkUri,
+            seed = seed,
+            fromCornerDp = 0f,
+            toCornerDp = 16f
+        )
+    }
+}
+
+/**
+ * Observes the device's system animation scale (`ANIMATOR_DURATION_SCALE == 0f`) plus the
+ * in-app Reduced Effects toggle so all app transitions honor reduced motion automatically.
+ */
+@Composable
+fun rememberPrefersReducedMotion(appReducedEffects: Boolean = false): Boolean {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var systemReduced by remember(context) {
+        mutableStateOf(isSystemReducedMotion(context))
+    }
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_START || event == Lifecycle.Event.ON_RESUME) {
+                systemReduced = isSystemReducedMotion(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    return appReducedEffects || systemReduced
+}
+
+private fun isSystemReducedMotion(context: android.content.Context): Boolean {
+    val scale = runCatching {
+        Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
+    }.getOrDefault(1f)
+    return scale <= 0.01f || !ValueAnimator.areAnimatorsEnabled()
+}
+
+@Composable
+fun Modifier.appSharedElement(key: String): Modifier {
+    return this.onGloballyPositioned { coords ->
+        CoverFlightRegistry.registerOrigin(key, coords.boundsInRoot())
+    }
+}
+
+@Composable
+fun Modifier.appSharedBounds(key: String): Modifier {
+    return this.onGloballyPositioned { coords ->
+        CoverFlightRegistry.registerOrigin(key, coords.boundsInRoot())
+    }
+}
 
 /**
  * Tracks whether the host Lifecycle is currently at least STARTED so continuous
@@ -158,13 +310,38 @@ object NivakMotion {
     val BounceSpring = spring<Float>(dampingRatio = 0.56f, stiffness = 420f)
     val SmoothSpring = spring<Float>(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMedium)
 
+    // Unified subtle motion timings (200–350ms) across tabs, detail pages, player, menus, and lists
+    const val TabMs = 240
+    const val PageMs = 300
+    const val PlayerMorphMs = 300
+    const val MenuMs = 250
+    const val ListItemMs = 240
+
     const val FastMs = 180
-    const val MediumMs = 280
-    const val SlowMs = 420
-    const val TapSquishScale = 0.94f
+    const val MediumMs = 260
+    const val SlowMs = 340
+    const val TapSquishScale = 0.96f
 
-    val FluidEasing = CubicBezierEasing(0.32f, 0.0f, 0.16f, 1.0f)
+    val FluidEasing = CubicBezierEasing(0.28f, 0.0f, 0.16f, 1.0f)
 
+    val MenuSpring = spring<Float>(
+        dampingRatio = 0.80f,
+        stiffness = 460f,
+        visibilityThreshold = 0.001f
+    )
+    val PlayerSpring = spring<Float>(
+        dampingRatio = 0.88f,
+        stiffness = 520f,
+        visibilityThreshold = 0.001f
+    )
+
+    @OptIn(ExperimentalSharedTransitionApi::class)
+    val AppSharedBoundsTransform: BoundsTransform = BoundsTransform { _, _ ->
+        tween(PageMs, easing = FluidEasing)
+    }
+
+    fun <T> tabTween() = tween<T>(TabMs, easing = FluidEasing)
+    fun <T> pageTween() = tween<T>(PageMs, easing = FluidEasing)
     fun <T> fastTween() = tween<T>(FastMs, easing = FastOutSlowInEasing)
     fun <T> mediumTween() = tween<T>(MediumMs, easing = FluidEasing)
     fun <T> slowTween() = tween<T>(SlowMs, easing = FluidEasing)
@@ -187,15 +364,16 @@ fun Modifier.pressableScale(
     pressedScale: Float = NivakMotion.TapSquishScale,
     enabled: Boolean = true
 ): Modifier = composed {
+    val prefersReducedMotion = LocalPrefersReducedMotion.current
     var isPressed by remember { mutableStateOf(false) }
     val haptics = rememberNivakHaptics()
 
     val scale by animateFloatAsState(
-        targetValue = if (enabled && isPressed) pressedScale.coerceIn(0.84f, 1f) else 1f,
-        animationSpec = spring(dampingRatio = 0.78f, stiffness = 480f),
+        targetValue = if (enabled && isPressed && !prefersReducedMotion) pressedScale.coerceIn(0.84f, 1f) else 1f,
+        animationSpec = spring(dampingRatio = 0.82f, stiffness = 520f),
         label = "pressable_scale"
     )
-    val safeScale = if (scale.isNaN() || scale <= 0f) 1f else scale.coerceIn(0.82f, 1.12f)
+    val safeScale = if (prefersReducedMotion || scale.isNaN() || scale <= 0f) 1f else scale.coerceIn(0.84f, 1.08f)
 
     this
         .graphicsLayer {
@@ -218,6 +396,72 @@ fun Modifier.pressableScale(
                     isPressed = false
                 } finally {
                     isPressed = false
+                }
+            }
+        }
+}
+
+/**
+ * Playful Material 3 Expressive squishy pop + cheeky tilt wiggle for primary collection
+ * action buttons (Play, Shuffle, Save/Subscribe). Compresses wide on touch and bursts into
+ * a bouncy spring pop + elastic left-right wiggle on release without stealing clicks.
+ */
+fun Modifier.expressivePopWiggle(
+    enabled: Boolean = true
+): Modifier = composed {
+    val prefersReducedMotion = LocalPrefersReducedMotion.current
+    val scaleXAnim = remember { Animatable(1f) }
+    val scaleYAnim = remember { Animatable(1f) }
+    val rotAnim = remember { Animatable(0f) }
+    val scope = rememberCoroutineScope()
+    val haptics = rememberNivakHaptics()
+
+    this
+        .graphicsLayer {
+            scaleX = if (prefersReducedMotion) 1f else scaleXAnim.value.coerceIn(0.80f, 1.24f)
+            scaleY = if (prefersReducedMotion) 1f else scaleYAnim.value.coerceIn(0.80f, 1.24f)
+            rotationZ = if (prefersReducedMotion) 0f else rotAnim.value
+        }
+        .pointerInput(enabled, haptics, prefersReducedMotion) {
+            if (!enabled || prefersReducedMotion) return@pointerInput
+            awaitEachGesture {
+                try {
+                    awaitFirstDown(requireUnconsumed = false)
+                    haptics.tick()
+                    scope.launch {
+                        scaleXAnim.animateTo(1.07f, spring(dampingRatio = 0.6f, stiffness = 620f))
+                    }
+                    scope.launch {
+                        scaleYAnim.animateTo(0.89f, spring(dampingRatio = 0.6f, stiffness = 620f))
+                    }
+                    scope.launch {
+                        rotAnim.animateTo(-4.5f, spring(dampingRatio = 0.55f, stiffness = 540f))
+                    }
+                    val released = waitForUpOrCancellation()
+                    if (released != null) {
+                        haptics.click()
+                        scope.launch {
+                            scaleXAnim.snapTo(1.13f)
+                            scaleXAnim.animateTo(1f, spring(dampingRatio = 0.36f, stiffness = 420f))
+                        }
+                        scope.launch {
+                            scaleYAnim.snapTo(0.88f)
+                            scaleYAnim.animateTo(1f, spring(dampingRatio = 0.36f, stiffness = 420f))
+                        }
+                        scope.launch {
+                            rotAnim.animateTo(6.5f, spring(dampingRatio = 0.45f, stiffness = 680f))
+                            rotAnim.animateTo(-4.0f, spring(dampingRatio = 0.50f, stiffness = 620f))
+                            rotAnim.animateTo(0f, spring(dampingRatio = 0.42f, stiffness = 360f))
+                        }
+                    } else {
+                        scope.launch { scaleXAnim.animateTo(1f, NivakMotion.SnappySpring) }
+                        scope.launch { scaleYAnim.animateTo(1f, NivakMotion.SnappySpring) }
+                        scope.launch { rotAnim.animateTo(0f, NivakMotion.SnappySpring) }
+                    }
+                } catch (_: Throwable) {
+                    scope.launch { scaleXAnim.snapTo(1f) }
+                    scope.launch { scaleYAnim.snapTo(1f) }
+                    scope.launch { rotAnim.snapTo(0f) }
                 }
             }
         }
@@ -261,8 +505,115 @@ fun Modifier.obsidianGlass(
 }
 
 /**
- * Fluid spring morph between Play and Pause icons.
+ * Fluid, ultra-responsive spring morph between Play and Pause icons.
  */
+@Composable
+fun AnimatedPlayPauseButton(
+    isPlaying: Boolean,
+    tint: Color,
+    size: Dp = 28.dp,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    haloColor: Color = tint,
+    containerColor: Color = Color.Transparent,
+    borderWidth: Dp = 0.dp,
+    borderColor: Color = Color.Transparent
+) {
+    val prefersReducedMotion = LocalPrefersReducedMotion.current
+    val haptics = rememberNivakHaptics()
+    val scope = rememberCoroutineScope()
+    val pressScale = remember { Animatable(1f) }
+    val haloScale = remember { Animatable(0.75f) }
+    val haloAlpha = remember { Animatable(0f) }
+
+    fun triggerPulse() {
+        if (prefersReducedMotion) return
+        scope.launch {
+            haloAlpha.snapTo(0.24f)
+            haloScale.snapTo(0.76f)
+            launch {
+                haloScale.animateTo(1.16f, spring(dampingRatio = 0.68f, stiffness = 560f))
+            }
+            haloAlpha.animateTo(0f, tween(300, easing = FastOutSlowInEasing))
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .then(
+                if (containerColor != Color.Transparent) {
+                    Modifier.background(containerColor, CircleShape)
+                } else Modifier
+            )
+            .then(
+                if (borderWidth > 0.dp && borderColor != Color.Transparent) {
+                    Modifier.border(borderWidth, borderColor, CircleShape)
+                } else Modifier
+            )
+            .graphicsLayer {
+                val s = if (prefersReducedMotion) 1f else pressScale.value
+                scaleX = s
+                scaleY = s
+            }
+            .pointerInput(haptics, prefersReducedMotion) {
+                awaitEachGesture {
+                    try {
+                        awaitFirstDown(requireUnconsumed = false)
+                        haptics.tick()
+                        if (!prefersReducedMotion) {
+                            scope.launch {
+                                pressScale.animateTo(0.84f, spring(dampingRatio = 0.72f, stiffness = 820f))
+                            }
+                            scope.launch {
+                                haloAlpha.snapTo(0.18f)
+                                haloScale.snapTo(0.82f)
+                            }
+                        }
+                        waitForUpOrCancellation()
+                    } finally {
+                        if (!prefersReducedMotion) {
+                            scope.launch {
+                                pressScale.animateTo(1f, spring(dampingRatio = 0.56f, stiffness = 680f))
+                            }
+                            scope.launch {
+                                haloAlpha.animateTo(0f, tween(240, easing = FastOutSlowInEasing))
+                            }
+                        }
+                    }
+                }
+            }
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {
+                    triggerPulse()
+                    onClick()
+                }
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        if (haloAlpha.value > 0.005f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        val s = haloScale.value
+                        scaleX = s
+                        scaleY = s
+                        alpha = haloAlpha.value
+                    }
+                    .clip(CircleShape)
+                    .background(haloColor)
+            )
+        }
+        AnimatedPlayPauseGlyph(
+            isPlaying = isPlaying,
+            tint = tint,
+            size = size
+        )
+    }
+}
+
 @Composable
 fun AnimatedPlayPauseGlyph(
     isPlaying: Boolean,
@@ -270,22 +621,186 @@ fun AnimatedPlayPauseGlyph(
     size: Dp = 28.dp,
     modifier: Modifier = Modifier
 ) {
+    val punchScale = remember { Animatable(1f) }
+    var firstMount by remember { mutableStateOf(true) }
+    LaunchedEffect(isPlaying) {
+        if (firstMount) {
+            firstMount = false
+            return@LaunchedEffect
+        }
+        punchScale.snapTo(0.80f)
+        punchScale.animateTo(
+            targetValue = 1f,
+            animationSpec = spring(dampingRatio = 0.56f, stiffness = 760f)
+        )
+    }
+
     AnimatedContent(
         targetState = isPlaying,
         transitionSpec = {
-            (scaleIn(initialScale = 0.48f, animationSpec = NivakMotion.BounceSpring) +
-                fadeIn(tween(180, easing = FastOutSlowInEasing))) togetherWith
-                (scaleOut(targetScale = 0.48f, animationSpec = tween(140, easing = FastOutSlowInEasing)) +
-                    fadeOut(tween(130, easing = FastOutSlowInEasing)))
+            (scaleIn(
+                initialScale = 0.54f,
+                animationSpec = spring(dampingRatio = 0.60f, stiffness = 760f)
+            ) + fadeIn(tween(95, easing = FastOutSlowInEasing))) togetherWith
+                (scaleOut(
+                    targetScale = 0.54f,
+                    animationSpec = tween(85, easing = FastOutSlowInEasing)
+                ) + fadeOut(tween(80, easing = FastOutSlowInEasing)))
         },
         label = "play_pause_morph",
-        modifier = modifier
+        modifier = modifier.graphicsLayer {
+            val s = punchScale.value
+            scaleX = s
+            scaleY = s
+        }
     ) { playing ->
         Icon(
             imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
             contentDescription = if (playing) "Pause" else "Play",
             tint = tint,
             modifier = Modifier.size(size)
+        )
+    }
+}
+
+/**
+ * Directional elastic skip glyph/button: reacts on frame 0 with an immediate directional
+ * nudge + squeeze-bounce + soft halo bloom toward the track change while invoking [onClick] immediately.
+ */
+@Composable
+fun AnimatedSkipGlyph(
+    icon: ImageVector,
+    contentDescription: String?,
+    triggerCount: Int,
+    isNext: Boolean,
+    tint: Color,
+    iconSize: Dp,
+    modifier: Modifier = Modifier
+) {
+    val nudgePx = remember { Animatable(0f) }
+    val squeeze = remember { Animatable(1f) }
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val dirSign = if (isNext) 1f else -1f
+
+    LaunchedEffect(triggerCount) {
+        if (triggerCount <= 0) return@LaunchedEffect
+        val kick = with(density) { 8.5.dp.toPx() } * dirSign
+        launch {
+            squeeze.snapTo(0.78f)
+            squeeze.animateTo(1f, spring(dampingRatio = 0.52f, stiffness = 780f))
+        }
+        nudgePx.snapTo(kick)
+        nudgePx.animateTo(0f, spring(dampingRatio = 0.56f, stiffness = 680f))
+    }
+
+    Icon(
+        imageVector = icon,
+        contentDescription = contentDescription,
+        tint = tint,
+        modifier = modifier
+            .size(iconSize)
+            .graphicsLayer {
+                translationX = nudgePx.value
+                val s = squeeze.value
+                scaleX = s
+                scaleY = s
+            }
+    )
+}
+
+@Composable
+fun AnimatedSkipButton(
+    isNext: Boolean,
+    icon: ImageVector,
+    contentDescription: String,
+    tint: Color,
+    iconSize: Dp,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val prefersReducedMotion = LocalPrefersReducedMotion.current
+    val haptics = rememberNivakHaptics()
+    val scope = rememberCoroutineScope()
+    var skipNonce by remember { mutableIntStateOf(0) }
+    val pressScale = remember { Animatable(1f) }
+    val haloScale = remember { Animatable(0.72f) }
+    val haloAlpha = remember { Animatable(0f) }
+
+    Box(
+        modifier = modifier
+            .graphicsLayer {
+                val s = if (prefersReducedMotion) 1f else pressScale.value
+                scaleX = s
+                scaleY = s
+            }
+            .pointerInput(haptics, prefersReducedMotion) {
+                awaitEachGesture {
+                    try {
+                        awaitFirstDown(requireUnconsumed = false)
+                        haptics.tick()
+                        if (!prefersReducedMotion) {
+                            scope.launch {
+                                pressScale.animateTo(0.84f, spring(dampingRatio = 0.72f, stiffness = 840f))
+                            }
+                            scope.launch {
+                                haloAlpha.snapTo(0.18f)
+                                haloScale.snapTo(0.78f)
+                            }
+                        }
+                        waitForUpOrCancellation()
+                    } finally {
+                        if (!prefersReducedMotion) {
+                            scope.launch {
+                                pressScale.animateTo(1f, spring(dampingRatio = 0.56f, stiffness = 700f))
+                            }
+                            scope.launch {
+                                haloAlpha.animateTo(0f, tween(240, easing = FastOutSlowInEasing))
+                            }
+                        }
+                    }
+                }
+            }
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {
+                    skipNonce++
+                    if (!prefersReducedMotion) {
+                        scope.launch {
+                            haloAlpha.snapTo(0.24f)
+                            haloScale.snapTo(0.72f)
+                            launch {
+                                haloScale.animateTo(1.16f, spring(dampingRatio = 0.68f, stiffness = 560f))
+                            }
+                            haloAlpha.animateTo(0f, tween(300, easing = FastOutSlowInEasing))
+                        }
+                    }
+                    onClick()
+                }
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        if (haloAlpha.value > 0.005f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        val s = haloScale.value
+                        scaleX = s
+                        scaleY = s
+                        alpha = haloAlpha.value
+                    }
+                    .clip(CircleShape)
+                    .background(tint)
+            )
+        }
+        AnimatedSkipGlyph(
+            icon = icon,
+            contentDescription = contentDescription,
+            triggerCount = skipNonce,
+            isNext = isNext,
+            tint = tint,
+            iconSize = iconSize
         )
     }
 }
@@ -606,8 +1121,12 @@ fun AnimatedFluidArtworkBackdrop(
     val c4 by animateColorAsState(targetColors[3], morphSpec, label = "fluid_c4")
 
     val isStarted = rememberIsAppStarted()
+    val prefersReducedMotion = LocalPrefersReducedMotion.current
     val intervalMs = rememberMeshFrameIntervalMs()
-    val time by rememberMeshTime(isStarted && isAnimating, if (isLowRam) maxOf(intervalMs, 66L) else intervalMs)
+    val time by rememberMeshTime(
+        isStarted && isAnimating && !prefersReducedMotion,
+        if (isLowRam) maxOf(intervalMs, 66L) else intervalMs
+    )
     val baseFill = if (isDark) Color(0xFF040407) else Color(0xFFF6F7FB)
 
     val runtimeShader = remember(isLowRam) {

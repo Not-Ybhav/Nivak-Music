@@ -18,6 +18,7 @@ import com.nivak.player.data.preferences.PlaybackStateStore
 import com.nivak.player.data.preferences.SettingsDataStore
 import com.nivak.player.data.repository.MusicRepository
 import com.nivak.player.domain.model.AutoMixStyle
+import com.nivak.player.domain.model.PlaybackPositionState
 import com.nivak.player.domain.model.PlaybackUiState
 import kotlin.math.PI
 import kotlin.math.cos
@@ -27,6 +28,8 @@ import com.nivak.player.domain.model.SleepTimerState
 import com.nivak.player.domain.model.Song
 import com.nivak.player.player.MusicService.Companion.toMediaItem
 import dagger.hilt.android.qualifiers.ApplicationContext
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.abs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -36,7 +39,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -67,8 +72,18 @@ class PlaybackController @Inject constructor(
     private val addonClient: com.nivak.player.data.addons.AddonClient,
     private val addonRepository: com.nivak.player.data.addons.AddonRepository,
     private val sourceManager: com.nivak.player.data.sources.SourceManager,
-    private val ytMusicClient: com.nivak.player.data.ytmusic.YtMusicClient
+    private val ytMusicClient: com.nivak.player.data.ytmusic.YtMusicClient,
+    private val onlineLibraryStore: com.nivak.player.data.repository.OnlineLibraryStore,
+    private val widgetUpdater: com.nivak.player.widget.NivakWidgetUpdater
 ) {
+    private enum class QueueOrigin {
+        PRIMARY,
+        COLLECTION,
+        PLAY_NEXT,
+        ADD_TO_QUEUE,
+        RADIO
+    }
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var controller: MediaController? = null
     private var positionJob: Job? = null
@@ -76,14 +91,33 @@ class PlaybackController @Inject constructor(
     private var fadeJob: Job? = null
     private var qualityUpgradeJob: Job? = null
     private var streamPrefetchJob: Job? = null
+    private var initialRadioJob: Job? = null
+    private var radioContinuationJob: Job? = null
+    private var filterQueueJob: Job? = null
+    private var bestPartJob: Job? = null
+    private val cachedHeatmapsBySongId = ConcurrentHashMap<Long, com.nivak.player.domain.player.BestPartAnalyzer.Heatmap>()
+    private val cachedLyricsBySongId = ConcurrentHashMap<Long, List<com.nivak.player.domain.model.LyricLine>>()
     private var lastUpgradeCheckedKey: String = ""
     private val likedOnlineSongIds = mutableSetOf<Long>()
     private val revertedSongIds = mutableSetOf<Long>()
     private val originalThumbnailSongIds = mutableSetOf<Long>()
-    private val originalYtVideoIdBySongId = mutableMapOf<Long, String>()
+    private val originalYtVideoIdBySongId = ConcurrentHashMap<Long, String>()
+    private val ytMetaBySongId = ConcurrentHashMap<Long, com.nivak.player.data.ytmusic.YtMusicItem>()
+    private val recentlyPlayedVideoIds = LinkedHashSet<String>()
+    private val recentlyPlayedTrackSigs = LinkedHashSet<String>()
+    private var lastPlaybackTrackingVideoId: String = ""
+    private var hideVideoSongs: Boolean = false
+    private var latestAllSongs: List<Song> = emptyList()
+    private var latestRecentlyPlayed: List<Song> = emptyList()
+    private var queueGeneration: Long = 0L
+    private var activeRadioSeedVideoId: String? = null
+    private var activeRadioContinuationToken: String? = null
+    private var activeCollectionMode: Boolean = false
+    private var isLoadingRadioContinuation: Boolean = false
     private var crossfadeSeconds: Int = 0
     private var autoMixEnabled: Boolean = false
     private var autoMixStyle: AutoMixStyle = AutoMixStyle.SMOOTH_BLEND
+    private var fadeOutBeforePausing: Boolean = true
     private var lastRecordedSongId: Long = -1L
     private var lastTransitionSongId: Long = -1L
     private var pendingDirection: Int = 1
@@ -94,6 +128,9 @@ class PlaybackController @Inject constructor(
 
     private val _uiState = MutableStateFlow(PlaybackUiState())
     val uiState: StateFlow<PlaybackUiState> = _uiState.asStateFlow()
+
+    private val _positionState = MutableStateFlow(PlaybackPositionState())
+    val positionState: StateFlow<PlaybackPositionState> = _positionState.asStateFlow()
 
     private val songCache = mutableMapOf<Long, Song>()
 
@@ -169,7 +206,11 @@ class PlaybackController @Inject constructor(
                                 }
                                 syncFromController(mc)
                                 persistState(mc, force = true)
-                                _uiState.value.currentSong?.let { maybeTriggerQualityUpgrade(it) }
+                                _uiState.value.currentSong?.let { current ->
+                                    recordPlayedTrackForHistory(current)
+                                    maybeTriggerQualityUpgrade(current)
+                                }
+                                maybeLoadMoreRadioIfNeeded(mc)
                             }
                         }
                     }
@@ -198,6 +239,12 @@ class PlaybackController @Inject constructor(
                 crossfadeSeconds = settings.crossfadeSeconds
                 autoMixEnabled = settings.autoMixEnabled
                 autoMixStyle = settings.autoMixStyle
+                fadeOutBeforePausing = settings.fadeOutBeforePausing
+                val wasHiding = hideVideoSongs
+                hideVideoSongs = settings.hideVideoSongs
+                if (!wasHiding && hideVideoSongs) {
+                    filterActiveQueueForAudioOnly()
+                }
             }
         }
     }
@@ -205,6 +252,7 @@ class PlaybackController @Inject constructor(
     private fun observeLibraryUpdates() {
         scope.launch {
             musicRepository.allSongs.collectLatest { songs ->
+                latestAllSongs = songs
                 // Preserve remote/addon streamed songs (negative IDs) across local library rescans
                 val remoteEntries = songCache.filterKeys { it < 0L }
                 songCache.clear()
@@ -216,6 +264,13 @@ class PlaybackController @Inject constructor(
                     val updatedCurrent = state.currentSong?.let { songCache[it.id] ?: it }
                     state.copy(queue = updatedQueue, currentSong = updatedCurrent)
                 }
+                widgetUpdater.scheduleUpdate(_uiState.value, latestAllSongs, latestRecentlyPlayed)
+            }
+        }
+        scope.launch {
+            musicRepository.recentlyPlayed.collectLatest { recents ->
+                latestRecentlyPlayed = recents
+                widgetUpdater.scheduleUpdate(_uiState.value, latestAllSongs, latestRecentlyPlayed)
             }
         }
     }
@@ -231,7 +286,12 @@ class PlaybackController @Inject constructor(
                 }
                 syncFromController(mc)
                 persistState(mc, force = true)
-                _uiState.value.currentSong?.let { maybeTriggerQualityUpgrade(it) }
+                _uiState.value.currentSong?.let { current ->
+                    recordPlayedTrackForHistory(current)
+                    maybeTriggerQualityUpgrade(current)
+                    resolveBestPartForSong(current)
+                }
+                maybeLoadMoreRadioIfNeeded(mc)
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -275,7 +335,12 @@ class PlaybackController @Inject constructor(
 
                 syncFromController(mc)
                 persistState(mc, force = true)
-                _uiState.value.currentSong?.let { maybeTriggerQualityUpgrade(it) }
+                _uiState.value.currentSong?.let { current ->
+                    recordPlayedTrackForHistory(current)
+                    maybeTriggerQualityUpgrade(current)
+                    resolveBestPartForSong(current)
+                }
+                maybeLoadMoreRadioIfNeeded(mc)
             }
 
             override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
@@ -346,17 +411,28 @@ class PlaybackController @Inject constructor(
                 if (mc != null && mc.mediaItemCount > 0) {
                     val pos = mc.currentPosition.coerceAtLeast(0L)
                     val dur = mc.duration.takeIf { it > 0L } ?: _uiState.value.currentSong?.durationMs ?: 0L
-                    // Avoid churning Compose state while paused with identical position/duration
+                    // Avoid churning root PlaybackUiState every 250ms; emit only to positionState leaf flow
                     if (isPlaying || pos != lastEmittedPos || dur != lastEmittedDur) {
                         lastEmittedPos = pos
                         lastEmittedDur = dur
                         val nowElapsed = SystemClock.elapsedRealtime()
-                        _uiState.update { it.copy(positionMs = pos, durationMs = dur, positionUpdatedAtMs = nowElapsed) }
+                        _positionState.value = PlaybackPositionState(
+                            positionMs = pos,
+                            durationMs = dur,
+                            positionUpdatedAtMs = nowElapsed
+                        )
                     }
 
                     // Periodically save position every 5 seconds while playing
                     if (isPlaying && System.currentTimeMillis() - lastSaveTimeMs > 5000L) {
                         persistState(mc, force = false)
+                    }
+                    if (isPlaying) {
+                        widgetUpdater.scheduleUpdate(
+                            _uiState.value.copy(positionMs = pos, durationMs = dur, isPlaying = true),
+                            latestAllSongs,
+                            latestRecentlyPlayed
+                        )
                     }
                 }
                 delay(if (isPlaying) 250L else 1000L)
@@ -380,19 +456,27 @@ class PlaybackController @Inject constructor(
             val current = if (idx >= 0) queue[idx] else _uiState.value.currentSong?.takeIf { queue.isEmpty() }
             val dur = mc.duration.takeIf { it > 0L } ?: current?.durationMs ?: 0L
 
+            val pos = mc.currentPosition.coerceAtLeast(0L)
+            val nowElapsed = SystemClock.elapsedRealtime()
+            _positionState.value = PlaybackPositionState(
+                positionMs = pos,
+                durationMs = dur,
+                positionUpdatedAtMs = nowElapsed
+            )
             _uiState.update {
                 it.copy(
                     currentSong = current,
                     queue = queue,
                     currentIndex = idx,
                     isPlaying = mc.isPlaying,
-                    positionMs = mc.currentPosition.coerceAtLeast(0L),
+                    positionMs = pos,
                     durationMs = dur,
-                    positionUpdatedAtMs = SystemClock.elapsedRealtime(),
+                    positionUpdatedAtMs = nowElapsed,
                     shuffleEnabled = mc.shuffleModeEnabled,
                     repeatMode = mc.repeatMode.toRepeatState()
                 )
             }
+            widgetUpdater.scheduleUpdate(_uiState.value, latestAllSongs, latestRecentlyPlayed, force = true)
         }
     }
 
@@ -439,6 +523,20 @@ class PlaybackController @Inject constructor(
         showStatusMessage(if (newLiked) "Added to Liked Songs" else "Removed from Liked Songs")
 
         val videoId = cached?.let { resolveYtVideoIdFromSong(it) }
+        if (cached != null) {
+            val ytItem = ytMetaBySongId[songId] ?: com.nivak.player.data.ytmusic.YtMusicItem(
+                id = videoId ?: "online:${cached.id}",
+                title = cached.title,
+                subtitle = cached.artist,
+                artist = cached.artist,
+                album = cached.album,
+                artworkUrl = cached.artworkUri,
+                durationSec = (cached.durationMs / 1000L).toInt(),
+                kind = com.nivak.player.data.ytmusic.YtMusicItemKind.SONG,
+                musicVideoType = com.nivak.player.data.ytmusic.YtMusicClient.MUSIC_VIDEO_TYPE_ATV
+            )
+            onlineLibraryStore.recordOnlineLike(ytItem, newLiked)
+        }
         if (!videoId.isNullOrBlank()) {
             scope.launch { ytMusicClient.rateVideo(videoId, newLiked) }
         }
@@ -515,6 +613,44 @@ class PlaybackController @Inject constructor(
         showStatusMessage("Reverted to original thumbnail")
     }
 
+    /**
+     * Switches back from the static thumbnail image to the live Spotify / Apple Music Canvas
+     * for the given track.
+     */
+    fun restoreAnimatedCanvas(song: Song) {
+        if (originalThumbnailSongIds.remove(song.id)) {
+            _uiState.update { it.copy(originalThumbnailSongIds = originalThumbnailSongIds.toSet()) }
+        }
+        showStatusMessage("Switched to live canvas")
+    }
+
+    fun shareSongAsYtMusicLink(song: Song) {
+        val existingVid = resolveYtVideoIdFromSong(song)?.takeIf { it.length == 11 }
+        if (existingVid != null) {
+            com.nivak.player.util.AudioFileActions.shareUrl(
+                context = context,
+                title = song.title,
+                url = "https://music.youtube.com/watch?v=$existingVid"
+            )
+            return
+        }
+        scope.launch {
+            val foundVid = runCatching {
+                ytMusicClient.findVideoId(song.title, song.artist)
+            }.getOrNull()?.takeIf { it.isNotBlank() }
+            val url = if (foundVid != null) {
+                "https://music.youtube.com/watch?v=$foundVid"
+            } else {
+                "https://music.youtube.com/search?q=${android.net.Uri.encode("${song.title} ${song.artist}".trim())}"
+            }
+            com.nivak.player.util.AudioFileActions.shareUrl(
+                context = context,
+                title = song.title,
+                url = url
+            )
+        }
+    }
+
     /** Updates the subtle "Upgrading quality…" badge in the player UI during background Hi-Res upgrades. */
     fun setUpgradingQuality(upgrading: Boolean) {
         _uiState.update { it.copy(isUpgradingQuality = upgrading) }
@@ -555,16 +691,21 @@ class PlaybackController @Inject constructor(
         future.addListener({
             val result = runCatching { future.get() }.getOrNull()
             val stillOnSameSong = mc.currentMediaItem?.mediaId?.toLongOrNull() == targetSongId
-            if (!stillOnSameSong) {
-                setUpgradingQuality(false)
-                return@addListener
-            }
+                if (!stillOnSameSong) {
+                    setUpgradingQuality(false)
+                    return@addListener
+                }
             if (result?.resultCode == SessionResult.RESULT_SUCCESS) {
                 songCache[targetSongId] = keptSong
+                val shouldBePlaying = mc.playWhenReady || mc.isPlaying
+                if (shouldBePlaying && !mc.isPlaying) {
+                    mc.play()
+                }
                 _uiState.update { state ->
                     state.copy(
                         currentSong = if (state.currentSong?.id == targetSongId) keptSong else state.currentSong,
                         queue = state.queue.map { if (it.id == targetSongId) keptSong else it },
+                        isPlaying = shouldBePlaying || mc.isPlaying,
                         isUpgradingQuality = false
                     )
                 }
@@ -574,15 +715,20 @@ class PlaybackController @Inject constructor(
                 val idx = mc.currentMediaItemIndex
                 if (idx in 0 until mc.mediaItemCount) {
                     val preservePosMs = mc.currentPosition.coerceAtLeast(0L)
-                    val wasPlaying = mc.playWhenReady
+                    val wasPlaying = mc.playWhenReady || mc.isPlaying
                     songCache[targetSongId] = keptSong
                     mc.replaceMediaItem(idx, keptSong.toMediaItem())
                     if (preservePosMs > 0L) mc.seekTo(idx, preservePosMs)
-                    mc.playWhenReady = wasPlaying
+                    mc.prepare()
+                    if (wasPlaying) {
+                        mc.playWhenReady = true
+                        mc.play()
+                    }
                     _uiState.update { state ->
                         state.copy(
                             currentSong = if (state.currentSong?.id == targetSongId) keptSong else state.currentSong,
                             queue = state.queue.map { if (it.id == targetSongId) keptSong else it },
+                            isPlaying = wasPlaying,
                             isUpgradingQuality = false
                         )
                     }
@@ -605,7 +751,8 @@ class PlaybackController @Inject constructor(
             setUpgradingQuality(false)
             return
         }
-        val isOnline = song.contentUri.startsWith(com.nivak.player.data.sources.SourceManager.LAZY_YT_SCHEME) ||
+        val isOnline = (song.id < 0L && !song.contentUri.startsWith("spotify-track://")) ||
+            song.contentUri.startsWith(com.nivak.player.data.sources.SourceManager.LAZY_YT_SCHEME) ||
             song.contentUri.startsWith("ytmusic://") ||
             song.folderPath.startsWith("bitchord://") ||
             song.folderPath.startsWith("ytmusic://")
@@ -614,35 +761,43 @@ class PlaybackController @Inject constructor(
             setUpgradingQuality(false)
             return
         }
-        val activeAddons = addonRepository.addons.value.filter { it.enabled && !it.requiresBitChordAuth }
-        if (activeAddons.isEmpty()) {
-            qualityUpgradeJob?.cancel()
-            setUpgradingQuality(false)
-            return
-        }
-        val idx = controller?.currentMediaItemIndex ?: -1
-        val attemptKey = "$idx:${song.id}"
+        val attemptKey = "${song.id}"
         if (!resetKey && attemptKey == lastUpgradeCheckedKey) return
 
         lastUpgradeCheckedKey = attemptKey
         resolveYtVideoIdFromSong(song)?.let { originalYtVideoIdBySongId[song.id] = it }
         qualityUpgradeJob?.cancel()
-        setUpgradingQuality(true)
-
-        val ref = com.nivak.player.data.addons.BitChordParser.decodeSongRef(song.folderPath)
-        val durSec = ((song.durationMs.takeIf { it > 0L } ?: controller?.duration?.takeIf { it > 0L } ?: 0L) / 1000L).toInt()
-        val queryTrack = com.nivak.player.data.addons.AddonSearchTrack(
-            addonId = ref?.first?.takeUnless { it == "ytmusic" }.orEmpty(),
-            addonName = song.folderName.ifBlank { "YouTube Music" },
-            trackId = ref?.second ?: song.contentUri.removePrefix("ytmusic://").substringAfterLast('/'),
-            title = song.title,
-            artist = song.artist,
-            album = song.album,
-            durationSec = durSec,
-            artworkUrl = song.artworkUri
-        )
 
         qualityUpgradeJob = scope.launch {
+            val activeAddons = addonRepository.awaitLoaded().filter { it.enabled && !it.requiresBitChordAuth }
+            if (activeAddons.isEmpty()) {
+                setUpgradingQuality(false)
+                return@launch
+            }
+            setUpgradingQuality(true)
+
+            var resolvedDurMs = song.durationMs.takeIf { it > 0L } ?: controller?.duration?.takeIf { it > 0L } ?: 0L
+            if (resolvedDurMs <= 0L) {
+                repeat(8) {
+                    delay(80L)
+                    resolvedDurMs = controller?.duration?.takeIf { it > 0L } ?: song.durationMs.takeIf { it > 0L } ?: 0L
+                    if (resolvedDurMs > 0L) return@repeat
+                }
+            }
+
+            val ref = com.nivak.player.data.addons.BitChordParser.decodeSongRef(song.folderPath)
+            val durSec = (resolvedDurMs / 1000L).toInt()
+            val queryTrack = com.nivak.player.data.addons.AddonSearchTrack(
+                addonId = ref?.first?.takeUnless { it == "ytmusic" }.orEmpty(),
+                addonName = song.folderName.ifBlank { "YouTube Music" },
+                trackId = ref?.second ?: song.contentUri.removePrefix("ytmusic://").substringAfterLast('/'),
+                title = song.title,
+                artist = song.artist,
+                album = song.album,
+                durationSec = durSec,
+                artworkUrl = song.artworkUri
+            )
+
             val tolerance = runCatching { settingsDataStore.settings.first().addonTrackLengthToleranceSec }.getOrDefault(5)
             val upgrade = runCatching {
                 addonClient.resolveAddonUpgradeStream(
@@ -669,31 +824,456 @@ class PlaybackController @Inject constructor(
         }
     }
 
-    fun playSong(song: Song, queue: List<Song> = listOf(song)) {
-        val mc = controller ?: return
-        val targetQueue = if (queue.isEmpty()) listOf(song) else queue
-        targetQueue.forEach { songCache[it.id] = it }
-        val startIndex = targetQueue.indexOfFirst { it.id == song.id }.coerceAtLeast(0)
-        cancelActiveFadeAndRestoreVolume(mc)
-        pendingDirection = 1
-        if (song.id != lastTransitionSongId) {
-            lastTransitionSongId = song.id
-            transitionNonceCounter++
-            _uiState.update { it.copy(transitionDirection = 1, transitionNonce = transitionNonceCounter, isUpgradingQuality = false) }
-        } else {
-            _uiState.update { it.copy(isUpgradingQuality = false) }
+    fun registerYtMetadata(songId: Long, item: com.nivak.player.data.ytmusic.YtMusicItem) {
+        ytMetaBySongId[songId] = item
+        if (item.id.length == 11) {
+            originalYtVideoIdBySongId[songId] = item.id
         }
-        mc.setMediaItems(targetQueue.map { it.toMediaItem() }, startIndex, 0L)
+    }
+
+    fun playSong(
+        song: Song,
+        queue: List<Song> = listOf(song),
+        isCollection: Boolean = queue.size > 1,
+        preserveUserQueue: Boolean = true
+    ) {
+        val mc = controller ?: return
+        queueGeneration++
+        initialRadioJob?.cancel()
+        radioContinuationJob?.cancel()
+        filterQueueJob?.cancel()
+        isLoadingRadioContinuation = false
+
+        val baseQueue = if (queue.isEmpty()) listOf(song) else queue
+        baseQueue.forEach { songCache[it.id] = it }
+        val rawStartIndex = baseQueue.indexOfFirst { it.id == song.id }.coerceAtLeast(0)
+        val activeSong = baseQueue[rawStartIndex]
+
+        // Preserve any unplayed tracks explicitly added via "Play next" or "Add to queue"
+        val baseIds = baseQueue.map { it.id }.toSet()
+        val preservedPlayNext = mutableListOf<Song>()
+        val preservedAddToQueue = mutableListOf<Song>()
+        if (preserveUserQueue && mc.mediaItemCount > 0) {
+            val curIdx = mc.currentMediaItemIndex.coerceAtLeast(-1)
+            for (i in (curIdx + 1) until mc.mediaItemCount) {
+                val mi = mc.getMediaItemAt(i)
+                val sid = mi.mediaId.toLongOrNull() ?: continue
+                if (sid in baseIds) continue
+                val cached = songCache[sid] ?: continue
+                when (mi.queueOrigin()) {
+                    QueueOrigin.PLAY_NEXT -> preservedPlayNext.add(cached)
+                    QueueOrigin.ADD_TO_QUEUE -> preservedAddToQueue.add(cached)
+                    else -> Unit
+                }
+            }
+        }
+
+        val beforeItems = baseQueue.take(rawStartIndex).map { it.toMediaItemWithOrigin(QueueOrigin.COLLECTION) }
+        val currentItem = activeSong.toMediaItemWithOrigin(QueueOrigin.PRIMARY)
+        val playNextItems = preservedPlayNext.map { it.toMediaItemWithOrigin(QueueOrigin.PLAY_NEXT) }
+        val afterCollectionItems = baseQueue.drop(rawStartIndex + 1).map { it.toMediaItemWithOrigin(QueueOrigin.COLLECTION) }
+        val addToQueueItems = preservedAddToQueue.map { it.toMediaItemWithOrigin(QueueOrigin.ADD_TO_QUEUE) }
+
+        val targetMediaItems = beforeItems + currentItem + playNextItems + afterCollectionItems + addToQueueItems
+        val targetSongs = baseQueue.take(rawStartIndex) + activeSong + preservedPlayNext + baseQueue.drop(rawStartIndex + 1) + preservedAddToQueue
+        val startIndex = beforeItems.size
+
+        cancelActiveFadeAndRestoreVolume(mc)
+        sendManualPauseState(mc, false)
+        lastUpgradeCheckedKey = ""
+        pendingDirection = 1
+        if (activeSong.id != lastTransitionSongId) {
+            lastTransitionSongId = activeSong.id
+            transitionNonceCounter++
+            _uiState.update {
+                it.copy(
+                    currentSong = activeSong,
+                    queue = targetSongs,
+                    currentIndex = startIndex,
+                    isPlaying = true,
+                    positionMs = 0L,
+                    durationMs = activeSong.durationMs,
+                    positionUpdatedAtMs = SystemClock.elapsedRealtime(),
+                    transitionDirection = 1,
+                    transitionNonce = transitionNonceCounter,
+                    isUpgradingQuality = false
+                )
+            }
+        } else {
+            _uiState.update { it.copy(isPlaying = true, isUpgradingQuality = false) }
+        }
+
+        activeCollectionMode = isCollection
+        activeRadioContinuationToken = null
+        activeRadioSeedVideoId = resolveYtVideoIdAny(activeSong)
+
+        mc.setMediaItems(targetMediaItems, startIndex, 0L)
+        mc.playWhenReady = true
         mc.prepare()
         mc.play()
-        lastRecordedSongId = song.id
-        if (song.id >= 0L) {
-            scope.launch { musicRepository.recordPlay(song.id) }
+        lastRecordedSongId = activeSong.id
+        if (activeSong.id >= 0L) {
+            scope.launch { musicRepository.recordPlay(activeSong.id) }
         }
+        recordPlayedTrackForHistory(activeSong)
         syncFromController(mc)
         persistState(mc, force = true)
-        warmAndPrefetchBuiltInStreams(song, targetQueue, startIndex)
-        maybeTriggerQualityUpgrade(song, resetKey = true)
+        warmAndPrefetchBuiltInStreams(activeSong, targetSongs, startIndex)
+        maybeTriggerQualityUpgrade(activeSong, resetKey = true)
+        maybeLoadMoreRadioIfNeeded(mc)
+    }
+
+    /**
+     * Plays an online YouTube Music song immediately while building the Up Next queue
+     * from InnerTube `watch/next` (`RDAMVM<videoId>`), preserving YTM order, removing
+     * duplicates/recently played tracks, and keeping any Play Next / Add to Queue items intact.
+     */
+    fun playOnlineSongWithRadio(
+        song: Song,
+        ytItem: com.nivak.player.data.ytmusic.YtMusicItem
+    ) {
+        registerYtMetadata(song.id, ytItem)
+        playSong(song, listOf(song), isCollection = false, preserveUserQueue = true)
+        val gen = queueGeneration
+        val seedVid = ytItem.id.takeIf { it.length == 11 } ?: return
+        activeRadioSeedVideoId = seedVid
+        initialRadioJob?.cancel()
+        initialRadioJob = scope.launch {
+            val res = runCatching {
+                sourceManager.resolveUpNext(trackId = seedVid, playlistId = "RDAMVM$seedVid")
+            }.getOrNull() ?: return@launch
+            if (gen != queueGeneration) return@launch
+            activeRadioContinuationToken = res.continuationToken
+            appendWatchQueueTracks(
+                rawTracks = res.tracks,
+                expectedGen = gen,
+                currentSeedVid = seedVid,
+                autoContinueDepth = 0
+            )
+        }
+    }
+
+    /** Appends YouTube Music Up Next radio items to the active queue without duplicates or overwriting user queue. */
+    fun appendRadioQueue(songs: List<Song>) {
+        val mc = controller ?: return
+        if (songs.isEmpty()) return
+        val existingIds = (0 until mc.mediaItemCount).map { mc.getMediaItemAt(it).mediaId }.toSet()
+        val toAdd = songs.filter { it.id.toString() !in existingIds }
+        if (toAdd.isEmpty()) return
+        toAdd.forEach { songCache[it.id] = it }
+        mc.addMediaItems(toAdd.map { it.toMediaItemWithOrigin(QueueOrigin.RADIO) })
+        syncFromController(mc)
+        val currentIdx = mc.currentMediaItemIndex.coerceAtLeast(0)
+        val q = _uiState.value.queue
+        warmAndPrefetchBuiltInStreams(q.getOrNull(currentIdx), q, currentIdx)
+    }
+
+    private fun appendWatchQueueTracks(
+        rawTracks: List<com.nivak.player.data.ytmusic.YtMusicItem>,
+        expectedGen: Long,
+        currentSeedVid: String,
+        autoContinueDepth: Int
+    ) {
+        val mc = controller ?: return
+        if (expectedGen != queueGeneration) return
+
+        val existingVideoIds = mutableSetOf(currentSeedVid)
+        val existingSigs = mutableSetOf<String>()
+        for (i in 0 until mc.mediaItemCount) {
+            val sid = mc.getMediaItemAt(i).mediaId.toLongOrNull() ?: continue
+            val s = songCache[sid] ?: continue
+            resolveYtVideoIdAny(s)?.let { existingVideoIds.add(it) }
+            ytMetaBySongId[sid]?.id?.let { existingVideoIds.add(it) }
+            existingSigs.add(trackSignature(s.title, s.artist))
+        }
+
+        val toAppend = mutableListOf<Song>()
+        for (raw in rawTracks) {
+            val resolved = raw.resolveAudioOnly(hideVideoSongs) ?: continue
+            val vid = resolved.id.trim()
+            if (vid.isBlank() || vid in existingVideoIds || vid in recentlyPlayedVideoIds) continue
+            val sig = trackSignature(resolved.title, resolved.artist)
+            if (sig.isNotBlank() && (sig in existingSigs || sig in recentlyPlayedTrackSigs)) continue
+
+            existingVideoIds.add(vid)
+            if (sig.isNotBlank()) existingSigs.add(sig)
+
+            val song = ytItemToQueueSong(resolved)
+            registerYtMetadata(song.id, resolved)
+            songCache[song.id] = song
+            toAppend.add(song)
+        }
+
+        if (toAppend.isNotEmpty()) {
+            mc.addMediaItems(toAppend.map { it.toMediaItemWithOrigin(QueueOrigin.RADIO) })
+            syncFromController(mc)
+            persistState(mc, force = false)
+            val currentIdx = mc.currentMediaItemIndex.coerceAtLeast(0)
+            val q = _uiState.value.queue
+            warmAndPrefetchBuiltInStreams(q.getOrNull(currentIdx), q, currentIdx)
+        } else if (autoContinueDepth < 2 && !activeRadioContinuationToken.isNullOrBlank()) {
+            // Pull next continuation page if this page only had duplicates/recently played tracks
+            loadNextRadioContinuation(autoContinueDepth + 1)
+        }
+    }
+
+    private fun maybeLoadMoreRadioIfNeeded(mc: MediaController) {
+        if (isLoadingRadioContinuation) return
+        val curIdx = mc.currentMediaItemIndex
+        if (curIdx !in 0 until mc.mediaItemCount) return
+        val remaining = (mc.mediaItemCount - 1) - curIdx
+        val nextToken = activeRadioContinuationToken
+
+        if (remaining <= 5 && !nextToken.isNullOrBlank()) {
+            loadNextRadioContinuation(autoContinueDepth = 0)
+            return
+        }
+
+        // For Playlists & Albums, wait until near the end of the ordered collection before starting RDAMVM radio
+        if (activeCollectionMode && nextToken.isNullOrBlank() && remaining <= 2) {
+            val lastMediaId = mc.getMediaItemAt(mc.mediaItemCount - 1).mediaId.toLongOrNull() ?: return
+            val lastSong = songCache[lastMediaId] ?: return
+            val lastVid = resolveYtVideoIdAny(lastSong) ?: return
+            activeCollectionMode = false
+            val gen = queueGeneration
+            isLoadingRadioContinuation = true
+            radioContinuationJob?.cancel()
+            radioContinuationJob = scope.launch {
+                try {
+                    val res = runCatching {
+                        sourceManager.resolveUpNext(trackId = lastVid, playlistId = "RDAMVM$lastVid")
+                    }.getOrNull() ?: return@launch
+                    if (gen != queueGeneration) return@launch
+                    activeRadioSeedVideoId = lastVid
+                    activeRadioContinuationToken = res.continuationToken
+                    appendWatchQueueTracks(res.tracks, gen, currentSeedVid = lastVid, autoContinueDepth = 0)
+                } finally {
+                    isLoadingRadioContinuation = false
+                }
+            }
+        }
+    }
+
+    private fun loadNextRadioContinuation(autoContinueDepth: Int) {
+        val token = activeRadioContinuationToken?.takeIf { it.isNotBlank() } ?: return
+        val seedVid = activeRadioSeedVideoId.orEmpty()
+        val gen = queueGeneration
+        if (isLoadingRadioContinuation && autoContinueDepth == 0) return
+        isLoadingRadioContinuation = true
+        if (autoContinueDepth == 0) radioContinuationJob?.cancel()
+        radioContinuationJob = scope.launch {
+            try {
+                val res = runCatching {
+                    sourceManager.resolveUpNext(trackId = seedVid, continuationToken = token)
+                }.getOrNull()
+                if (gen != queueGeneration) return@launch
+                activeRadioContinuationToken = res?.continuationToken
+                if (res != null && res.tracks.isNotEmpty()) {
+                    appendWatchQueueTracks(
+                        rawTracks = res.tracks,
+                        expectedGen = gen,
+                        currentSeedVid = seedVid,
+                        autoContinueDepth = autoContinueDepth
+                    )
+                }
+            } finally {
+                isLoadingRadioContinuation = false
+            }
+        }
+    }
+
+    private fun filterActiveQueueForAudioOnly() {
+        val mc = controller ?: return
+        val currentIdx = mc.currentMediaItemIndex
+        if (mc.mediaItemCount == 0) return
+        val gen = queueGeneration
+        filterQueueJob?.cancel()
+
+        // Step 1: Resolve/remove any upcoming items whose ATV counterpart or non-ATV status is already known
+        val needsLookup = mutableListOf<Pair<Long, String>>()
+        for (i in (mc.mediaItemCount - 1) downTo (currentIdx + 1).coerceAtLeast(0)) {
+            val mi = mc.getMediaItemAt(i)
+            val sid = mi.mediaId.toLongOrNull() ?: continue
+            val origin = mi.queueOrigin()
+            val meta = ytMetaBySongId[sid]
+            val song = songCache[sid]
+            val vid = meta?.id ?: song?.let { resolveYtVideoIdAny(it) }
+            if (meta != null) {
+                if (meta.isAudioTrack) continue
+                val cp = meta.counterpart?.takeIf { it.isAudioTrack }
+                if (cp != null) {
+                    val swappedSong = ytItemToQueueSong(cp)
+                    registerYtMetadata(swappedSong.id, cp)
+                    songCache[swappedSong.id] = swappedSong
+                    mc.replaceMediaItem(i, swappedSong.toMediaItemWithOrigin(origin))
+                } else {
+                    mc.removeMediaItem(i)
+                }
+            } else if (!vid.isNullOrBlank()) {
+                needsLookup.add(sid to vid)
+            }
+        }
+        syncFromController(mc)
+        persistState(mc, force = false)
+
+        if (needsLookup.isEmpty()) return
+        // Step 2: Check counterparts via InnerTube `next` for upcoming tracks without cached musicVideoType
+        filterQueueJob = scope.launch {
+            for ((targetSongId, vid) in needsLookup) {
+                if (gen != queueGeneration || !hideVideoSongs) return@launch
+                val audioItem = ytMusicClient.resolveAudioCounterpart(vid)
+                if (gen != queueGeneration || !hideVideoSongs) return@launch
+                val liveMc = controller ?: return@launch
+                val liveCur = liveMc.currentMediaItemIndex
+                val foundIdx = ((liveCur + 1).coerceAtLeast(0) until liveMc.mediaItemCount)
+                    .firstOrNull { idx -> liveMc.getMediaItemAt(idx).mediaId.toLongOrNull() == targetSongId }
+                    ?: continue
+                val origin = liveMc.getMediaItemAt(foundIdx).queueOrigin()
+                if (audioItem != null) {
+                    val swappedSong = ytItemToQueueSong(audioItem)
+                    registerYtMetadata(swappedSong.id, audioItem)
+                    songCache[swappedSong.id] = swappedSong
+                    if (swappedSong.id != targetSongId) {
+                        liveMc.replaceMediaItem(foundIdx, swappedSong.toMediaItemWithOrigin(origin))
+                    } else {
+                        ytMetaBySongId[targetSongId] = audioItem
+                    }
+                } else {
+                    liveMc.removeMediaItem(foundIdx)
+                }
+                syncFromController(liveMc)
+            }
+        }
+    }
+
+    private fun recordPlayedTrackForHistory(song: Song) {
+        if (song.artist.isNotBlank()) {
+            onlineLibraryStore.recordArtistPlay(song.artist)
+        }
+        val sig = trackSignature(song.title, song.artist)
+        if (sig.isNotBlank()) {
+            recentlyPlayedTrackSigs.remove(sig)
+            recentlyPlayedTrackSigs.add(sig)
+            while (recentlyPlayedTrackSigs.size > 60) {
+                recentlyPlayedTrackSigs.iterator().let { if (it.hasNext()) { it.next(); it.remove() } }
+            }
+        }
+        val vid = resolveYtVideoIdAny(song) ?: return
+        recentlyPlayedVideoIds.remove(vid)
+        recentlyPlayedVideoIds.add(vid)
+        while (recentlyPlayedVideoIds.size > 60) {
+            recentlyPlayedVideoIds.iterator().let { if (it.hasNext()) { it.next(); it.remove() } }
+        }
+        if (vid != lastPlaybackTrackingVideoId) {
+            lastPlaybackTrackingVideoId = vid
+            scope.launch(Dispatchers.IO) {
+                runCatching { ytMusicClient.reportPlayback(vid) }
+            }
+        }
+    }
+
+    private fun resolveYtVideoIdAny(song: Song): String? {
+        originalYtVideoIdBySongId[song.id]?.takeIf { it.length == 11 }?.let { return it }
+        return extractLazyVideoId(song)
+    }
+
+    private fun trackSignature(title: String, artist: String): String {
+        val normTitle = com.nivak.player.domain.search.FuzzySearchEngine.normalize(title)
+        val normArtist = com.nivak.player.domain.search.FuzzySearchEngine.normalize(artist)
+        return if (normTitle.isBlank()) "" else "$normTitle::$normArtist"
+    }
+
+    private fun ytItemToQueueSong(item: com.nivak.player.data.ytmusic.YtMusicItem): Song {
+        val stableId = -((abs("ytmusic:${item.id}".hashCode().toLong()) % 900_000_000L) + 20_000_000L)
+        val art = com.nivak.player.data.addons.BitChordParser.upgradeArtworkUrl(item.artworkUrl) ?: item.artworkUrl
+        return Song(
+            id = stableId,
+            title = item.title,
+            artist = item.artist.ifBlank { "Unknown Artist" },
+            album = item.album.ifBlank { "YouTube Music" },
+            albumArtist = item.artist.ifBlank { "Unknown Artist" },
+            albumId = stableId,
+            genre = "",
+            year = 0,
+            trackNumber = 0,
+            durationMs = item.durationSec * 1000L,
+            contentUri = com.nivak.player.data.sources.SourceManager.lazyStreamUri(item.id),
+            artworkUri = art,
+            filePath = "ytmusic://${item.id}",
+            folderPath = "ytmusic://${item.id}",
+            folderName = "YouTube Music",
+            fileSizeBytes = 0L,
+            dateAddedSec = System.currentTimeMillis() / 1000L,
+            codec = "OPUS",
+            bitrateKbps = 128,
+            sampleRateHz = 48000,
+            bitDepth = 16,
+            isLossless = false
+        )
+    }
+
+    private fun Song.toMediaItemWithOrigin(origin: QueueOrigin): MediaItem {
+        val base = toMediaItem()
+        val extras = Bundle(base.mediaMetadata.extras ?: Bundle()).apply {
+            putString(EXTRA_QUEUE_ORIGIN, origin.name)
+        }
+        val meta = base.mediaMetadata.buildUpon().setExtras(extras).build()
+        return base.buildUpon().setMediaMetadata(meta).build()
+    }
+
+    private fun MediaItem.queueOrigin(): QueueOrigin {
+        val raw = mediaMetadata.extras?.getString(EXTRA_QUEUE_ORIGIN) ?: return QueueOrigin.PRIMARY
+        return runCatching { QueueOrigin.valueOf(raw) }.getOrDefault(QueueOrigin.PRIMARY)
+    }
+
+    companion object {
+        private const val EXTRA_QUEUE_ORIGIN = "nivak_queue_origin"
+    }
+
+    fun updateLyricsForBestPart(songId: Long, lines: List<com.nivak.player.domain.model.LyricLine>) {
+        if (lines.isEmpty()) {
+            cachedLyricsBySongId.remove(songId)
+        } else {
+            cachedLyricsBySongId[songId] = lines
+        }
+        val current = _uiState.value.currentSong ?: return
+        if (current.id == songId) {
+            recomputeBestPart(current)
+        }
+    }
+
+    private fun resolveBestPartForSong(song: Song) {
+        bestPartJob?.cancel()
+        // Immediate chorus fallback if synced lyrics already arrived
+        recomputeBestPart(song)
+        val vid = extractLazyVideoId(song)
+            ?: originalYtVideoIdBySongId[song.id]
+            ?: song.filePath.takeIf { it.startsWith("ytmusic://") }?.removePrefix("ytmusic://")?.trim()?.takeIf { it.length == 11 }
+        if (vid.isNullOrBlank()) return
+        if (cachedHeatmapsBySongId.containsKey(song.id)) return
+        bestPartJob = scope.launch {
+            val heat = runCatching { ytMusicClient.fetchWebHeatmap(vid) }.getOrNull()
+            if (heat != null) {
+                cachedHeatmapsBySongId[song.id] = heat
+            }
+            if (_uiState.value.currentSong?.id == song.id) {
+                recomputeBestPart(song)
+            }
+        }
+    }
+
+    private fun recomputeBestPart(song: Song) {
+        val heat = cachedHeatmapsBySongId[song.id]
+        val lines = cachedLyricsBySongId[song.id].orEmpty()
+        val durationMs = song.durationMs.coerceAtLeast(_uiState.value.durationMs)
+        val picked = com.nivak.player.domain.player.BestPartAnalyzer.pick(heat, lines, durationMs)
+        _uiState.update { state ->
+            if (state.currentSong?.id == song.id) {
+                state.copy(bestPartPositionMs = picked?.positionMs)
+            } else {
+                state
+            }
+        }
     }
 
     private fun extractLazyVideoId(song: Song?): String? {
@@ -750,38 +1330,35 @@ class PlaybackController @Inject constructor(
                 songCache[id] = existing
                 mc.replaceMediaItem(index, existing.toMediaItem())
                 cancelActiveFadeAndRestoreVolume(mc)
+                sendManualPauseState(mc, false)
+                lastUpgradeCheckedKey = ""
                 pendingDirection = if (index < mc.currentMediaItemIndex) -1 else 1
                 mc.seekTo(index, 0L)
+                mc.playWhenReady = true
                 mc.play()
                 syncFromController(mc)
+                recordPlayedTrackForHistory(existing)
                 maybeTriggerQualityUpgrade(existing, resetKey = true)
+                maybeLoadMoreRadioIfNeeded(mc)
                 return
             }
         }
         cancelActiveFadeAndRestoreVolume(mc)
+        sendManualPauseState(mc, false)
+        lastUpgradeCheckedKey = ""
         pendingDirection = if (index < mc.currentMediaItemIndex) -1 else 1
         mc.seekTo(index, 0L)
+        mc.playWhenReady = true
         mc.play()
         syncFromController(mc)
         val currentQueue = _uiState.value.queue
         val activeSong = currentQueue.getOrNull(index) ?: _uiState.value.currentSong
         warmAndPrefetchBuiltInStreams(activeSong, currentQueue, index)
-        _uiState.value.currentSong?.let { maybeTriggerQualityUpgrade(it, resetKey = true) }
-    }
-
-    /** Appends YouTube Music Up Next radio items directly to the active queue without interrupting playback. */
-    fun appendRadioQueue(songs: List<Song>) {
-        val mc = controller ?: return
-        if (songs.isEmpty()) return
-        val existingIds = (0 until mc.mediaItemCount).map { mc.getMediaItemAt(it).mediaId }.toSet()
-        val toAdd = songs.filter { it.id.toString() !in existingIds }
-        if (toAdd.isEmpty()) return
-        toAdd.forEach { songCache[it.id] = it }
-        mc.addMediaItems(toAdd.map { it.toMediaItem() })
-        syncFromController(mc)
-        val currentIdx = mc.currentMediaItemIndex.coerceAtLeast(0)
-        val q = _uiState.value.queue
-        warmAndPrefetchBuiltInStreams(q.getOrNull(currentIdx), q, currentIdx)
+        activeSong?.let {
+            recordPlayedTrackForHistory(it)
+            maybeTriggerQualityUpgrade(it, resetKey = true)
+        }
+        maybeLoadMoreRadioIfNeeded(mc)
     }
 
     fun playRandomSong(songs: List<Song>): Song? {
@@ -799,11 +1376,11 @@ class PlaybackController @Inject constructor(
         val mc = controller ?: return
         songCache[song.id] = song
         if (mc.mediaItemCount == 0) {
-            playSong(song, listOf(song))
+            playSong(song, listOf(song), isCollection = false)
             return
         }
         val insertIndex = (mc.currentMediaItemIndex + 1).coerceAtMost(mc.mediaItemCount)
-        mc.addMediaItem(insertIndex, song.toMediaItem())
+        mc.addMediaItem(insertIndex, song.toMediaItemWithOrigin(QueueOrigin.PLAY_NEXT))
         _uiState.update { it.copy(statusMessage = "Playing next: ${song.title}") }
         syncFromController(mc)
         persistState(mc, force = true)
@@ -813,10 +1390,19 @@ class PlaybackController @Inject constructor(
         val mc = controller ?: return
         songCache[song.id] = song
         if (mc.mediaItemCount == 0) {
-            playSong(song, listOf(song))
+            playSong(song, listOf(song), isCollection = false)
             return
         }
-        mc.addMediaItem(song.toMediaItem())
+        // Place after Play Next & ordered Album/Playlist collection items, before auto-recommended Radio items
+        val curIdx = mc.currentMediaItemIndex.coerceAtLeast(-1)
+        val firstRadioIdx = ((curIdx + 1) until mc.mediaItemCount)
+            .firstOrNull { idx -> mc.getMediaItemAt(idx).queueOrigin() == QueueOrigin.RADIO }
+        val item = song.toMediaItemWithOrigin(QueueOrigin.ADD_TO_QUEUE)
+        if (firstRadioIdx != null) {
+            mc.addMediaItem(firstRadioIdx, item)
+        } else {
+            mc.addMediaItem(item)
+        }
         _uiState.update { it.copy(statusMessage = "Added to queue: ${song.title}") }
         syncFromController(mc)
         persistState(mc, force = true)
@@ -841,6 +1427,13 @@ class PlaybackController @Inject constructor(
 
     fun clearQueueExceptCurrent() {
         val mc = controller ?: return
+        queueGeneration++
+        initialRadioJob?.cancel()
+        radioContinuationJob?.cancel()
+        filterQueueJob?.cancel()
+        isLoadingRadioContinuation = false
+        activeRadioContinuationToken = null
+        activeCollectionMode = false
         val count = mc.mediaItemCount
         if (count <= 1) return
         val currentIdx = mc.currentMediaItemIndex
@@ -860,12 +1453,29 @@ class PlaybackController @Inject constructor(
         persistState(mc, force = true)
     }
 
+    private fun sendManualPauseState(mc: MediaController, pausedByUser: Boolean) {
+        runCatching {
+            val args = Bundle().apply { putBoolean(MusicService.EXTRA_MANUALLY_PAUSED, pausedByUser) }
+            mc.sendCustomCommand(SessionCommand(MusicService.COMMAND_SET_MANUALLY_PAUSED, Bundle.EMPTY), args)
+        }
+    }
+
     fun togglePlayPause() {
         val mc = controller ?: return
-        if (mc.isPlaying) {
+        val currentlyPlaying = mc.isPlaying || mc.playWhenReady
+        // Optimistic immediate UI update & instant 0ms audio pause/play
+        _uiState.update { it.copy(isPlaying = !currentlyPlaying) }
+        cancelActiveFadeAndRestoreVolume(mc)
+        if (currentlyPlaying) {
+            sendManualPauseState(mc, true)
+            mc.playWhenReady = false
             mc.pause()
         } else {
-            mc.volume = 1f
+            sendManualPauseState(mc, false)
+            if (mc.playbackState == Player.STATE_ENDED && mc.mediaItemCount > 0) {
+                mc.seekTo(0L)
+            }
+            mc.playWhenReady = true
             mc.play()
         }
     }
@@ -873,35 +1483,118 @@ class PlaybackController @Inject constructor(
     fun skipNext() {
         val mc = controller ?: return
         cancelActiveFadeAndRestoreVolume(mc)
+        sendManualPauseState(mc, false)
+        lastUpgradeCheckedKey = ""
         pendingDirection = 1
+        val timeline = mc.currentTimeline
+        val targetIdx = if (!timeline.isEmpty && mc.currentMediaItemIndex in 0 until timeline.windowCount) {
+            val nextW = timeline.getNextWindowIndex(mc.currentMediaItemIndex, mc.repeatMode, mc.shuffleModeEnabled)
+            if (nextW != androidx.media3.common.C.INDEX_UNSET) nextW else if (mc.mediaItemCount > 0) 0 else -1
+        } else -1
+        val queue = _uiState.value.queue
+        if (targetIdx in queue.indices) {
+            val nextSong = queue[targetIdx]
+            if (nextSong.id != lastTransitionSongId) {
+                lastTransitionSongId = nextSong.id
+                transitionNonceCounter++
+            }
+            val nowElapsed = SystemClock.elapsedRealtime()
+            _positionState.value = PlaybackPositionState(0L, nextSong.durationMs, nowElapsed)
+            _uiState.update {
+                it.copy(
+                    currentSong = nextSong,
+                    currentIndex = targetIdx,
+                    isPlaying = true,
+                    positionMs = 0L,
+                    durationMs = nextSong.durationMs,
+                    positionUpdatedAtMs = nowElapsed,
+                    transitionDirection = 1,
+                    transitionNonce = transitionNonceCounter,
+                    isUpgradingQuality = false
+                )
+            }
+            maybeTriggerQualityUpgrade(nextSong, resetKey = true)
+        }
         if (mc.hasNextMediaItem()) {
             mc.seekToNextMediaItem()
         } else if (mc.mediaItemCount > 0) {
             mc.seekTo(0, 0L)
         }
+        mc.playWhenReady = true
+        mc.play()
     }
 
     fun skipPrevious() {
         val mc = controller ?: return
         cancelActiveFadeAndRestoreVolume(mc)
+        sendManualPauseState(mc, false)
         pendingDirection = -1
         if (mc.currentPosition > 3500L) {
+            val nowElapsed = SystemClock.elapsedRealtime()
+            val curDur = _positionState.value.durationMs.takeIf { it > 0L } ?: _uiState.value.durationMs
+            _positionState.value = PlaybackPositionState(0L, curDur, nowElapsed)
+            _uiState.update {
+                it.copy(isPlaying = true, positionMs = 0L, positionUpdatedAtMs = nowElapsed)
+            }
             mc.seekTo(0L)
-        } else if (mc.hasPreviousMediaItem()) {
+            mc.playWhenReady = true
+            mc.play()
+            return
+        }
+        lastUpgradeCheckedKey = ""
+        val timeline = mc.currentTimeline
+        val targetIdx = if (!timeline.isEmpty && mc.currentMediaItemIndex in 0 until timeline.windowCount) {
+            timeline.getPreviousWindowIndex(mc.currentMediaItemIndex, mc.repeatMode, mc.shuffleModeEnabled)
+        } else androidx.media3.common.C.INDEX_UNSET
+        val queue = _uiState.value.queue
+        if (targetIdx in queue.indices) {
+            val prevSong = queue[targetIdx]
+            if (prevSong.id != lastTransitionSongId) {
+                lastTransitionSongId = prevSong.id
+                transitionNonceCounter++
+            }
+            val nowElapsed = SystemClock.elapsedRealtime()
+            _positionState.value = PlaybackPositionState(0L, prevSong.durationMs, nowElapsed)
+            _uiState.update {
+                it.copy(
+                    currentSong = prevSong,
+                    currentIndex = targetIdx,
+                    isPlaying = true,
+                    positionMs = 0L,
+                    durationMs = prevSong.durationMs,
+                    positionUpdatedAtMs = nowElapsed,
+                    transitionDirection = -1,
+                    transitionNonce = transitionNonceCounter,
+                    isUpgradingQuality = false
+                )
+            }
+            maybeTriggerQualityUpgrade(prevSong, resetKey = true)
+        }
+        if (mc.hasPreviousMediaItem()) {
             mc.seekToPreviousMediaItem()
         } else {
             mc.seekTo(0L)
         }
+        mc.playWhenReady = true
+        mc.play()
     }
 
     fun seekTo(positionMs: Long) {
         val mc = controller ?: return
         cancelActiveFadeAndRestoreVolume(mc)
-        mc.seekTo(positionMs.coerceAtLeast(0L))
+        val clamped = positionMs.coerceAtLeast(0L)
+        mc.seekTo(clamped)
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val dur = _positionState.value.durationMs.takeIf { it > 0L } ?: _uiState.value.durationMs
+        _positionState.value = PlaybackPositionState(
+            positionMs = clamped,
+            durationMs = dur,
+            positionUpdatedAtMs = nowElapsed
+        )
         _uiState.update {
             it.copy(
-                positionMs = positionMs.coerceAtLeast(0L),
-                positionUpdatedAtMs = SystemClock.elapsedRealtime()
+                positionMs = clamped,
+                positionUpdatedAtMs = nowElapsed
             )
         }
     }
@@ -950,7 +1643,7 @@ class PlaybackController @Inject constructor(
 
         sleepTimerJob = scope.launch {
             var remaining = clampedTotal
-            val fadeWindowMs = 5_000L
+            val fadeWindowMs = if (fadeOutBeforePausing) 30_000L else 5_000L
             while (remaining > 0L && isActive) {
                 delay(1_000L)
                 remaining = (remaining - 1_000L).coerceAtLeast(0L)

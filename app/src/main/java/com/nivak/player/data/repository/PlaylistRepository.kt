@@ -88,8 +88,30 @@ class PlaylistRepository @Inject constructor(
         }
     }
 
+    suspend fun renamePlaylist(playlistId: Long, newName: String) = withContext(Dispatchers.IO) {
+        val trimmed = newName.trim()
+        if (trimmed.isNotBlank()) {
+            playlistDao.renamePlaylist(playlistId, trimmed)
+        }
+    }
+
+    suspend fun getOrderedSongsOnce(playlistId: Long): List<Song> = withContext(Dispatchers.IO) {
+        playlistDao.observeSongsForPlaylist(playlistId).first().map { it.toDomain() }
+    }
+
+    suspend fun reorderSong(playlistId: Long, fromIndex: Int, toIndex: Int): Boolean = withContext(Dispatchers.IO) {
+        val ids = playlistDao.getOrderedSongIds(playlistId).toMutableList()
+        if (fromIndex !in ids.indices || toIndex !in ids.indices || fromIndex == toIndex) return@withContext false
+        val moved = ids.removeAt(fromIndex)
+        ids.add(toIndex, moved)
+        ids.forEachIndexed { idx, sid ->
+            playlistDao.updateSongPosition(playlistId, sid, idx)
+        }
+        true
+    }
+
     suspend fun addSongToPlaylist(playlistId: Long, songId: Long) {
-        playlistDao.insertSongAtEnd(playlistId, songId)
+        playlistDao.insertSongAtTop(playlistId, songId)
     }
 
     suspend fun removeSongFromPlaylist(playlistId: Long, songId: Long) {

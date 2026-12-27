@@ -2,6 +2,10 @@ package com.nivak.player.data.canvas
 
 import android.content.Context
 import com.nivak.player.data.preferences.SettingsDataStore
+import com.nivak.player.data.repository.SpotifySavedPlaylistRecord
+import com.nivak.player.data.ytmusic.YtMusicClient
+import com.nivak.player.data.ytmusic.YtMusicItem
+import com.nivak.player.data.ytmusic.YtMusicItemKind
 import com.nivak.player.ui.components.AnimatedArtworkRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
@@ -233,6 +237,39 @@ class SpotifyCanvasRepository @Inject constructor(
             cacheFile.writeText(root.toString(), Charsets.UTF_8)
         }
     }
+
+    suspend fun fetchUserLibraryIfEnabled(): Pair<List<YtMusicItem>, List<SpotifySavedPlaylistRecord>>? =
+        withContext(Dispatchers.IO) {
+            val settings = settingsDataStore.settings.first()
+            if (settings.spotifyCanvasDisabled) return@withContext null
+            val spDc = credentialStore.readSpDc()?.takeIf { it.isNotBlank() } ?: return@withContext null
+            runCatching {
+                val (liked, playlists) = client.fetchUserLibrary(spDc)
+                val ytLikes = liked.map { t ->
+                    YtMusicItem(
+                        id = "spotify:${t.trackId}",
+                        title = t.title,
+                        subtitle = t.artist,
+                        artist = t.artist.ifBlank { "Unknown Artist" },
+                        album = t.album,
+                        artworkUrl = t.artworkUrl,
+                        durationSec = (t.durationMs / 1000L).toInt(),
+                        kind = YtMusicItemKind.SONG,
+                        musicVideoType = YtMusicClient.MUSIC_VIDEO_TYPE_ATV
+                    )
+                }
+                val plRecords = playlists.map { p ->
+                    SpotifySavedPlaylistRecord(
+                        id = "sp_${p.id}",
+                        name = p.name,
+                        ownerName = p.ownerName.ifBlank { "Spotify" },
+                        trackCount = p.trackCount,
+                        artworkUrl = p.artworkUrl
+                    )
+                }
+                ytLikes to plRecords
+            }.getOrNull()
+        }
 
     companion object {
         private const val HIT_TTL_MS = 7L * 24 * 60 * 60 * 1000L

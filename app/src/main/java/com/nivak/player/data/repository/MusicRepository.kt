@@ -39,13 +39,37 @@ class MusicRepository @Inject constructor(
 ) {
     val scanProgress: StateFlow<ScanProgress> = libraryScanner.scanProgress
 
-    /** All songs after applying excluded folder filters. */
+    private val nonMusicPathSegments = listOf(
+        "/alarms/", "/notifications/", "/ringtones/", "/podcasts/", "/audiobooks/",
+        "/recordings/", "/voice recorder/", "/sound_recorder/", "/call_rec/", "/whatsapp voice notes/"
+    )
+
+    private fun isMusicTrack(entity: com.nivak.player.data.local.entity.SongEntity, filterNonMusic: Boolean): Boolean {
+        if (!filterNonMusic) return true
+        if (entity.durationMs in 1L..29_999L) return false
+        if (entity.codec.equals("WAV", ignoreCase = true) || entity.filePath.endsWith(".wav", ignoreCase = true)) {
+            return false
+        }
+        val lowerPath = entity.filePath.replace('\\', '/').lowercase()
+        if (nonMusicPathSegments.any { lowerPath.contains(it) }) return false
+        return true
+    }
+
+    /** All songs after applying local music folder selection, exclusions, and non-music filter. */
     val allSongs: Flow<List<Song>> = combine(
         songDao.observeAllSongs(),
         settingsDataStore.settings
     ) { entities, settings ->
+        val folderAllowList = settings.localMusicFolders
         entities
-            .filter { it.folderPath !in settings.excludedFolders }
+            .filter { entity ->
+                val allowedByFolder = if (folderAllowList.isNotEmpty()) {
+                    entity.folderPath in folderAllowList
+                } else {
+                    entity.folderPath !in settings.excludedFolders
+                }
+                allowedByFolder && isMusicTrack(entity, settings.filterNonMusicAudio)
+            }
             .map { it.toDomain() }
     }
 

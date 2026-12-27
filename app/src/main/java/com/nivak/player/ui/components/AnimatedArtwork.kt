@@ -50,8 +50,10 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.upstream.DefaultAllocator
+import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import androidx.palette.graphics.Palette
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -1410,8 +1412,8 @@ private fun applyCenterCropMatrix(view: TextureView, videoW: Int, videoH: Int) {
 private fun buildMemoryBoundedVideoPlayer(context: Context): ExoPlayer {
     val loadControl = DefaultLoadControl.Builder()
         .setAllocator(DefaultAllocator(true, C.DEFAULT_BUFFER_SEGMENT_SIZE))
-        .setBufferDurationsMs(2000, 6500, 500, 1000)
-        .setTargetBufferBytes(16 * 1024 * 1024)
+        .setBufferDurationsMs(2500, 12000, 500, 1000)
+        .setTargetBufferBytes(32 * 1024 * 1024)
         .setPrioritizeTimeOverSizeThresholds(false)
         .setBackBuffer(0, false)
         .build()
@@ -1419,12 +1421,16 @@ private fun buildMemoryBoundedVideoPlayer(context: Context): ExoPlayer {
     val renderersFactory = DefaultRenderersFactory(context)
         .setEnableDecoderFallback(true)
 
-    val trackSelector = DefaultTrackSelector(context).apply {
+    val bandwidthMeter = DefaultBandwidthMeter.Builder(context)
+        .setInitialBitrateEstimate(50_000_000L)
+        .build()
+
+    val trackSelector = DefaultTrackSelector(context, AdaptiveTrackSelection.Factory()).apply {
         setParameters(
             buildUponParameters()
                 .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true)
-                .setMaxVideoSize(3840, 3840)
-                .setMaxVideoBitrate(25_000_000)
+                .setMaxVideoSize(Int.MAX_VALUE, Int.MAX_VALUE)
+                .setMaxVideoBitrate(Int.MAX_VALUE)
                 .setForceHighestSupportedBitrate(true)
                 .setAllowVideoMixedDecoderSupportAdaptiveness(true)
         )
@@ -1432,6 +1438,7 @@ private fun buildMemoryBoundedVideoPlayer(context: Context): ExoPlayer {
 
     return ExoPlayer.Builder(context, renderersFactory)
         .setTrackSelector(trackSelector)
+        .setBandwidthMeter(bandwidthMeter)
         .setLoadControl(loadControl)
         .build()
         .apply {

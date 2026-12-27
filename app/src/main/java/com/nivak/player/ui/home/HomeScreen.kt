@@ -1,16 +1,24 @@
 package com.nivak.player.ui.home
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -37,6 +45,7 @@ import androidx.compose.material.icons.rounded.Casino
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Refresh
@@ -49,6 +58,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -58,10 +68,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -72,12 +88,14 @@ import com.nivak.player.data.ytmusic.YtMusicItemKind
 import com.nivak.player.data.ytmusic.YtMusicMood
 import com.nivak.player.domain.model.Artist
 import com.nivak.player.domain.model.Mix
+import com.nivak.player.domain.model.Playlist
 import com.nivak.player.domain.model.ScanProgress
 import com.nivak.player.domain.model.Song
 import com.nivak.player.ui.components.AlbumArt
 import com.nivak.player.ui.components.AudioQualityBadge
 import com.nivak.player.ui.theme.NivakMotion
 import com.nivak.player.ui.theme.NivakThemeTokens
+import com.nivak.player.ui.theme.appSharedElement
 import com.nivak.player.ui.theme.pressableScale
 import com.nivak.player.ui.theme.rememberNivakHaptics
 import com.nivak.player.util.FormatUtils
@@ -113,13 +131,24 @@ fun HomeScreen(
     onRescan: () -> Unit,
     modifier: Modifier = Modifier,
     showSpeedDial: Boolean = true,
+    homeSectionOrder: List<String> = com.nivak.player.domain.model.HomeSectionItem.defaultOrderIds,
+    hiddenHomeSections: Set<String> = emptySet(),
+    hideRecents: Boolean = false,
+    hideVideosFromHome: Boolean = true,
+    hideTopPicks: Boolean = false,
+    hideFindYourMood: Boolean = false,
+    hideCategoryChips: Boolean = false,
     ytSignedIn: Boolean = false,
     ytAvatarUrl: String? = null,
     ytHomeShelves: List<YtMusicHomeShelf> = emptyList(),
     ytMoods: List<YtMusicMood> = emptyList(),
     ytPlaylists: List<YtMusicItem> = emptyList(),
+    localPlaylists: List<Playlist> = emptyList(),
+    isLoadingHomeFeed: Boolean = false,
     onOpenYtLogin: () -> Unit = {},
     onOpenYtLiked: () -> Unit = {},
+    onOpenLiked: () -> Unit = onOpenYtLiked,
+    onOpenLocalPlaylist: (Playlist) -> Unit = {},
     onPlayYtItem: (YtMusicItem) -> Unit = {},
     onYtSongLongPress: (YtMusicItem) -> Unit = {},
     onOpenYtMood: (YtMusicMood) -> Unit = {},
@@ -131,6 +160,127 @@ fun HomeScreen(
     val haptics = rememberNivakHaptics()
 
     var selectedFilter by remember { mutableStateOf(HomeFilter.ALL) }
+    var playlistsRevealed by remember { mutableStateOf(false) }
+    var pullDownAccumPx by remember { mutableFloatStateOf(0f) }
+    val pullRevealNestedScroll = remember(listState, playlistsRevealed) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (available.y < 0f && pullDownAccumPx > 0f) {
+                    val consumed = available.y.coerceAtLeast(-pullDownAccumPx)
+                    pullDownAccumPx = (pullDownAccumPx + consumed).coerceAtLeast(0f)
+                    return Offset(0f, consumed)
+                }
+                val atTop = listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
+                if (atTop && available.y > 0f && source == NestedScrollSource.UserInput && !playlistsRevealed) {
+                    pullDownAccumPx = (pullDownAccumPx + available.y).coerceIn(0f, 160f)
+                    if (pullDownAccumPx >= 36f) {
+                        playlistsRevealed = true
+                        pullDownAccumPx = 0f
+                        haptics.confirm()
+                    }
+                    return Offset(0f, available.y * 0.72f)
+                }
+                return Offset.Zero
+            }
+
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource
+            ): Offset {
+                val atTop = listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
+                if (atTop && available.y > 0f && source == NestedScrollSource.UserInput && !playlistsRevealed) {
+                    pullDownAccumPx = (pullDownAccumPx + available.y).coerceIn(0f, 160f)
+                    if (pullDownAccumPx >= 36f) {
+                        playlistsRevealed = true
+                        pullDownAccumPx = 0f
+                        haptics.confirm()
+                    }
+                    return Offset(0f, available.y * 0.65f)
+                } else if (available.y <= 0f) {
+                    pullDownAccumPx = 0f
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                val atTop = listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
+                if (!playlistsRevealed && (pullDownAccumPx >= 24f || (atTop && available.y > 260f))) {
+                    playlistsRevealed = true
+                    haptics.confirm()
+                }
+                pullDownAccumPx = 0f
+                return Velocity.Zero
+            }
+        }
+    }
+    LaunchedEffect(playlistsRevealed) {
+        if (playlistsRevealed) {
+            runCatching { listState.animateScrollToItem(0) }
+        }
+    }
+    androidx.compose.runtime.LaunchedEffect(hideCategoryChips) {
+        if (hideCategoryChips) selectedFilter = HomeFilter.ALL
+    }
+    fun sectionAllowed(id: String): Boolean = id !in hiddenHomeSections
+    val filteredYtShelves = remember(
+        ytHomeShelves,
+        hiddenHomeSections,
+        hideRecents,
+        hideVideosFromHome,
+        hideTopPicks,
+        hideFindYourMood,
+        homeSectionOrder
+    ) {
+        val visible = ytHomeShelves.filter { shelf ->
+            val t = shelf.title.lowercase()
+            if (hideVideosFromHome && (
+                    t.contains("video") ||
+                        (shelf.items.isNotEmpty() && shelf.items.all {
+                            it.kind == YtMusicItemKind.SONG &&
+                                it.musicVideoType != null &&
+                                it.musicVideoType != com.nivak.player.data.ytmusic.YtMusicClient.MUSIC_VIDEO_TYPE_ATV
+                        })
+                    )
+            ) {
+                return@filter false
+            }
+            if ((hideTopPicks || "TOP_PICKS" in hiddenHomeSections) && (t.contains("top pick") || t.contains("quick pick"))) {
+                return@filter false
+            }
+            if ((hideRecents || "RECENTS" in hiddenHomeSections) && t.contains("recent")) {
+                return@filter false
+            }
+            if ((hideRecents || "LISTEN_AGAIN" in hiddenHomeSections) && t.contains("listen again")) {
+                return@filter false
+            }
+            if ("ALBUMS_SINGLES" in hiddenHomeSections && (t.contains("album") || t.contains("single"))) {
+                return@filter false
+            }
+            if ("SONG_MIXES" in hiddenHomeSections && t.contains("mix")) {
+                return@filter false
+            }
+            if ("COVERS_REMIXES" in hiddenHomeSections && (t.contains("cover") || t.contains("remix"))) {
+                return@filter false
+            }
+            true
+        }
+        val orderLookup = homeSectionOrder.withIndex().associate { (i, id) -> id to i }
+        visible.sortedBy { shelf ->
+            val t = shelf.title.lowercase()
+            val mappedId = when {
+                t.contains("top pick") || t.contains("quick pick") -> "TOP_PICKS"
+                t.contains("recent") -> "RECENTS"
+                t.contains("mood") -> "FIND_YOUR_MOOD"
+                t.contains("album") || t.contains("single") -> "ALBUMS_SINGLES"
+                t.contains("mix") -> "SONG_MIXES"
+                t.contains("listen again") -> "LISTEN_AGAIN"
+                t.contains("cover") || t.contains("remix") -> "COVERS_REMIXES"
+                else -> null
+            }
+            mappedId?.let { orderLookup[it] } ?: Int.MAX_VALUE
+        }
+    }
     var diceRotationTarget by remember { mutableFloatStateOf(0f) }
     val diceRotation by animateFloatAsState(
         targetValue = diceRotationTarget,
@@ -151,6 +301,28 @@ fun HomeScreen(
         modifier = modifier
             .fillMaxSize()
             .background(tokens.background)
+            .pointerInput(playlistsRevealed) {
+                var headerPullAccum = 0f
+                detectVerticalDragGestures(
+                    onDragStart = { headerPullAccum = 0f },
+                    onDragCancel = { headerPullAccum = 0f },
+                    onDragEnd = { headerPullAccum = 0f }
+                ) { _, dragAmount ->
+                    if (!playlistsRevealed && dragAmount > 0f &&
+                        listState.firstVisibleItemIndex == 0 &&
+                        listState.firstVisibleItemScrollOffset == 0
+                    ) {
+                        headerPullAccum += dragAmount
+                        if (headerPullAccum >= 32f) {
+                            playlistsRevealed = true
+                            headerPullAccum = 0f
+                            haptics.confirm()
+                        }
+                    } else if (dragAmount < 0f) {
+                        headerPullAccum = 0f
+                    }
+                }
+            }
     ) {
         // Pinned Minimal Header (stays fixed while feed scrolls)
         Row(
@@ -168,90 +340,28 @@ fun HomeScreen(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = when {
-                        scanProgress.isScanning -> "Scanning… ${scanProgress.scanned}/${scanProgress.total}"
-                        allSongs.isNotEmpty() -> "${allSongs.size} tracks in library"
-                        else -> "Your offline library"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = tokens.textMuted
-                )
+                if (scanProgress.isScanning) {
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "Scanning… ${scanProgress.scanned}/${scanProgress.total}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = tokens.textMuted
+                    )
+                }
             }
 
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                if (scanProgress.isScanning) {
-                    Box(
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(CircleShape)
-                            .background(tokens.iconCircleBg),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                            color = tokens.accent
-                        )
-                    }
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(CircleShape)
-                            .background(tokens.iconCircleBg)
-                            .pressableScale(pressedScale = 0.88f)
-                            .clickable(onClick = onRescan),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Refresh,
-                            contentDescription = "Rescan library",
-                            tint = tokens.textPrimary,
-                            modifier = Modifier.size(19.dp)
-                        )
-                    }
-                }
-
+                // Profile avatar opens Settings (with unread badge indicator if present)
                 Box(
                     modifier = Modifier
-                        .size(38.dp)
+                        .size(40.dp)
                         .clip(CircleShape)
-                        .background(tokens.iconCircleBg)
+                        .background(if (ytSignedIn) Color.Transparent else tokens.iconCircleBg)
                         .pressableScale(pressedScale = 0.88f)
                         .clickable(onClick = onOpenSettings),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Settings,
-                        contentDescription = "Settings",
-                        tint = tokens.textPrimary,
-                        modifier = Modifier.size(19.dp)
-                    )
-                    if (unreadBadgeCount > 0) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .padding(top = 5.dp, end = 5.dp)
-                                .size(9.dp)
-                                .clip(CircleShape)
-                                .background(Color(0xFFEF4444))
-                        )
-                    }
-                }
-
-                // Google / YouTube Music account avatar button (matching BitChord top-right header)
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(CircleShape)
-                        .background(if (ytSignedIn) Color.Transparent else Color(0xFFFF0033).copy(alpha = 0.16f))
-                        .pressableScale(pressedScale = 0.88f)
-                        .clickable(onClick = { if (ytSignedIn) onOpenSettings() else onOpenYtLogin() }),
                     contentAlignment = Alignment.Center
                 ) {
                     if (ytSignedIn && !ytAvatarUrl.isNullOrBlank()) {
@@ -264,73 +374,287 @@ fun HomeScreen(
                     } else {
                         Icon(
                             imageVector = Icons.Rounded.AccountCircle,
-                            contentDescription = if (ytSignedIn) "YouTube Music Account" else "Sign in with Google",
+                            contentDescription = "Profile & Settings",
                             tint = if (ytSignedIn) tokens.accent else tokens.textPrimary,
-                            modifier = Modifier.size(22.dp)
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                    if (unreadBadgeCount > 0) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(top = 3.dp, end = 3.dp)
+                                .size(9.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFFEF4444))
                         )
                     }
                 }
             }
         }
 
-        // Empty / permission state (still show YT Music online shelves, mixes & playlists if available!)
+        // Empty / loading / permission state (still show YT Music online shelves, mixes & playlists if available!)
         if (allSongs.isEmpty() && ytHomeShelves.isEmpty() && ytPlaylists.isEmpty() && ytMoods.isEmpty()) {
-            EmptyLibraryCard(
-                hasPermission = hasAudioPerm,
-                isScanning = scanProgress.isScanning,
-                onAction = {
-                    if (hasAudioPerm) onRescan() else PermissionUtils.openAppSettings(context)
-                }
-            )
+            if (isLoadingHomeFeed) {
+                HomeFeedLoadingPlaceholders()
+            } else {
+                EmptyLibraryCard(
+                    hasPermission = hasAudioPerm,
+                    isScanning = scanProgress.isScanning,
+                    onAction = {
+                        if (hasAudioPerm) onRescan() else PermissionUtils.openAppSettings(context)
+                    }
+                )
+            }
         } else {
             // Pinned Obsidian-style filter pills (All / Pinned / Recent / Lossless)
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                items(HomeFilter.entries) { filter ->
-                    val isSelected = selectedFilter == filter
-                    val bg by animateColorAsState(
-                        targetValue = if (isSelected) tokens.chipActiveBg else tokens.chipInactiveBg,
-                        animationSpec = tween(200),
-                        label = "home_chip_bg"
-                    )
-                    val fg by animateColorAsState(
-                        targetValue = if (isSelected) tokens.chipActiveFg else tokens.chipInactiveFg,
-                        animationSpec = tween(200),
-                        label = "home_chip_fg"
-                    )
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(bg)
-                            .border(
-                                width = 0.75.dp,
-                                color = if (isSelected) Color.Transparent else tokens.divider,
-                                shape = RoundedCornerShape(999.dp)
-                            )
-                            .pressableScale(pressedScale = 0.92f)
-                            .clickable { selectedFilter = filter }
-                            .padding(horizontal = 16.dp, vertical = 8.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = filter.label,
-                            style = MaterialTheme.typography.labelLarge,
-                            color = fg,
-                            maxLines = 1
+            if (!hideCategoryChips) {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(HomeFilter.entries, key = { it.name }) { filter ->
+                        val isSelected = selectedFilter == filter
+                        val bg by animateColorAsState(
+                            targetValue = if (isSelected) tokens.chipActiveBg else tokens.chipInactiveBg,
+                            animationSpec = tween(200),
+                            label = "home_chip_bg"
                         )
+                        val fg by animateColorAsState(
+                            targetValue = if (isSelected) tokens.chipActiveFg else tokens.chipInactiveFg,
+                            animationSpec = tween(200),
+                            label = "home_chip_fg"
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(bg)
+                                .border(
+                                    width = 0.75.dp,
+                                    color = if (isSelected) Color.Transparent else tokens.divider,
+                                    shape = RoundedCornerShape(999.dp)
+                                )
+                                .pressableScale(pressedScale = 0.92f)
+                                .clickable { selectedFilter = filter }
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = filter.label,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = fg,
+                                maxLines = 1
+                            )
+                        }
                     }
                 }
             }
 
+            val pullOffsetScale by animateFloatAsState(
+                targetValue = if (pullDownAccumPx > 0f) (pullDownAccumPx / 72f).coerceIn(0f, 1f) else 0f,
+                animationSpec = tween(90),
+                label = "home_pull_progress"
+            )
             LazyColumn(
                 state = listState,
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxWidth(),
+                    .fillMaxWidth()
+                    .nestedScroll(pullRevealNestedScroll)
+                    .graphicsLayer {
+                        if (pullOffsetScale > 0.01f && !playlistsRevealed) {
+                            translationY = pullOffsetScale * 18.dp.toPx()
+                        }
+                    },
                 contentPadding = PaddingValues(top = 4.dp, bottom = 156.dp)
             ) {
+        // Swipe-down revealed Playlists shelf (hidden until user swipes down at top of Home)
+        val filteredHomeYtPlaylists = ytPlaylists.filterNot { pl ->
+            val bid = pl.browseId.orEmpty().uppercase()
+            val pid = pl.id.uppercase()
+            val t = pl.title.trim().lowercase()
+            bid == "VLLM" || bid == "LM" || bid == "VLLD" || pid == "VLLM" || pid == "LM" ||
+                t == "liked music" || t == "liked songs" || t == "your likes"
+        }
+        val filteredLocalPlaylists = localPlaylists.filterNot { pl ->
+            val t = pl.name.trim().lowercase()
+            t == "liked songs" || t == "liked music" || t == "favorites" || t == "favourites"
+        }
+        val localPlaylistNames = filteredLocalPlaylists.map { it.name.trim().lowercase() }.toSet()
+        val dedupedYtPlaylists = filteredHomeYtPlaylists.filterNot {
+            it.title.trim().lowercase() in localPlaylistNames
+        }
+        if (selectedFilter == HomeFilter.ALL) {
+            item(key = "home_pull_playlists_shelf") {
+                AnimatedVisibility(
+                    visible = playlistsRevealed,
+                    enter = expandVertically(
+                        expandFrom = Alignment.Top,
+                        animationSpec = spring(
+                            dampingRatio = 0.84f,
+                            stiffness = Spring.StiffnessMediumLow
+                        )
+                    ) + fadeIn(animationSpec = tween(260)) + slideInVertically(
+                        animationSpec = spring(
+                            dampingRatio = 0.84f,
+                            stiffness = Spring.StiffnessMediumLow
+                        ),
+                        initialOffsetY = { -it / 3 }
+                    ),
+                    exit = shrinkVertically(
+                        shrinkTowards = Alignment.Top,
+                        animationSpec = tween(220)
+                    ) + fadeOut(animationSpec = tween(180)) + slideOutVertically(
+                        animationSpec = tween(220),
+                        targetOffsetY = { -it / 4 }
+                    )
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 8.dp, bottom = 6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Your Playlists",
+                                style = MaterialTheme.typography.titleLarge,
+                                color = tokens.textPrimary
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .background(tokens.surfaceElevated)
+                                    .pressableScale(pressedScale = 0.9f)
+                                    .clickable { playlistsRevealed = false },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.KeyboardArrowUp,
+                                    contentDescription = "Hide playlists",
+                                    tint = tokens.textSecondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 20.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            item(key = "home_liked_card") {
+                                Column(
+                                    modifier = Modifier
+                                        .width(126.dp)
+                                        .pressableScale(pressedScale = 0.94f)
+                                        .clickable { onOpenLiked() }
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .aspectRatio(1f)
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .background(Brush.linearGradient(listOf(Color(0xFF8B5CF6), Color(0xFFEC4899)))),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.ThumbUp,
+                                            contentDescription = "Liked Songs",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(44.dp)
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Text(
+                                        text = "Liked Songs",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = tokens.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "Favorites",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = tokens.textMuted,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                            items(filteredLocalPlaylists, key = { "home_local_pl_${it.id}" }) { pl ->
+                                Column(
+                                    modifier = Modifier
+                                        .width(126.dp)
+                                        .pressableScale(pressedScale = 0.94f)
+                                        .clickable { onOpenLocalPlaylist(pl) }
+                                ) {
+                                    AlbumArt(
+                                        artworkUri = pl.coverUri,
+                                        seed = pl.name,
+                                        shape = RoundedCornerShape(16.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .aspectRatio(1f)
+                                    )
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Text(
+                                        text = pl.name,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = tokens.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = if (pl.songCount > 0) "${pl.songCount} tracks" else "Playlist",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = tokens.textMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            items(dedupedYtPlaylists, key = { "home_yt_pl_${it.browseId ?: it.id}" }) { pl ->
+                                Column(
+                                    modifier = Modifier
+                                        .width(126.dp)
+                                        .pressableScale(pressedScale = 0.94f)
+                                        .clickable { onPlayYtItem(pl) }
+                                ) {
+                                    AlbumArt(
+                                        artworkUri = pl.artworkUrl,
+                                        seed = pl.title,
+                                        shape = RoundedCornerShape(16.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .aspectRatio(1f)
+                                    )
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Text(
+                                        text = pl.title,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = tokens.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = pl.subtitle.ifBlank { "Playlist" },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = tokens.textMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
 
         // 3-row Speed Dial with a prominent, easily reachable Random Song dial in the exact center
         if (showSpeedDial && selectedFilter == HomeFilter.ALL && speedDial.isNotEmpty()) {
@@ -460,79 +784,10 @@ fun HomeScreen(
             }
         }
 
-        // YouTube Music Account Shortcuts & Home Shelves + Mixes right at the top when on "All"
+        // YouTube Music Home Shelves + Mixes right at the top when on "All" (Playlists moved to swipe-down reveal above)
         if (selectedFilter == HomeFilter.ALL) {
-            if (ytSignedIn) {
-                val filteredHomeYtPlaylists = ytPlaylists.filterNot { pl ->
-                    val bid = pl.browseId.orEmpty().uppercase()
-                    val pid = pl.id.uppercase()
-                    val t = pl.title.trim().lowercase()
-                    bid == "VLLM" || bid == "LM" || bid == "VLLD" || pid == "VLLM" || pid == "LM" ||
-                        t == "liked music" || t == "liked songs" || t == "your likes"
-                }
-                item(key = "yt_lib_title") {
-                    SectionHeader(
-                        title = "YouTube Music",
-                        subtitle = "Synced from your Google account",
-                        modifier = Modifier.padding(top = 24.dp)
-                    )
-                }
-                item(key = "yt_lib_row") {
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = 20.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        item(key = "yt_liked_card") {
-                            Column(
-                                modifier = Modifier
-                                    .width(142.dp)
-                                    .pressableScale(pressedScale = 0.94f)
-                                    .clickable { onOpenYtLiked() }
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .aspectRatio(1f)
-                                        .clip(RoundedCornerShape(16.dp))
-                                        .background(Brush.linearGradient(listOf(Color(0xFF8B5CF6), Color(0xFFEC4899)))),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.ThumbUp,
-                                        contentDescription = "Liked Music",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(52.dp)
-                                    )
-                                }
-                                Spacer(modifier = Modifier.height(6.dp))
-                                Text("Liked Music", style = MaterialTheme.typography.titleSmall, color = tokens.textPrimary, maxLines = 1)
-                                Text("Auto playlist", style = MaterialTheme.typography.labelSmall, color = tokens.textMuted, maxLines = 1)
-                            }
-                        }
-                        items(filteredHomeYtPlaylists, key = { "yt_pl_${it.browseId ?: it.id}" }) { pl ->
-                            Column(
-                                modifier = Modifier
-                                    .width(142.dp)
-                                    .pressableScale(pressedScale = 0.94f)
-                                    .clickable { onPlayYtItem(pl) }
-                            ) {
-                                AlbumArt(
-                                    artworkUri = pl.artworkUrl,
-                                    seed = pl.title,
-                                    shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.fillMaxWidth().aspectRatio(1f)
-                                )
-                                Spacer(modifier = Modifier.height(6.dp))
-                                Text(pl.title, style = MaterialTheme.typography.titleSmall, color = tokens.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(pl.subtitle.ifBlank { "Playlist" }, style = MaterialTheme.typography.labelSmall, color = tokens.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (ytHomeShelves.isNotEmpty()) {
-                ytHomeShelves.forEachIndexed { shelfIdx, shelf ->
+            if (filteredYtShelves.isNotEmpty()) {
+                filteredYtShelves.forEachIndexed { shelfIdx, shelf ->
                     item(key = "yt_shelf_hdr_$shelfIdx") {
                         SectionHeader(
                             title = shelf.title,
@@ -546,7 +801,7 @@ fun HomeScreen(
                                 contentPadding = PaddingValues(horizontal = 20.dp),
                                 horizontalArrangement = Arrangement.spacedBy(16.dp)
                             ) {
-                                items(columns.size) { colIdx ->
+                                items(columns.size, key = { "yt_col_${shelfIdx}_$it" }) { colIdx ->
                                     Column(
                                         modifier = Modifier.width(304.dp),
                                         verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -570,6 +825,7 @@ fun HomeScreen(
                                                     artworkUri = item.artworkUrl,
                                                     seed = item.title,
                                                     shape = RoundedCornerShape(9.dp),
+                                                    maxSizePx = 192,
                                                     modifier = Modifier.size(50.dp)
                                                 )
                                                 Spacer(modifier = Modifier.width(12.dp))
@@ -577,7 +833,6 @@ fun HomeScreen(
                                                     Text(
                                                         text = item.title,
                                                         style = MaterialTheme.typography.titleSmall,
-                                                        fontWeight = FontWeight.SemiBold,
                                                         color = tokens.textPrimary,
                                                         maxLines = 1,
                                                         overflow = TextOverflow.Ellipsis
@@ -637,7 +892,7 @@ fun HomeScreen(
                         }
                     }
 
-                    if (shelfIdx == 0 && ytMoods.isNotEmpty()) {
+                    if (shelfIdx == 0 && ytMoods.isNotEmpty() && !hideFindYourMood && sectionAllowed("FIND_YOUR_MOOD")) {
                         item(key = "find_your_mood_hdr") {
                             Row(
                                 modifier = Modifier
@@ -708,7 +963,7 @@ fun HomeScreen(
                         }
                     }
                 }
-            } else if (ytMoods.isNotEmpty()) {
+            } else if (ytMoods.isNotEmpty() && !hideFindYourMood && sectionAllowed("FIND_YOUR_MOOD")) {
                 item(key = "find_your_mood_hdr_fallback") {
                     Row(
                         modifier = Modifier
@@ -762,7 +1017,9 @@ fun HomeScreen(
         }
 
         // Local & Downloaded Quick Picks section (still respects filter chips Pinned / Recent / Lossless)
-        if (allSongs.isNotEmpty() || selectedFilter != HomeFilter.ALL) {
+        val showLocalQuickPicks = (allSongs.isNotEmpty() || selectedFilter != HomeFilter.ALL) &&
+            (selectedFilter != HomeFilter.ALL || (!hideTopPicks && sectionAllowed("TOP_PICKS")))
+        if (showLocalQuickPicks) {
             item(key = "quick_picks_header") {
                 val sectionTitle = when (selectedFilter) {
                     HomeFilter.ALL -> "Quick Picks"
@@ -801,7 +1058,8 @@ fun HomeScreen(
                     QuickPickRow(
                         song = song,
                         onClick = { onPlaySong(song, filteredQuickPicks) },
-                        onLongClick = onSongMore?.let { handler -> { haptics.tick(); handler(song) } }
+                        onLongClick = onSongMore?.let { handler -> { haptics.tick(); handler(song) } },
+                        modifier = Modifier.animateItem()
                     )
                 }
             }
@@ -809,7 +1067,7 @@ fun HomeScreen(
 
         if (selectedFilter == HomeFilter.ALL) {
             // Listen Again (Recently Played)
-            if (recentlyPlayed.isNotEmpty()) {
+            if (recentlyPlayed.isNotEmpty() && !hideRecents && sectionAllowed("LISTEN_AGAIN")) {
                 item(key = "recent_played_title") {
                     SectionHeader(
                         title = "Listen Again",
@@ -834,7 +1092,7 @@ fun HomeScreen(
             }
 
             // Mixes for You
-            if (mixes.isNotEmpty()) {
+            if (mixes.isNotEmpty() && sectionAllowed("SONG_MIXES")) {
                 item(key = "mixes_title") {
                     SectionHeader(
                         title = "Your Mixes",
@@ -900,7 +1158,7 @@ fun HomeScreen(
             }
 
             // Recently Added
-            if (recentlyAdded.isNotEmpty()) {
+            if (recentlyAdded.isNotEmpty() && !hideRecents && sectionAllowed("RECENTS")) {
                 item(key = "recent_added_title") {
                     SectionHeader(
                         title = "Recently Added",
@@ -1011,7 +1269,6 @@ private fun MinimalSpeedDialTile(
         Text(
             text = song.title,
             style = MaterialTheme.typography.labelLarge,
-            fontWeight = FontWeight.SemiBold,
             color = tokens.textPrimary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
@@ -1069,7 +1326,6 @@ private fun RandomSpeedDialTile(
         Text(
             text = "Random",
             style = MaterialTheme.typography.labelLarge,
-            fontWeight = FontWeight.SemiBold,
             color = tokens.textPrimary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
@@ -1082,11 +1338,12 @@ private fun RandomSpeedDialTile(
 private fun QuickPickRow(
     song: Song,
     onClick: () -> Unit,
-    onLongClick: (() -> Unit)? = null
+    onLongClick: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
 ) {
     val tokens = NivakThemeTokens.colors
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .pressableScale(pressedScale = 0.97f)
             .combinedClickable(
@@ -1101,6 +1358,7 @@ private fun QuickPickRow(
             seed = "${song.title}-${song.artist}",
             shape = RoundedCornerShape(10.dp),
             iconSize = 20.dp,
+            maxSizePx = 192,
             modifier = Modifier.size(50.dp)
         )
         Spacer(modifier = Modifier.width(13.dp))
@@ -1197,10 +1455,12 @@ private fun MinimalMixCard(
             seed = mix.title,
             shape = RoundedCornerShape(10.dp),
             iconSize = 22.dp,
+            maxSizePx = 220,
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .padding(12.dp)
                 .size(60.dp)
+                .appSharedElement("cover_mix_${mix.id}")
         )
         Column(
             modifier = Modifier
@@ -1223,6 +1483,86 @@ private fun MinimalMixCard(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+        }
+    }
+}
+
+@Composable
+private fun HomeFeedLoadingPlaceholders() {
+    val tokens = NivakThemeTokens.colors
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 20.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .width(150.dp)
+                .height(22.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(tokens.surfaceElevated)
+        )
+        repeat(4) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(50.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(tokens.surfaceElevated)
+                )
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(0.62f)
+                            .height(14.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(tokens.surfaceElevated)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(0.42f)
+                            .height(11.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(tokens.surfaceHighest)
+                    )
+                }
+            }
+        }
+        Box(
+            modifier = Modifier
+                .padding(top = 6.dp)
+                .width(136.dp)
+                .height(20.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(tokens.surfaceElevated)
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            repeat(3) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(1f)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(tokens.surfaceElevated)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(0.75f)
+                            .height(12.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(tokens.surfaceElevated)
+                    )
+                }
+            }
         }
     }
 }

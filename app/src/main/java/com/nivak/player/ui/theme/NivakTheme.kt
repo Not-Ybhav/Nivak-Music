@@ -22,9 +22,12 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
+import com.nivak.player.R
 import com.nivak.player.domain.model.AppThemeMode
 import com.nivak.player.domain.model.ColorProfile
 
@@ -137,19 +140,26 @@ private fun lightFriendlyAccent(profile: ColorProfile): Color = when (profile) {
 private fun contrastingOnColor(bg: Color): Color =
     if (bg.luminance() > 0.52f) Color(0xFF0B0B0F) else Color(0xFFFFFFFF)
 
+val SfProFamily = FontFamily(
+    Font(R.font.sf_pro_regular, FontWeight.Normal),
+    Font(R.font.sf_pro_medium, FontWeight.Medium),
+    Font(R.font.sf_pro_semibold, FontWeight.SemiBold),
+    Font(R.font.sf_pro_bold, FontWeight.Bold)
+)
+
 private val NivakTypography = Typography(
-    displaySmall = TextStyle(fontSize = 31.sp, lineHeight = 37.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.7).sp),
-    headlineMedium = TextStyle(fontSize = 25.sp, lineHeight = 31.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp),
-    headlineSmall = TextStyle(fontSize = 20.sp, lineHeight = 26.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.3).sp),
-    titleLarge = TextStyle(fontSize = 18.sp, lineHeight = 24.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.25).sp),
-    titleMedium = TextStyle(fontSize = 15.5.sp, lineHeight = 21.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.15).sp),
-    titleSmall = TextStyle(fontSize = 14.sp, lineHeight = 19.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.05).sp),
-    bodyLarge = TextStyle(fontSize = 15.sp, lineHeight = 22.sp, fontWeight = FontWeight.Normal),
-    bodyMedium = TextStyle(fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.Normal),
-    bodySmall = TextStyle(fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Normal),
-    labelLarge = TextStyle(fontSize = 13.sp, lineHeight = 17.sp, fontWeight = FontWeight.SemiBold),
-    labelMedium = TextStyle(fontSize = 11.sp, lineHeight = 14.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.25.sp),
-    labelSmall = TextStyle(fontSize = 10.sp, lineHeight = 12.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.35.sp)
+    displaySmall = TextStyle(fontFamily = SfProFamily, fontSize = 34.sp, lineHeight = 40.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.75).sp),
+    headlineMedium = TextStyle(fontFamily = SfProFamily, fontSize = 28.sp, lineHeight = 34.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.55).sp),
+    headlineSmall = TextStyle(fontFamily = SfProFamily, fontSize = 23.sp, lineHeight = 29.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.35).sp),
+    titleLarge = TextStyle(fontFamily = SfProFamily, fontSize = 21.sp, lineHeight = 27.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.3).sp),
+    titleMedium = TextStyle(fontFamily = SfProFamily, fontSize = 15.5.sp, lineHeight = 21.sp, fontWeight = FontWeight.Normal, letterSpacing = (-0.1).sp),
+    titleSmall = TextStyle(fontFamily = SfProFamily, fontSize = 14.sp, lineHeight = 19.sp, fontWeight = FontWeight.Normal, letterSpacing = 0.sp),
+    bodyLarge = TextStyle(fontFamily = SfProFamily, fontSize = 15.sp, lineHeight = 22.sp, fontWeight = FontWeight.Normal),
+    bodyMedium = TextStyle(fontFamily = SfProFamily, fontSize = 13.5.sp, lineHeight = 18.sp, fontWeight = FontWeight.Normal),
+    bodySmall = TextStyle(fontFamily = SfProFamily, fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Normal),
+    labelLarge = TextStyle(fontFamily = SfProFamily, fontSize = 13.sp, lineHeight = 17.sp, fontWeight = FontWeight.Normal),
+    labelMedium = TextStyle(fontFamily = SfProFamily, fontSize = 11.sp, lineHeight = 14.sp, fontWeight = FontWeight.Normal, letterSpacing = 0.2.sp),
+    labelSmall = TextStyle(fontFamily = SfProFamily, fontSize = 10.sp, lineHeight = 12.sp, fontWeight = FontWeight.Normal, letterSpacing = 0.25.sp)
 )
 
 @Composable
@@ -158,6 +168,7 @@ fun NivakTheme(
     colorProfile: ColorProfile = ColorProfile.CHROME,
     dynamicColor: Boolean = false,
     hapticsEnabled: Boolean = true,
+    reducedEffects: Boolean = false,
     content: @Composable () -> Unit
 ) {
     val isDark = when (themeMode) {
@@ -333,8 +344,11 @@ fun NivakTheme(
         }
     }
 
+    val prefersReducedMotion = rememberPrefersReducedMotion(reducedEffects)
+
     CompositionLocalProvider(
         LocalHapticsEnabled provides hapticsEnabled,
+        LocalPrefersReducedMotion provides prefersReducedMotion,
         LocalNivakColors provides nivakColors
     ) {
         MaterialTheme(

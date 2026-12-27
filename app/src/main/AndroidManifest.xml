@@ -50,6 +50,7 @@
         android:name=".NivakApplication"
         android:allowBackup="true"
         android:dataExtractionRules="@xml/data_extraction_rules"
+        android:enableOnBackInvokedCallback="true"
         android:fullBackupContent="@xml/backup_rules"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
@@ -115,6 +116,116 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths" />
         </provider>
+
+        <!-- Responsive Nivak Home Screen Widgets (Jetpack Glance) -->
+        <receiver
+            android:name=".widget.NivakAlbumArtWidgetReceiver"
+            android:exported="true"
+            android:label="@string/widget_label_album_art">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_album_art_info" />
+        </receiver>
+        <receiver
+            android:name=".widget.NivakMiniPlayerWidgetReceiver"
+            android:exported="true"
+            android:label="@string/widget_label_mini_player">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_mini_player_info" />
+        </receiver>
+        <receiver
+            android:name=".widget.NivakMusicBarWidgetReceiver"
+            android:exported="true"
+            android:label="@string/widget_label_music_bar">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_music_bar_info" />
+        </receiver>
+        <receiver
+            android:name=".widget.NivakPlaybackCapsuleWidgetReceiver"
+            android:exported="true"
+            android:label="@string/widget_label_capsule">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_playback_capsule_info" />
+        </receiver>
+        <receiver
+            android:name=".widget.NivakPlaybackCommandWidgetReceiver"
+            android:exported="true"
+            android:label="@string/widget_label_command">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_playback_command_info" />
+        </receiver>
+        <receiver
+            android:name=".widget.NivakPlaybackDeckWidgetReceiver"
+            android:exported="true"
+            android:label="@string/widget_label_deck">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_playback_deck_info" />
+        </receiver>
+        <receiver
+            android:name=".widget.NivakPlaybackSpotlightWidgetReceiver"
+            android:exported="true"
+            android:label="@string/widget_label_spotlight">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_playback_spotlight_info" />
+        </receiver>
+        <receiver
+            android:name=".widget.NivakNowPlayingCardWidgetReceiver"
+            android:exported="true"
+            android:label="@string/widget_label_now_playing_card">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_now_playing_card_info" />
+        </receiver>
+        <receiver
+            android:name=".widget.NivakArtworkNowPlayingWidgetReceiver"
+            android:exported="true"
+            android:label="@string/widget_label_artwork_split">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_artwork_now_playing_info" />
+        </receiver>
+        <receiver
+            android:name=".widget.NivakRecentlyPlayedWidgetReceiver"
+            android:exported="true"
+            android:label="@string/widget_label_recent">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_recently_played_info" />
+        </receiver>
+        <receiver
+            android:name=".widget.NivakUpNextWidgetReceiver"
+            android:exported="true"
+            android:label="@string/widget_label_up_next">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_up_next_info" />
+        </receiver>
+        <receiver
+            android:name=".widget.NivakInsightsWidgetReceiver"
+            android:exported="true"
+            android:label="@string/widget_label_insights">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_listening_insights_info" />
+        </receiver>
 
     </application>
 

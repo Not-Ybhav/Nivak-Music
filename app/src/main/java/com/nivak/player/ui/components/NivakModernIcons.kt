@@ -1,6 +1,7 @@
 package com.nivak.player.ui.components
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -285,6 +286,57 @@ object NivakModernIcons {
                 moveTo(20.4f, 12.0f)
                 lineTo(12.6f, 6.8f)
                 verticalLineTo(17.2f)
+                close()
+            }
+        }.build()
+    }
+
+    /** Crisp monochrome Spotify mark tinted dynamically in the app's active color scheme. */
+    val Spotify: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "ModernSpotify",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(
+                fill = SolidColor(Color.Black),
+                pathFillType = PathFillType.EvenOdd
+            ) {
+                // Outer disc
+                moveTo(12.0f, 2.0f)
+                curveTo(6.477f, 2.0f, 2.0f, 6.477f, 2.0f, 12.0f)
+                curveTo(2.0f, 17.523f, 6.477f, 22.0f, 12.0f, 22.0f)
+                curveTo(17.523f, 22.0f, 22.0f, 17.523f, 22.0f, 12.0f)
+                curveTo(22.0f, 6.477f, 17.523f, 2.0f, 12.0f, 2.0f)
+                close()
+                // Upper wave cutout
+                moveTo(16.62f, 9.65f)
+                curveTo(13.85f, 8.01f, 9.25f, 7.86f, 6.62f, 8.66f)
+                curveTo(6.18f, 8.79f, 5.72f, 8.54f, 5.59f, 8.11f)
+                curveTo(5.46f, 7.67f, 5.71f, 7.21f, 6.14f, 7.08f)
+                curveTo(9.18f, 6.16f, 14.27f, 6.33f, 17.45f, 8.22f)
+                curveTo(17.84f, 8.45f, 17.97f, 8.95f, 17.74f, 9.34f)
+                curveTo(17.51f, 9.73f, 17.01f, 9.87f, 16.62f, 9.65f)
+                close()
+                // Middle wave cutout
+                moveTo(15.69f, 12.42f)
+                curveTo(13.34f, 10.97f, 9.74f, 10.55f, 7.21f, 11.32f)
+                curveTo(6.84f, 11.43f, 6.45f, 11.22f, 6.34f, 10.86f)
+                curveTo(6.23f, 10.49f, 6.44f, 10.10f, 6.80f, 9.99f)
+                curveTo(9.69f, 9.11f, 13.66f, 9.58f, 16.37f, 11.25f)
+                curveTo(16.70f, 11.45f, 16.80f, 11.88f, 16.60f, 12.21f)
+                curveTo(16.40f, 12.54f, 15.97f, 12.64f, 15.69f, 12.42f)
+                close()
+                // Lower wave cutout
+                moveTo(14.79f, 15.05f)
+                curveTo(12.82f, 13.85f, 10.34f, 13.57f, 7.42f, 14.24f)
+                curveTo(7.10f, 14.31f, 6.79f, 14.11f, 6.72f, 13.79f)
+                curveTo(6.65f, 13.47f, 6.85f, 13.16f, 7.17f, 13.09f)
+                curveTo(10.37f, 12.36f, 13.14f, 12.68f, 15.35f, 14.03f)
+                curveTo(15.63f, 14.20f, 15.72f, 14.57f, 15.55f, 14.85f)
+                curveTo(15.38f, 15.13f, 15.01f, 15.22f, 14.79f, 15.05f)
                 close()
             }
         }.build()

@@ -3,6 +3,8 @@ package com.nivak.player.data.addons
 import android.content.ContentValues
 import android.content.Context
 import android.media.MediaScannerConnection
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -10,6 +12,8 @@ import android.provider.MediaStore
 import androidx.documentfile.provider.DocumentFile
 import com.nivak.player.data.preferences.SettingsDataStore
 import com.nivak.player.data.repository.MusicRepository
+import com.nivak.player.data.repository.PlaylistRepository
+import com.nivak.player.domain.model.DownloadQualityOption
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -55,7 +59,8 @@ class AddonDownloadManager @Inject constructor(
     private val addonRepository: AddonRepository,
     private val audioMetadataTagger: AudioMetadataTagger,
     private val settingsDataStore: SettingsDataStore,
-    private val musicRepository: MusicRepository
+    private val musicRepository: MusicRepository,
+    private val playlistRepository: PlaylistRepository
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val semaphore = Semaphore(2)
@@ -64,7 +69,7 @@ class AddonDownloadManager @Inject constructor(
     private val _tasks = MutableStateFlow<List<AddonDownloadTask>>(emptyList())
     val tasks: StateFlow<List<AddonDownloadTask>> = _tasks.asStateFlow()
 
-    fun enqueueTrack(track: AddonSearchTrack) {
+    fun enqueueTrack(track: AddonSearchTrack, targetPlaylistId: Long? = null) {
         val songKey = BitChordParser.encodeSongRef(track.addonId, track.trackId)
         val existing = _tasks.value.firstOrNull {
             it.songKey == songKey && (it.status == AddonDownloadStatus.QUEUED || it.status == AddonDownloadStatus.DOWNLOADING)
@@ -85,7 +90,7 @@ class AddonDownloadManager @Inject constructor(
             formatLabel = track.qualityBadge.ifBlank { "Highest Quality" }
         )
         _tasks.update { listOf(task) + it }
-        launchTask(task, track)
+        launchTask(task, track, targetPlaylistId)
     }
 
     fun cancelTask(taskId: String) {
@@ -108,7 +113,7 @@ class AddonDownloadManager @Inject constructor(
         updateTask(taskId) {
             it.copy(status = AddonDownloadStatus.QUEUED, statusNote = "", bytesDownloaded = 0L, errorMessage = null)
         }
-        launchTask(existing, track)
+        launchTask(existing, track, null)
     }
 
     fun clearFinished() {
@@ -117,19 +122,44 @@ class AddonDownloadManager @Inject constructor(
         }
     }
 
-    private fun launchTask(task: AddonDownloadTask, track: AddonSearchTrack) {
+    private fun isWifiConnected(): Boolean {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return true
+        val net = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(net) ?: return false
+        return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ||
+            !cm.isActiveNetworkMetered
+    }
+
+    private fun launchTask(task: AddonDownloadTask, track: AddonSearchTrack, targetPlaylistId: Long? = null) {
         val job = scope.launch {
             semaphore.withPermit {
                 try {
-                    updateTask(task.id) {
-                        it.copy(status = AddonDownloadStatus.DOWNLOADING, statusNote = "Finding highest quality file…", errorMessage = null)
-                    }
                     val settings = settingsDataStore.settings.first()
-                    val candidates = addonClient.resolveDownloadCandidates(
+                    if (settings.downloadOverWifiOnly && !isWifiConnected()) {
+                        error("Wi-Fi only downloads enabled in Settings → Downloads")
+                    }
+                    updateTask(task.id) {
+                        it.copy(status = AddonDownloadStatus.DOWNLOADING, statusNote = "Finding best stream for ${settings.downloadQuality.displayName}…", errorMessage = null)
+                    }
+                    val rawCandidates = addonClient.resolveDownloadCandidates(
                         orderedAddons = addonRepository.addons.value,
                         track = track,
                         toleranceSec = settings.addonTrackLengthToleranceSec
                     )
+                    val candidates = when (settings.downloadQuality) {
+                        DownloadQualityOption.LOSSLESS -> rawCandidates
+                        DownloadQualityOption.HIGH -> {
+                            val nonHiResLossy = rawCandidates.filter { !it.second.isLossless }
+                            if (nonHiResLossy.isNotEmpty()) nonHiResLossy + rawCandidates.filter { it.second.isLossless } else rawCandidates
+                        }
+                        DownloadQualityOption.NORMAL -> {
+                            rawCandidates.sortedWith(
+                                compareBy<Pair<AddonSearchTrack, AddonResolvedStream>> { it.second.isLossless }
+                                    .thenBy { (it.second.bitrateKbps ?: 256).let { br -> if (br <= 0) 256 else br } }
+                            )
+                        }
+                    }
                     if (candidates.isEmpty()) {
                         error("No enabled download source found a matching track for \"${track.title}\".")
                     }
@@ -218,7 +248,22 @@ class AddonDownloadManager @Inject constructor(
                             totalBytes = if (it.totalBytes > 0L) it.totalBytes else it.bytesDownloaded
                         )
                     }
-                    runCatching { musicRepository.scanLibrary(forceFullRescan = false) }
+                    runCatching {
+                        musicRepository.scanLibrary(forceFullRescan = false)
+                        if (targetPlaylistId != null) {
+                            val titleKey = track.title.trim().lowercase()
+                            val artistKey = track.artist.trim().lowercase()
+                            val matchedSong = musicRepository.allSongs.first().firstOrNull { s ->
+                                s.title.trim().lowercase() == titleKey &&
+                                    (artistKey.isBlank() || s.artist.trim().lowercase().contains(artistKey) || artistKey.contains(s.artist.trim().lowercase()))
+                            } ?: musicRepository.allSongs.first().firstOrNull { s ->
+                                finalPath.isNotBlank() && s.filePath.endsWith(finalPath.substringAfterLast('/'), ignoreCase = true)
+                            }
+                            if (matchedSong != null) {
+                                playlistRepository.addSongToPlaylist(targetPlaylistId, matchedSong.id)
+                            }
+                        }
+                    }
                 } catch (_: CancellationException) {
                     updateTask(task.id) { it.copy(status = AddonDownloadStatus.CANCELLED, statusNote = "") }
                 } catch (e: Throwable) {
@@ -497,12 +542,13 @@ class AddonDownloadManager @Inject constructor(
         mime: String
     ): String {
         updateTask(task.id) { it.copy(statusNote = "Embedding artwork & lyrics…") }
+        val resolvedCover = track.artworkUrl?.takeIf { it.isNotBlank() } ?: task.artworkUrl?.takeIf { it.isNotBlank() }
         val tagMeta = AudioTagMetadata(
             title = track.title.ifBlank { task.title },
             artist = track.artist.ifBlank { task.artist },
             album = track.album.ifBlank { task.album },
             albumArtist = track.artist.ifBlank { task.artist },
-            coverUrl = track.artworkUrl ?: task.artworkUrl,
+            coverUrl = resolvedCover,
             durationMs = if (track.durationMs > 0L) track.durationMs else task.durationMs
         )
         val lyricsLrc = audioMetadataTagger.embedMetadataAndFetchLyrics(audioFile, tagMeta)
@@ -525,27 +571,23 @@ class AddonDownloadManager @Inject constructor(
         writer: (OutputStream) -> Unit
     ): String = withContext(Dispatchers.IO) {
         val settings = settingsDataStore.settings.first()
-        val artistFolder = BitChordParser.sanitizeFileSegment(meta.artist, "Unknown Artist")
-        val albumFolder = BitChordParser.sanitizeFileSegment(meta.album.ifBlank { "Singles" }, "Singles")
-        val baseName = BitChordParser.sanitizeFileSegment(meta.title, "Track")
+        val safeArtist = BitChordParser.sanitizeFileSegment(meta.artist, "Unknown Artist")
+        val safeTitle = BitChordParser.sanitizeFileSegment(meta.title, "Track")
+        val baseName = if (safeArtist.equals("Unknown Artist", ignoreCase = true)) safeTitle else "$safeArtist - $safeTitle"
         val finalFileName = "$baseName.$ext"
         val sidecarLrcName = "$baseName.lrc"
 
-        // Try user's custom SAF folder first; fall back cleanly to Music/NivakDownloads if SAF fails
+        // Save flat directly inside user's custom SAF root (NO per-song / artist / addon nested folders!)
         val customTreeUri = settings.addonDownloadDirUri.takeIf { it.isNotBlank() }?.let { Uri.parse(it) }
         if (customTreeUri != null) {
             val safSaved = runCatching {
                 val root = DocumentFile.fromTreeUri(context, customTreeUri) ?: error("Folder inaccessible")
                 if (!root.canWrite()) error("No write permission for selected folder")
-                val artistDir = root.findFile(artistFolder)?.takeIf { it.isDirectory }
-                    ?: root.createDirectory(artistFolder) ?: root
-                val targetDir = artistDir.findFile(albumFolder)?.takeIf { it.isDirectory }
-                    ?: artistDir.createDirectory(albumFolder) ?: artistDir
-                targetDir.findFile(finalFileName)?.delete()
-                targetDir.findFile("$finalFileName.$ext")?.delete()
-                // Use octet-stream if passing explicit extension so Android doesn't append a duplicate ".flac.flac"
-                val doc = targetDir.createFile("application/octet-stream", finalFileName)
-                    ?: targetDir.createFile(mime, baseName)
+                root.findFile(finalFileName)?.delete()
+                root.findFile("$finalFileName.$ext")?.delete()
+                // Use octet-stream when passing explicit extension so Android doesn't append duplicate ".flac.flac"
+                val doc = root.createFile("application/octet-stream", finalFileName)
+                    ?: root.createFile(mime, baseName)
                     ?: error("Could not create file in selected folder.")
                 try {
                     context.contentResolver.openOutputStream(doc.uri)?.use(writer)
@@ -556,8 +598,8 @@ class AddonDownloadManager @Inject constructor(
                 }
                 if (!lyricsLrc.isNullOrBlank()) {
                     runCatching {
-                        targetDir.findFile(sidecarLrcName)?.delete()
-                        val lrcDoc = targetDir.createFile("application/octet-stream", sidecarLrcName)
+                        root.findFile(sidecarLrcName)?.delete()
+                        val lrcDoc = root.createFile("application/octet-stream", sidecarLrcName)
                         if (lrcDoc != null) {
                             context.contentResolver.openOutputStream(lrcDoc.uri)?.use { out ->
                                 out.write(lyricsLrc.toByteArray(Charsets.UTF_8))
@@ -565,13 +607,13 @@ class AddonDownloadManager @Inject constructor(
                         }
                     }
                 }
-                "${settings.addonDownloadDirLabel.ifBlank { "Custom Folder" }}/$artistFolder/$albumFolder/$finalFileName"
+                "${settings.addonDownloadDirLabel.ifBlank { "Custom Folder" }}/$finalFileName"
             }.getOrNull()
             if (safSaved != null) return@withContext safSaved
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val relPath = "${Environment.DIRECTORY_MUSIC}/NivakDownloads/$artistFolder/$albumFolder"
+            val relPath = "${Environment.DIRECTORY_MUSIC}/NivakDownloads"
             val uniqueName = "$baseName.$ext"
             val cv = ContentValues().apply {
                 put(MediaStore.Audio.Media.DISPLAY_NAME, uniqueName)
@@ -613,7 +655,7 @@ class AddonDownloadManager @Inject constructor(
             @Suppress("DEPRECATION")
             val baseDir = File(
                 Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC),
-                "NivakDownloads/$artistFolder/$albumFolder"
+                "NivakDownloads"
             ).apply { mkdirs() }
             val dest = File(baseDir, finalFileName)
             try {

@@ -3,6 +3,8 @@ package com.nivak.player.player
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Bundle
@@ -46,8 +48,11 @@ import com.nivak.player.data.streaming.TdLibManager
 import com.nivak.player.data.repository.MusicRepository
 import com.nivak.player.domain.model.AppSettings
 import com.nivak.player.domain.model.AudioPipelineTelemetry
+import com.nivak.player.domain.model.OutputPrecisionMode
 import com.nivak.player.domain.model.RepeatModeState
 import com.nivak.player.domain.model.Song
+import com.nivak.player.player.audio.NivakLoudnessAudioProcessor
+import com.nivak.player.player.audio.NivakSpatialAudioProcessor
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -75,8 +80,12 @@ class MusicService : MediaSessionService() {
     @Inject lateinit var audioPipelineStateHolder: AudioPipelineStateHolder
     @Inject lateinit var onlineStreamPrefetcher: com.nivak.player.data.addons.OnlineStreamPrefetcher
     @Inject lateinit var sourceManager: com.nivak.player.data.sources.SourceManager
+    @Inject lateinit var ytMusicClient: com.nivak.player.data.ytmusic.YtMusicClient
+    @Inject lateinit var widgetUpdater: com.nivak.player.widget.NivakWidgetUpdater
 
     private val playerPipelineSnapshots = java.util.IdentityHashMap<ExoPlayer, AudioPipelineTelemetry>()
+    private val playerSpatialProcessors = java.util.IdentityHashMap<ExoPlayer, NivakSpatialAudioProcessor>()
+    private val playerLoudnessProcessors = java.util.IdentityHashMap<ExoPlayer, NivakLoudnessAudioProcessor>()
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var mediaSession: MediaSession? = null
@@ -88,8 +97,15 @@ class MusicService : MediaSessionService() {
     private var currentSettings: AppSettings = AppSettings()
     private var autoMixMonitorJob: Job? = null
     private var crossfadeJob: Job? = null
+    private var smartBufferJob: Job? = null
     private var audioManager: AudioManager? = null
     private var audioModeChangedListener: Any? = null
+    private var audioDeviceCallback: AudioDeviceCallback? = null
+    private val connectedBluetoothSinks = HashSet<Int>()
+    @Volatile private var isPhoneSpeakerRoute: Boolean = true
+    @Volatile private var hasUsbDacConnected: Boolean = false
+    @Volatile private var manuallyPaused: Boolean = false
+    private var configuredFloatOutput: Boolean = false
     private var isCrossfading = false
     private var isUpgradingStreamSwap = false
     private var qualityUpgradeSwapJob: Job? = null
@@ -207,11 +223,14 @@ class MusicService : MediaSessionService() {
             if (!isCrossfading && !isUpgradingStreamSwap) {
                 clearStandby()
             }
+            playerLoudnessProcessors[activePlayer]?.resetForNewTrack(mediaItem?.mediaId)
+            smartBufferJob?.cancel()
             if (mediaItem == null) {
                 playerPipelineSnapshots[activePlayer] = AudioPipelineTelemetry(audioSessionId = activePlayer.audioSessionId.coerceAtLeast(0))
                 audioPipelineStateHolder.resetTrackTelemetry(keepSessionId = true)
             } else {
                 ensureTelemetryPopulated(activePlayer)
+                maybeSmartBufferCurrentTrack(mediaItem)
             }
         }
     }
@@ -238,14 +257,23 @@ class MusicService : MediaSessionService() {
 
         audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         registerCallStateMonitor()
+        refreshAudioRouteFlagsOnly()
 
-        activePlayer = buildExoPlayer(handleAudioFocus = true)
-        standbyPlayer = buildExoPlayer(handleAudioFocus = false)
+        val initialSettings = runCatching { kotlinx.coroutines.runBlocking { settingsDataStore.settings.first() } }.getOrDefault(AppSettings())
+        currentSettings = initialSettings
+        configuredFloatOutput = shouldEnableFloatForSettings(initialSettings)
+        audioPipelineStateHolder.updateFloatOutputConfigured(configuredFloatOutput)
+
+        activePlayer = buildExoPlayer(handleAudioFocus = true, enableFloat = configuredFloatOutput)
+        standbyPlayer = buildExoPlayer(handleAudioFocus = false, enableFloat = configuredFloatOutput)
 
         activePlayer.addListener(activeListener)
         standbyPlayer.addListener(standbyListener)
         attachPipelineAnalytics(activePlayer)
         attachPipelineAnalytics(standbyPlayer)
+
+        applyAudioSettingsToPlayers(initialSettings)
+        registerAudioDeviceMonitor()
 
         val notificationProvider = DefaultMediaNotificationProvider.Builder(this)
             .setChannelId(NivakApplication.PLAYBACK_CHANNEL_ID)
@@ -275,6 +303,11 @@ class MusicService : MediaSessionService() {
                 val shouldPauseAtEnd = !settings.gaplessPlayback && !settings.autoMixEnabled && settings.crossfadeSeconds == 0
                 activePlayer.pauseAtEndOfMediaItems = shouldPauseAtEnd
                 standbyPlayer.pauseAtEndOfMediaItems = shouldPauseAtEnd
+                applyAudioSettingsToPlayers(settings)
+                val wantFloat = shouldEnableFloatForSettings(settings)
+                if (wantFloat != configuredFloatOutput) {
+                    rebuildPlayersForOutputConfig(wantFloat, settings)
+                }
                 if (activePlayer.audioSessionId > 0) {
                     attachEq(activePlayer.audioSessionId)
                 }
@@ -286,14 +319,7 @@ class MusicService : MediaSessionService() {
 
         serviceScope.launch {
             audioPipelineStateHolder.preferredOutputDeviceId.collect { devId ->
-                val deviceInfo = if (devId == null) null else {
-                    runCatching {
-                        val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-                        am?.getDevices(AudioManager.GET_DEVICES_OUTPUTS)?.firstOrNull { it.id == devId }
-                    }.getOrNull()
-                }
-                runCatching { activePlayer.setPreferredAudioDevice(deviceInfo) }
-                runCatching { standbyPlayer.setPreferredAudioDevice(deviceInfo) }
+                applyPreferredOutputDevice(devId)
             }
         }
 
@@ -405,19 +431,197 @@ class MusicService : MediaSessionService() {
         }.getOrNull()
     }
 
-    private fun buildExoPlayer(handleAudioFocus: Boolean): ExoPlayer {
-        val renderersFactory = DefaultRenderersFactory(this)
+    private fun loudnessLinearGainFor(mediaId: String?): Float? {
+        if (mediaId.isNullOrBlank()) return null
+        val uriStr = runCatching {
+            if (activePlayer.currentMediaItem?.mediaId == mediaId) {
+                activePlayer.currentMediaItem?.localConfiguration?.uri?.toString()
+            } else {
+                null
+            }
+        }.getOrNull()
+        val vid = when {
+            uriStr == null -> null
+            uriStr.startsWith(com.nivak.player.data.sources.SourceManager.LAZY_YT_SCHEME) ->
+                uriStr.substringAfterLast('/').trim().takeIf { it.length == 11 }
+            uriStr.startsWith("ytmusic://") ->
+                uriStr.removePrefix("ytmusic://").trim().takeIf { it.length == 11 }
+            else -> null
+        }
+        val db = vid?.let { ytMusicClient.loudnessDbFor(it) } ?: return null
+        return NivakLoudnessAudioProcessor.linearGainFromLoudnessDb(db)
+    }
+
+    private fun shouldEnableFloatForSettings(settings: AppSettings): Boolean {
+        if (settings.outputPrecisionMode != OutputPrecisionMode.FLOAT_32) return false
+        // Allow float on external devices (USB DAC, Bluetooth, Wired) safely; phone speaker stays 16-bit safe
+        if (isPhoneSpeakerRoute) return false
+        return true
+    }
+
+    private fun applyAudioSettingsToPlayers(settings: AppSettings) {
+        if (!::activePlayer.isInitialized || !::standbyPlayer.isInitialized) return
+        listOf(activePlayer, standbyPlayer).forEach { p ->
+            p.skipSilenceEnabled = settings.skipSilence
+            playerSpatialProcessors[p]?.apply {
+                enabled = false
+                bitPerfectBypass = false
+            }
+            playerLoudnessProcessors[p]?.apply {
+                enabled = settings.loudnessNormalization
+                disableOnPhoneSpeaker = settings.loudnessDisableOnSpeaker
+                isPhoneSpeakerRoute = this@MusicService.isPhoneSpeakerRoute
+                bitPerfectBypass = false
+            }
+        }
+        applyPreferredOutputDevice(audioPipelineStateHolder.preferredOutputDeviceId.value)
+    }
+
+    private fun applyPreferredOutputDevice(explicitId: Int?) {
+        if (!::activePlayer.isInitialized || !::standbyPlayer.isInitialized) return
+        val am = audioManager ?: return
+        val outputs = runCatching { am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).toList() }.getOrDefault(emptyList())
+        val deviceInfo = when {
+            explicitId != null -> outputs.firstOrNull { it.id == explicitId }
+            currentSettings.preferUsbDac -> outputs.firstOrNull {
+                it.isSink && (it.type == AudioDeviceInfo.TYPE_USB_DEVICE || it.type == AudioDeviceInfo.TYPE_USB_HEADSET)
+            }
+            else -> null
+        }
+        runCatching { activePlayer.setPreferredAudioDevice(deviceInfo) }
+        runCatching { standbyPlayer.setPreferredAudioDevice(deviceInfo) }
+    }
+
+    private fun rebuildPlayersForOutputConfig(useFloat: Boolean, settings: AppSettings) {
+        if (!::activePlayer.isInitialized || !::standbyPlayer.isInitialized) return
+        if (isCrossfading) abortCrossfade(restoreVolume = true)
+        clearStandby()
+        configuredFloatOutput = useFloat
+        audioPipelineStateHolder.updateFloatOutputConfigured(useFloat)
+
+        val oldActive = activePlayer
+        val oldStandby = standbyPlayer
+        val count = oldActive.mediaItemCount
+        val items = List(count) { i -> oldActive.getMediaItemAt(i) }
+        val idx = oldActive.currentMediaItemIndex.coerceIn(0, (count - 1).coerceAtLeast(0))
+        val posMs = oldActive.currentPosition.coerceAtLeast(0L)
+        val wasPlayWhenReady = oldActive.playWhenReady
+        val repeatMode = oldActive.repeatMode
+        val shuffleEnabled = oldActive.shuffleModeEnabled
+
+        oldActive.removeListener(activeListener)
+        oldStandby.removeListener(standbyListener)
+        playerPipelineSnapshots.remove(oldActive)
+        playerPipelineSnapshots.remove(oldStandby)
+        playerSpatialProcessors.remove(oldActive)
+        playerSpatialProcessors.remove(oldStandby)
+        playerLoudnessProcessors.remove(oldActive)
+        playerLoudnessProcessors.remove(oldStandby)
+
+        val newActive = buildExoPlayer(handleAudioFocus = true, enableFloat = useFloat)
+        val newStandby = buildExoPlayer(handleAudioFocus = false, enableFloat = useFloat)
+        newActive.addListener(activeListener)
+        newStandby.addListener(standbyListener)
+        attachPipelineAnalytics(newActive)
+        attachPipelineAnalytics(newStandby)
+
+        activePlayer = newActive
+        standbyPlayer = newStandby
+        applyAudioSettingsToPlayers(settings)
+        newActive.repeatMode = repeatMode
+        newActive.shuffleModeEnabled = shuffleEnabled
+        val shouldPauseAtEnd = !settings.gaplessPlayback && !settings.autoMixEnabled && settings.crossfadeSeconds == 0
+        newActive.pauseAtEndOfMediaItems = shouldPauseAtEnd
+        newStandby.pauseAtEndOfMediaItems = shouldPauseAtEnd
+
+        if (items.isNotEmpty()) {
+            newActive.setMediaItems(items, idx, posMs)
+            newActive.prepare()
+            newActive.playWhenReady = wasPlayWhenReady
+            if (wasPlayWhenReady) newActive.play()
+        }
+        mediaSession?.setPlayer(newActive)
+        runCatching { oldActive.release() }
+        runCatching { oldStandby.release() }
+    }
+
+    private fun maybeSmartBufferCurrentTrack(mediaItem: MediaItem) {
+        if (!currentSettings.smartTrackBuffering) return
+        val uriStr = mediaItem.localConfiguration?.uri?.toString().orEmpty()
+        if (!uriStr.startsWith("http://") && !uriStr.startsWith("https://")) return
+        val pathLower = uriStr.substringBefore('?').lowercase()
+        if (pathLower.endsWith(".m3u8") || pathLower.endsWith(".mpd") || pathLower.contains("/hls/") || pathLower.contains("/dash/")) {
+            return
+        }
+        val cache = getOrCreateStreamCache() ?: return
+        smartBufferJob?.cancel()
+        smartBufferJob = serviceScope.launch(Dispatchers.IO) {
+            runCatching {
+                val httpFactory = androidx.media3.datasource.DefaultHttpDataSource.Factory()
+                    .setAllowCrossProtocolRedirects(true)
+                    .setConnectTimeoutMs(8_000)
+                    .setReadTimeoutMs(15_000)
+                val headers = com.nivak.player.data.addons.StreamTransportRegistry.headersFor(uriStr)
+                val ds = CacheDataSource.Factory()
+                    .setCache(cache)
+                    .setUpstreamDataSourceFactory(httpFactory)
+                    .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+                    .createDataSource()
+                val spec = androidx.media3.datasource.DataSpec.Builder()
+                    .setUri(Uri.parse(uriStr))
+                    .setHttpRequestHeaders(headers)
+                    .build()
+                try {
+                    ds.open(spec)
+                    val buf = ByteArray(64 * 1024)
+                    while (isActive) {
+                        val read = ds.read(buf, 0, buf.size)
+                        if (read == C.RESULT_END_OF_INPUT || read < 0) break
+                    }
+                } finally {
+                    runCatching { ds.close() }
+                }
+            }
+        }
+    }
+
+    private fun buildExoPlayer(handleAudioFocus: Boolean, enableFloat: Boolean): ExoPlayer {
+        val spatialProcessor = NivakSpatialAudioProcessor().apply {
+            enabled = false
+            bitPerfectBypass = false
+        }
+        val loudnessProcessor = NivakLoudnessAudioProcessor().apply {
+            enabled = currentSettings.loudnessNormalization
+            disableOnPhoneSpeaker = currentSettings.loudnessDisableOnSpeaker
+            isPhoneSpeakerRoute = this@MusicService.isPhoneSpeakerRoute
+            bitPerfectBypass = false
+            knownGainProvider = ::loudnessLinearGainFor
+        }
+        val renderersFactory = object : DefaultRenderersFactory(this) {
+            override fun buildAudioSink(
+                context: Context,
+                enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean
+            ): AudioSink {
+                return androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(context)
+                    .setEnableFloatOutput(enableFloat)
+                    .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                    .setAudioProcessors(arrayOf(spatialProcessor, loudnessProcessor))
+                    .build()
+            }
+        }
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
             .setEnableDecoderFallback(true)
 
-        // Instant-start buffering thresholds (250ms initial playback instead of default 2500ms)
+        // Instant-start buffering thresholds (250ms initial playback; larger cap when Smart Track Buffering is ON)
+        val smartBuf = currentSettings.smartTrackBuffering
         val loadControl = DefaultLoadControl.Builder()
             .setAllocator(DefaultAllocator(true, C.DEFAULT_BUFFER_SEGMENT_SIZE))
             .setBufferDurationsMs(
-                12_000, // minBufferMs
-                45_000, // maxBufferMs
-                250,    // bufferForPlaybackMs
-                900     // bufferForPlaybackAfterRebufferMs
+                if (smartBuf) 30_000 else 12_000,
+                if (smartBuf) 90_000 else 45_000,
+                250,
+                900
             )
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
@@ -538,13 +742,16 @@ class MusicService : MediaSessionService() {
             }
         }
 
-        return ExoPlayer.Builder(this, renderersFactory)
+        val player = ExoPlayer.Builder(this, renderersFactory)
             .setMediaSourceFactory(DefaultMediaSourceFactory(routingFactory))
             .setLoadControl(loadControl)
             .setAudioAttributes(audioAttributes, handleAudioFocus)
             .setHandleAudioBecomingNoisy(handleAudioFocus)
             .setWakeMode(C.WAKE_MODE_LOCAL)
             .build()
+        playerSpatialProcessors[player] = spatialProcessor
+        playerLoudnessProcessors[player] = loudnessProcessor
+        return player
     }
 
     private fun attachEq(audioSessionId: Int, delayMs: Long = 0L) {
@@ -647,6 +854,19 @@ class MusicService : MediaSessionService() {
                     val fadeWindowMs = (fadeSec * 1000L).coerceAtMost(durationMs / 2L).coerceAtLeast(1500L)
 
                     val nextItem = activePlayer.getMediaItemAt(nextIndex)
+                    // Mix album tracks setting: when disabled, use gapless transition between consecutive songs from same album
+                    if (currentSettings.autoMixEnabled && !currentSettings.autoMixMixAlbumTracks) {
+                        val curAlbum = activePlayer.currentMediaItem?.mediaMetadata?.albumTitle?.toString().orEmpty().trim()
+                        val nxtAlbum = nextItem.mediaMetadata.albumTitle?.toString().orEmpty().trim()
+                        if (curAlbum.isNotBlank() &&
+                            !curAlbum.equals("YouTube Music", ignoreCase = true) &&
+                            curAlbum.equals(nxtAlbum, ignoreCase = true)
+                        ) {
+                            if (standbyPreparedMediaId != null) clearStandby()
+                            autoMixStateHolder.updateStatusText("Gapless (Same Album)")
+                            return@runCatching
+                        }
+                    }
                     val queueSig = computeQueueSignature(activePlayer)
                     val nextUri = nextItem.localConfiguration?.uri?.toString().orEmpty()
                     val reachedMidway = durationMs > 0L && positionMs >= (durationMs / 2L)
@@ -729,6 +949,7 @@ class MusicService : MediaSessionService() {
             standbyPlayer.clearMediaItems()
             standbyPlayer.volume = 0f
             standbyPlayer.playWhenReady = false
+            standbyPlayer.pauseAtEndOfMediaItems = false
             standbyPlayer.repeatMode = activePlayer.repeatMode
             standbyPlayer.shuffleModeEnabled = activePlayer.shuffleModeEnabled
             standbyPlayer.setMediaItems(items, nextIndex, 0L)
@@ -744,7 +965,7 @@ class MusicService : MediaSessionService() {
         val dur = activePlayer.duration
         if (dur == C.TIME_UNSET || dur <= 0L) return false
         val remaining = (dur - activePlayer.currentPosition.coerceAtLeast(0L)).coerceAtLeast(0L)
-        return remaining <= 2000L
+        return remaining <= 4500L
     }
 
     private fun beginDualPlayerCrossfade(durationMs: Long, expectedIncomingId: String) {
@@ -772,12 +993,14 @@ class MusicService : MediaSessionService() {
 
                 val startMs = SystemClock.elapsedRealtime()
                 while (isActive && isCrossfading && crossfadeGeneration == myGen) {
+                    val elapsed = SystemClock.elapsedRealtime() - startMs
+                    val t = (elapsed.toFloat() / blendMs.toFloat()).coerceIn(0f, 1f)
                     if (pausedAtEndDuringCrossfade || outgoing.playbackState == Player.STATE_ENDED) {
                         // Outgoing reached EOF — complete forward cleanly into incoming track!
                         break
                     }
                     if (!outgoing.isPlaying && !outgoing.playWhenReady) {
-                        if (isOutgoingNearEnd()) {
+                        if (isOutgoingNearEnd() || t >= 0.45f) {
                             break
                         }
                         abortCrossfade(restoreVolume = true)
@@ -787,8 +1010,6 @@ class MusicService : MediaSessionService() {
                         abortCrossfade(restoreVolume = true)
                         return@launch
                     }
-                    val elapsed = SystemClock.elapsedRealtime() - startMs
-                    val t = (elapsed.toFloat() / blendMs.toFloat()).coerceIn(0f, 1f)
                     val outGain = cos(t * (PI / 2.0)).toFloat().coerceIn(0f, 1f)
                     val inGain = sin(t * (PI / 2.0)).toFloat().coerceIn(0f, 1f)
                     outgoing.volume = outGain
@@ -831,6 +1052,9 @@ class MusicService : MediaSessionService() {
             oldActive.removeListener(activeListener)
             newActive.removeListener(standbyListener)
 
+            val shouldKeepPlaying = preservePlayWhenReady && !manuallyPaused && !isCallActiveOrRinging()
+
+            // 1. Configure newActive and switch MediaSession FIRST so MediaController never observes oldActive.stop()
             newActive.repeatMode = oldActive.repeatMode
             newActive.shuffleModeEnabled = oldActive.shuffleModeEnabled
             val shouldPauseAtEnd = !currentSettings.gaplessPlayback &&
@@ -838,28 +1062,32 @@ class MusicService : MediaSessionService() {
                 currentSettings.crossfadeSeconds == 0
             newActive.pauseAtEndOfMediaItems = shouldPauseAtEnd
             newActive.volume = 1f
-            newActive.playWhenReady = preservePlayWhenReady
-            if (preservePlayWhenReady && newActive.playbackState == Player.STATE_READY && !newActive.isPlaying) {
-                newActive.play()
-            }
-
-            // Transfer Android AudioFocus & noisy-output handling strictly to the newly active player
-            oldActive.setAudioAttributes(audioAttributes, false)
-            oldActive.setHandleAudioBecomingNoisy(false)
-            newActive.setAudioAttributes(audioAttributes, true)
-            newActive.setHandleAudioBecomingNoisy(true)
-
             newActive.addListener(activeListener)
             oldActive.addListener(standbyListener)
 
             activePlayer = newActive
             standbyPlayer = oldActive
+            mediaSession?.setPlayer(newActive)
 
-            // Keep oldActive silenced & prevented from auto-advancing while Media3 swaps session
+            // 2. Release AudioFocus & stop oldActive BEFORE granting focus to newActive so AudioFocus cannot bounce
             oldActive.volume = 0f
             oldActive.playWhenReady = false
+            oldActive.pauseAtEndOfMediaItems = false
+            oldActive.setHandleAudioBecomingNoisy(false)
+            oldActive.setAudioAttributes(audioAttributes, false)
+            oldActive.stop()
+            oldActive.clearMediaItems()
 
-            mediaSession?.setPlayer(newActive)
+            // 3. Grant full audio focus & keep newActive actively playing
+            newActive.setHandleAudioBecomingNoisy(true)
+            newActive.setAudioAttributes(audioAttributes, true)
+            if (shouldKeepPlaying) {
+                newActive.playWhenReady = true
+                newActive.play()
+            } else {
+                newActive.playWhenReady = preservePlayWhenReady
+            }
+
             autoMixStateHolder.markSwapped()
             val swappedSnapshot = (playerPipelineSnapshots[newActive] ?: AudioPipelineTelemetry())
                 .let { snap ->
@@ -873,15 +1101,19 @@ class MusicService : MediaSessionService() {
 
             val newSessionId = newActive.audioSessionId
             serviceScope.launch {
-                delay(120L)
-                runCatching {
-                    oldActive.pauseAtEndOfMediaItems = false
-                    oldActive.stop()
-                    oldActive.clearMediaItems()
-                    oldActive.volume = 0f
-                }
                 if (newSessionId > 0) {
-                    attachEq(newSessionId, delayMs = 150L)
+                    attachEq(newSessionId, delayMs = 60L)
+                }
+                // Staggered guards ensure newActive never stalls if AudioFocus transiently bounced on handoff
+                for (checkDelay in longArrayOf(80L, 260L)) {
+                    delay(checkDelay)
+                    if (shouldKeepPlaying && !manuallyPaused && !isCallActiveOrRinging() && activePlayer === newActive) {
+                        if (!newActive.playWhenReady || (newActive.playbackState == Player.STATE_READY && !newActive.isPlaying)) {
+                            newActive.volume = 1f
+                            newActive.playWhenReady = true
+                            newActive.play()
+                        }
+                    }
                 }
             }
         }.onFailure {
@@ -924,6 +1156,160 @@ class MusicService : MediaSessionService() {
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? {
         return mediaSession
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val result = super.onStartCommand(intent, flags, startId)
+        val action = intent?.action ?: return result
+        if (action.startsWith("com.nivak.player.widget.")) {
+            handleWidgetAction(intent)
+        }
+        return result
+    }
+
+    private fun handleWidgetAction(intent: Intent) {
+        if (!::activePlayer.isInitialized) return
+        val player = activePlayer
+        when (intent.action) {
+            ACTION_WIDGET_PLAY_PAUSE -> {
+                if (player.mediaItemCount > 0) {
+                    if (player.isPlaying) {
+                        manuallyPaused = true
+                        player.pause()
+                    } else {
+                        manuallyPaused = false
+                        if (player.playbackState == Player.STATE_ENDED) {
+                            player.seekTo(0L)
+                        }
+                        player.play()
+                    }
+                    pushWidgetPlaybackSnapshot(player)
+                } else {
+                    serviceScope.launch {
+                        if (restoreLastQueueOnService(player)) {
+                            manuallyPaused = false
+                            player.play()
+                            pushWidgetPlaybackSnapshot(player)
+                        }
+                    }
+                }
+            }
+            ACTION_WIDGET_NEXT -> {
+                if (player.mediaItemCount > 0) {
+                    manuallyPaused = false
+                    if (player.hasNextMediaItem()) player.seekToNextMediaItem() else player.seekTo(0, 0L)
+                    player.play()
+                    pushWidgetPlaybackSnapshot(player)
+                }
+            }
+            ACTION_WIDGET_PREV -> {
+                if (player.mediaItemCount > 0) {
+                    manuallyPaused = false
+                    if (player.currentPosition > 3_500L || !player.hasPreviousMediaItem()) {
+                        player.seekTo(0L)
+                    } else {
+                        player.seekToPreviousMediaItem()
+                    }
+                    player.play()
+                    pushWidgetPlaybackSnapshot(player)
+                }
+            }
+            ACTION_WIDGET_PLAY_QUEUE_INDEX -> {
+                val targetIdx = intent.getIntExtra(EXTRA_WIDGET_QUEUE_INDEX, -1)
+                if (targetIdx in 0 until player.mediaItemCount) {
+                    manuallyPaused = false
+                    player.seekTo(targetIdx, 0L)
+                    player.play()
+                    pushWidgetPlaybackSnapshot(player)
+                }
+            }
+            ACTION_WIDGET_PLAY_SONG -> {
+                val mediaId = intent.getStringExtra(EXTRA_WIDGET_MEDIA_ID)?.toLongOrNull() ?: return
+                serviceScope.launch {
+                    val all = runCatching { musicRepository.allSongs.first() }.getOrDefault(emptyList())
+                    val target = all.firstOrNull { it.id == mediaId }
+                    if (target != null) {
+                        manuallyPaused = false
+                        val ordered = listOf(target) + all.filterNot { it.id == mediaId }
+                        player.setMediaItems(ordered.map { it.toMediaItem() }, 0, 0L)
+                        player.prepare()
+                        player.play()
+                        pushWidgetPlaybackSnapshot(player)
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun restoreLastQueueOnService(player: ExoPlayer): Boolean {
+        val persisted = runCatching { playbackStateStore.load() }.getOrNull() ?: return false
+        val all = runCatching { musicRepository.allSongs.first() }.getOrDefault(emptyList())
+        if (all.isEmpty()) return false
+        val map = all.associateBy { it.id }
+        val items = persisted.queueIds.mapNotNull { map[it] }.ifEmpty { all.take(25) }
+        if (items.isEmpty()) return false
+        val idx = persisted.currentIndex.coerceIn(0, items.lastIndex)
+        player.setMediaItems(items.map { it.toMediaItem() }, idx, persisted.positionMs.coerceAtLeast(0L))
+        player.prepare()
+        return true
+    }
+
+    private fun pushWidgetPlaybackSnapshot(player: ExoPlayer) {
+        serviceScope.launch {
+            val all = runCatching { musicRepository.allSongs.first() }.getOrDefault(emptyList())
+            val recents = runCatching { musicRepository.recentlyPlayed.first() }.getOrDefault(emptyList())
+            val byId = all.associateBy { it.id }
+            val queue = List(player.mediaItemCount) { idx ->
+                val mi = player.getMediaItemAt(idx)
+                val sid = mi.mediaId.toLongOrNull() ?: 0L
+                val uriStr = mi.localConfiguration?.uri?.toString().orEmpty()
+                val ex = mi.mediaMetadata.extras
+                val codec = ex?.getString("codec").orEmpty()
+                val bitrate = ex?.getInt("bitrate_kbps", 0) ?: 0
+                val sampleRate = ex?.getInt("sample_rate_hz", 0) ?: 0
+                val bitDepth = ex?.getInt("bit_depth", 0) ?: 0
+                byId[sid] ?: Song(
+                    id = sid,
+                    title = mi.mediaMetadata.title?.toString().orEmpty(),
+                    artist = mi.mediaMetadata.artist?.toString().orEmpty(),
+                    album = mi.mediaMetadata.albumTitle?.toString().orEmpty(),
+                    albumArtist = mi.mediaMetadata.albumArtist?.toString().orEmpty(),
+                    albumId = 0L,
+                    genre = mi.mediaMetadata.genre?.toString().orEmpty(),
+                    year = 0,
+                    trackNumber = 0,
+                    durationMs = 0L,
+                    contentUri = uriStr,
+                    artworkUri = mi.mediaMetadata.artworkUri?.toString(),
+                    filePath = uriStr,
+                    folderPath = uriStr,
+                    folderName = "",
+                    fileSizeBytes = 0L,
+                    dateAddedSec = 0L,
+                    codec = codec,
+                    bitrateKbps = bitrate,
+                    sampleRateHz = sampleRate,
+                    bitDepth = bitDepth,
+                    isLossless = codec.equals("FLAC", true) || codec.equals("ALAC", true) || bitDepth >= 24
+                )
+            }
+            val curIdx = player.currentMediaItemIndex.takeIf { it in queue.indices } ?: -1
+            val current = queue.getOrNull(curIdx)
+            val dur = player.duration.takeIf { it > 0L } ?: current?.durationMs ?: 0L
+            widgetUpdater.scheduleUpdate(
+                playbackState = com.nivak.player.domain.model.PlaybackUiState(
+                    currentSong = current,
+                    queue = queue,
+                    currentIndex = curIdx,
+                    isPlaying = player.isPlaying,
+                    positionMs = player.currentPosition.coerceAtLeast(0L),
+                    durationMs = dur
+                ),
+                allSongs = all,
+                recentlyPlayed = recents,
+                force = true
+            )
+        }
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
@@ -1000,10 +1386,13 @@ class MusicService : MediaSessionService() {
 
                 // If active player is still resolving YT Music before emitting audio, swap directly with zero delay
                 if (activePlayer.playbackState != Player.STATE_READY && liveAnchor <= 250L) {
-                    val wasPlaying = activePlayer.playWhenReady
+                    val wasPlaying = activePlayer.playWhenReady || activePlayer.isPlaying || !manuallyPaused
                     activePlayer.setMediaItems(items, currentIdx, 0L)
-                    activePlayer.prepare()
                     activePlayer.playWhenReady = wasPlaying
+                    activePlayer.prepare()
+                    if (wasPlaying && !isCallActiveOrRinging()) {
+                        activePlayer.play()
+                    }
                     finish(SessionResult.RESULT_SUCCESS)
                     return@launch
                 }
@@ -1089,7 +1478,7 @@ class MusicService : MediaSessionService() {
 
                 val outgoing = activePlayer
                 val incoming = standbyPlayer
-                val wasPlaying = outgoing.playWhenReady
+                val wasPlaying = outgoing.playWhenReady || outgoing.isPlaying || !manuallyPaused
 
                 if (wasPlaying) {
                     incoming.volume = 0f
@@ -1120,7 +1509,9 @@ class MusicService : MediaSessionService() {
 
     override fun onDestroy() {
         unregisterCallStateMonitor()
+        unregisterAudioDeviceMonitor()
         autoMixMonitorJob?.cancel()
+        smartBufferJob?.cancel()
         qualityUpgradeSwapJob?.cancel()
         crossfadeJob?.cancel()
         eqAttachJob?.cancel()
@@ -1177,6 +1568,82 @@ class MusicService : MediaSessionService() {
         }
     }
 
+    private fun isBluetoothSinkDevice(info: AudioDeviceInfo): Boolean {
+        if (!info.isSink) return false
+        return info.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+            info.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+            info.type == AudioDeviceInfo.TYPE_BLE_SPEAKER ||
+            info.type == AudioDeviceInfo.TYPE_HEARING_AID
+    }
+
+    private fun refreshAudioRouteFlagsOnly() {
+        val am = audioManager ?: return
+        val devices = runCatching { am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).toList() }.getOrDefault(emptyList())
+        val usb = devices.firstOrNull {
+            it.isSink && (it.type == AudioDeviceInfo.TYPE_USB_DEVICE || it.type == AudioDeviceInfo.TYPE_USB_HEADSET)
+        }
+        val bt = devices.firstOrNull { isBluetoothSinkDevice(it) }
+        val wired = devices.firstOrNull {
+            it.isSink && (it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET || it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES || it.type == AudioDeviceInfo.TYPE_LINE_ANALOG)
+        }
+        hasUsbDacConnected = usb != null
+        isPhoneSpeakerRoute = (usb == null && bt == null && wired == null)
+        val routeLabel = when {
+            usb != null -> usb.productName?.toString()?.takeIf { it.isNotBlank() } ?: "USB DAC"
+            bt != null -> bt.productName?.toString()?.takeIf { it.isNotBlank() } ?: "Bluetooth"
+            wired != null -> wired.productName?.toString()?.takeIf { it.isNotBlank() } ?: "Wired Headphones"
+            else -> "Phone speaker"
+        }
+        audioPipelineStateHolder.updateAudioRouteInfo(isPhoneSpeakerRoute, routeLabel)
+    }
+
+    private fun refreshConnectedAudioRoute() {
+        refreshAudioRouteFlagsOnly()
+        if (!::activePlayer.isInitialized || !::standbyPlayer.isInitialized) return
+        applyAudioSettingsToPlayers(currentSettings)
+        val wantFloat = shouldEnableFloatForSettings(currentSettings)
+        if (wantFloat != configuredFloatOutput) {
+            serviceScope.launch {
+                rebuildPlayersForOutputConfig(wantFloat, currentSettings)
+            }
+        }
+    }
+
+    private fun registerAudioDeviceMonitor() {
+        val am = audioManager ?: return
+        runCatching {
+            am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).forEach {
+                if (isBluetoothSinkDevice(it)) connectedBluetoothSinks.add(it.id)
+            }
+        }
+        refreshConnectedAudioRoute()
+        val cb = object : AudioDeviceCallback() {
+            override fun onAudioDevicesAdded(addedDevices: Array<AudioDeviceInfo>) {
+                val freshBt = addedDevices.filter { isBluetoothSinkDevice(it) && connectedBluetoothSinks.add(it.id) }
+                refreshConnectedAudioRoute()
+                if (freshBt.isNotEmpty() && currentSettings.autoPlayOnBluetoothConnection && !manuallyPaused) {
+                    val p = mediaSession?.player
+                    if (p != null && p.currentMediaItem != null && !p.isPlaying && p.playbackState != Player.STATE_ENDED) {
+                        p.play()
+                    }
+                }
+            }
+
+            override fun onAudioDevicesRemoved(removedDevices: Array<AudioDeviceInfo>) {
+                removedDevices.forEach { connectedBluetoothSinks.remove(it.id) }
+                refreshConnectedAudioRoute()
+            }
+        }
+        am.registerAudioDeviceCallback(cb, null)
+        audioDeviceCallback = cb
+    }
+
+    private fun unregisterAudioDeviceMonitor() {
+        val cb = audioDeviceCallback ?: return
+        runCatching { audioManager?.unregisterAudioDeviceCallback(cb) }
+        audioDeviceCallback = null
+    }
+
     private fun unregisterCallStateMonitor() {
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
             val listener = audioModeChangedListener as? AudioManager.OnModeChangedListener ?: return
@@ -1193,6 +1660,7 @@ class MusicService : MediaSessionService() {
         ): MediaSession.ConnectionResult {
             val sessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon()
                 .add(SessionCommand(COMMAND_SEAMLESS_QUALITY_UPGRADE, Bundle.EMPTY))
+                .add(SessionCommand(COMMAND_SET_MANUALLY_PAUSED, Bundle.EMPTY))
                 .build()
             return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
                 .setAvailableSessionCommands(sessionCommands)
@@ -1205,6 +1673,10 @@ class MusicService : MediaSessionService() {
             customCommand: SessionCommand,
             args: Bundle
         ): ListenableFuture<SessionResult> {
+            if (customCommand.customAction == COMMAND_SET_MANUALLY_PAUSED) {
+                manuallyPaused = args.getBoolean(EXTRA_MANUALLY_PAUSED, false)
+                return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+            }
             if (customCommand.customAction == COMMAND_SEAMLESS_QUALITY_UPGRADE) {
                 val targetSongId = args.getLong(EXTRA_UPGRADED_MEDIA_ID, 0L)
                 val uri = args.getString(EXTRA_UPGRADED_URI).orEmpty()
@@ -1289,7 +1761,17 @@ class MusicService : MediaSessionService() {
     }
 
     companion object {
+        const val ACTION_WIDGET_PLAY_PAUSE = "com.nivak.player.widget.PLAY_PAUSE"
+        const val ACTION_WIDGET_NEXT = "com.nivak.player.widget.NEXT"
+        const val ACTION_WIDGET_PREV = "com.nivak.player.widget.PREV"
+        const val ACTION_WIDGET_PLAY_QUEUE_INDEX = "com.nivak.player.widget.PLAY_QUEUE_INDEX"
+        const val ACTION_WIDGET_PLAY_SONG = "com.nivak.player.widget.PLAY_SONG"
+        const val EXTRA_WIDGET_QUEUE_INDEX = "widget_queue_index"
+        const val EXTRA_WIDGET_MEDIA_ID = "widget_media_id"
+
         const val COMMAND_SEAMLESS_QUALITY_UPGRADE = "nivak.command.SEAMLESS_QUALITY_UPGRADE"
+        const val COMMAND_SET_MANUALLY_PAUSED = "nivak.command.SET_MANUALLY_PAUSED"
+        const val EXTRA_MANUALLY_PAUSED = "manually_paused"
         const val EXTRA_UPGRADED_MEDIA_ID = "target_song_id"
         const val EXTRA_UPGRADED_URI = "upgraded_uri"
         const val EXTRA_UPGRADED_TITLE = "upgraded_title"

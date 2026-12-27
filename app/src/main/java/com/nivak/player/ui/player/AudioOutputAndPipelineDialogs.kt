@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -81,16 +82,21 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.nivak.player.R
 import com.nivak.player.domain.model.AppSettings
 import com.nivak.player.domain.model.AudioPipelineFormatter
 import com.nivak.player.domain.model.AudioPipelineTelemetry
+import com.nivak.player.domain.model.OutputPrecisionMode
 import com.nivak.player.domain.model.PipelineStageDisplay
 import com.nivak.player.domain.model.PlaybackUiState
+import com.nivak.player.domain.model.QualityTier
 import com.nivak.player.domain.model.Song
 import com.nivak.player.ui.components.GlassOverlayCard
 import com.nivak.player.ui.theme.NivakThemeTokens
 import com.nivak.player.ui.theme.pressableScale
 import com.nivak.player.ui.theme.rememberNivakHaptics
+import com.nivak.player.util.FormatUtils
+import androidx.compose.ui.res.painterResource
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -1084,6 +1090,251 @@ private fun SectionMiniLabel(text: String, color: Color) {
         color = color.copy(alpha = 0.85f),
         modifier = Modifier.padding(start = 4.dp, top = 2.dp)
     )
+}
+
+@Composable
+internal fun AudioQualityDialog(
+    song: Song,
+    playbackState: PlaybackUiState,
+    dspSettings: AppSettings?,
+    anchorInRoot: Offset?,
+    onOpenAudioPipeline: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val tokens = NivakThemeTokens.colors
+    val haptics = rememberNivakHaptics()
+    val quality = song.qualityInfo
+    val telemetry = playbackState.audioPipeline
+    val hardwareInfo = remember(playbackState.preferredOutputDeviceId, playbackState.isPlaying) {
+        val routes = resolveAudioOutputRoutes(context, playbackState.preferredOutputDeviceId)
+        resolveDeviceAudioHardwareInfo(context, routes.currentDevice)
+    }
+    val activeRoute = remember(playbackState.preferredOutputDeviceId, playbackState.isPlaying) {
+        resolveAudioOutputRoutes(context, playbackState.preferredOutputDeviceId).currentDevice
+    }
+
+    val fgPrimary = if (tokens.isDark) Color.White else Color(0xFF111318)
+    val fgSecondary = if (tokens.isDark) Color.White.copy(alpha = 0.72f) else Color(0xFF4B5260)
+    val fgMuted = if (tokens.isDark) Color.White.copy(alpha = 0.52f) else Color(0xFF6B7280)
+    val cardFill = if (tokens.isDark) Color.White.copy(alpha = 0.075f) else Color.Black.copy(alpha = 0.045f)
+    val cardBorder = if (tokens.isDark) Color.White.copy(alpha = 0.13f) else Color.Black.copy(alpha = 0.08f)
+    val pillFill = if (tokens.isDark) Color.Black.copy(alpha = 0.28f) else Color.White.copy(alpha = 0.65f)
+
+    val sourceLabel = remember(song.id, song.folderName, song.contentUri) {
+        when {
+            song.contentUri.startsWith("tdlib://") -> "Telegram Cloud"
+            song.id < 0L -> song.folderName.ifBlank { "YouTube Music" }
+            else -> "Local Device"
+        }
+    }
+    val effSampleRate = telemetry.inputSampleRateHz.takeIf { it > 0 } ?: song.sampleRateHz
+    val effBitDepth = telemetry.inputBitDepth.takeIf { it > 0 } ?: song.bitDepth
+    val effBitrate = (telemetry.inputBitrateBps / 1000).takeIf { it > 0 } ?: song.bitrateKbps
+    val effChannels = telemetry.inputChannelCount.takeIf { it > 0 } ?: 2
+    val effCodec = quality.codecDisplay.ifBlank { telemetry.inputMimeType ?: "PCM" }
+
+    val channelText = when (effChannels) {
+        1 -> "Mono (1 ch)"
+        2 -> "Stereo (2 ch)"
+        6 -> "5.1 Surround (6 ch)"
+        8 -> "7.1 Surround (8 ch)"
+        else -> "$effChannels ch"
+    }
+    val sizeOrTypeText = when {
+        song.fileSizeBytes > 0L -> FormatUtils.formatFileSize(song.fileSizeBytes)
+        song.id < 0L && quality.isLossless -> "Lossless Stream"
+        song.id < 0L -> "Online Stream"
+        else -> "Local File"
+    }
+    val precisionLabel = when (dspSettings?.outputPrecisionMode) {
+        OutputPrecisionMode.FLOAT_32 -> "32-bit Float"
+        else -> "16-bit PCM"
+    }
+
+    GlassOverlayCard(
+        title = "Audio Quality",
+        subtitle = "${quality.badgeLabel} · ${song.title}",
+        centeredHeader = false,
+        showCloseButton = true,
+        maxHeight = 560.dp,
+        anchorInRoot = anchorInRoot,
+        onDismiss = onDismiss
+    ) { dismissAnimated ->
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(cardFill)
+                    .border(0.8.dp, cardBorder, RoundedCornerShape(18.dp))
+                    .padding(horizontal = 14.dp, vertical = 13.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(42.dp)
+                        .clip(RoundedCornerShape(13.dp))
+                        .background(pillFill),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_lossless),
+                        contentDescription = null,
+                        tint = when (quality.tier) {
+                            QualityTier.HI_RES_LOSSLESS -> fgPrimary
+                            QualityTier.HIGH -> lerp(fgPrimary, Color(0xFF93C5FD), 0.35f)
+                            QualityTier.ENHANCED -> lerp(fgPrimary, Color(0xFFC4B5FD), 0.35f)
+                            else -> fgSecondary
+                        },
+                        modifier = Modifier.size(width = 22.dp, height = 13.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = quality.badgeLabel,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = fgPrimary
+                    )
+                    Text(
+                        text = buildString {
+                            append(sourceLabel)
+                            if (quality.detailText.isNotBlank()) append(" · ${quality.detailText}")
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = fgSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(cardFill)
+                    .border(0.8.dp, cardBorder, RoundedCornerShape(18.dp))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    QualitySpecTile("Codec", effCodec, pillFill, fgMuted, fgPrimary, Modifier.weight(1f))
+                    QualitySpecTile(
+                        "Sample Rate",
+                        if (effSampleRate > 0) FormatUtils.formatSampleRate(effSampleRate) else "48.0 kHz",
+                        pillFill, fgMuted, fgPrimary, Modifier.weight(1f)
+                    )
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    QualitySpecTile(
+                        "Bit Depth",
+                        if (effBitDepth > 0) "$effBitDepth-bit" else if (quality.isLossless) "16-bit" else "Dynamic",
+                        pillFill, fgMuted, fgPrimary, Modifier.weight(1f)
+                    )
+                    QualitySpecTile(
+                        "Bitrate",
+                        if (effBitrate > 0) "$effBitrate kbps" else "Variable",
+                        pillFill, fgMuted, fgPrimary, Modifier.weight(1f)
+                    )
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    QualitySpecTile("Channels", channelText, pillFill, fgMuted, fgPrimary, Modifier.weight(1f))
+                    QualitySpecTile("Source Type", sizeOrTypeText, pillFill, fgMuted, fgPrimary, Modifier.weight(1f))
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(cardFill)
+                    .border(0.8.dp, cardBorder, RoundedCornerShape(18.dp))
+                    .pressableScale(pressedScale = 0.97f)
+                    .clickable {
+                        haptics.click()
+                        dismissAnimated()
+                        onOpenAudioPipeline()
+                    }
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(pillFill),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Rounded.GraphicEq, null, tint = fgPrimary, modifier = Modifier.size(18.dp))
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Audio Pipeline",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = fgPrimary
+                    )
+                    Text(
+                        text = buildString {
+                            append(activeRoute.name)
+                            append(" · ")
+                            append(precisionLabel)
+                            if (hardwareInfo.mixerSampleRateHz > 0) {
+                                append(" · ${AudioPipelineFormatter.formatSampleRate(hardwareInfo.mixerSampleRateHz)}")
+                            }
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = fgSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Icon(Icons.Rounded.ChevronRight, null, tint = fgMuted, modifier = Modifier.size(20.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun QualitySpecTile(
+    label: String,
+    value: String,
+    bg: Color,
+    labelColor: Color,
+    valueColor: Color,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(bg)
+            .padding(horizontal = 11.dp, vertical = 9.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = labelColor,
+            maxLines = 1
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Medium,
+            color = valueColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
 }
 
 private fun openSystemMediaOutput(context: Context) {

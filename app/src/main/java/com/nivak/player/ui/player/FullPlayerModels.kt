@@ -14,17 +14,21 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import com.nivak.player.domain.model.AppSettings
 import com.nivak.player.domain.model.LyricsBackgroundMode
 import com.nivak.player.domain.model.LyricsProvider
 import com.nivak.player.domain.model.LyricsStyleMode
 import com.nivak.player.domain.model.MusicChangeTransition
+import com.nivak.player.domain.model.PlaybackPositionState
 import com.nivak.player.domain.model.PlayerThemeStyle
 import com.nivak.player.domain.model.ProgressBarStyle
 import com.nivak.player.domain.model.RepeatModeState
 import com.nivak.player.domain.model.Song
+import kotlinx.coroutines.flow.StateFlow
 
 /**
  * Stable bundle of visual/playback configuration values consumed by [FullPlayerScreen].
@@ -81,9 +85,11 @@ data class PlayerActions(
     val onDownloadCurrentSong: (Song) -> Unit = {},
     val onRevertToOriginalStream: (Song) -> Unit = {},
     val onRevertToOriginalThumbnail: (Song) -> Unit = {},
+    val onRestoreAnimatedCanvas: (Song) -> Unit = {},
     val onPlayNext: (Song) -> Unit,
     val onAddToQueue: (Song) -> Unit,
     val onAddToPlaylist: (Song) -> Unit,
+    val onShareSong: (Song) -> Unit = {},
     val onShowSongInfo: (Song) -> Unit,
     val onGoToArtist: (String) -> Unit,
     val onGoToAlbum: (String) -> Unit,
@@ -115,6 +121,7 @@ class FullPlayerUiState {
     var showSleepTimer by mutableStateOf(false)
     var showAudioOutput by mutableStateOf(false)
     var showAudioPipeline by mutableStateOf(false)
+    var showQualitySheet by mutableStateOf(false)
     var showThemePicker by mutableStateOf(false)
     var showDeleteConfirm by mutableStateOf(false)
     var showRemainingTime by mutableStateOf(true)
@@ -128,9 +135,10 @@ class FullPlayerUiState {
     var sleepTimerAnchorInRoot by mutableStateOf<Offset?>(null)
     var audioOutputAnchorInRoot by mutableStateOf<Offset?>(null)
     var audioPipelineAnchorInRoot by mutableStateOf<Offset?>(null)
+    var qualityAnchorInRoot by mutableStateOf<Offset?>(null)
 
     val anyModalOpen: Boolean
-        get() = showQueueSheet || menuExpanded || showSleepTimer || showAudioOutput || showAudioPipeline
+        get() = showQueueSheet || menuExpanded || showSleepTimer || showAudioOutput || showAudioPipeline || showQualitySheet
 
     fun startSeek(value: Float) {
         isSeeking = true
@@ -158,6 +166,21 @@ internal data class PlayerInkPalette(
     val activeTint: androidx.compose.ui.graphics.Color
 )
 
+@Stable
+class PlayerMorphAnchors {
+    var artRect: Rect = Rect.Zero
+    var artCornerDp: Float = 0f
+    var titleRect: Rect = Rect.Zero
+    var playBtnRect: Rect = Rect.Zero
+    var nextBtnRect: Rect = Rect.Zero
+    var isImmersiveTheme: Boolean = false
+}
+
+val LocalPlayerMorphAnchors = staticCompositionLocalOf<PlayerMorphAnchors?> { null }
+val LocalPlayerExpandProgress = staticCompositionLocalOf { 1f }
+val LocalPlayerExpandProgressProvider = staticCompositionLocalOf<(() -> Float)> { { 1f } }
+val LocalPlaybackPositionFlow = staticCompositionLocalOf<StateFlow<PlaybackPositionState>?> { null }
+
 @OptIn(ExperimentalSharedTransitionApi::class)
 val LocalSharedTransitionScope = compositionLocalOf<SharedTransitionScope?> { null }
 
@@ -165,7 +188,7 @@ val LocalPlayerAnimatedScope = compositionLocalOf<AnimatedVisibilityScope?> { nu
 
 @OptIn(ExperimentalSharedTransitionApi::class)
 val PlayerLyricsBoundsTransform: BoundsTransform = BoundsTransform { _, _ ->
-    spring(dampingRatio = 0.86f, stiffness = 360f)
+    spring(dampingRatio = 0.88f, stiffness = 520f)
 }
 
 @OptIn(ExperimentalSharedTransitionApi::class)

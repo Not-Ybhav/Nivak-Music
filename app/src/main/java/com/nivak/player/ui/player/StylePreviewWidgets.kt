@@ -53,10 +53,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import com.nivak.player.domain.model.LyricsStyleMode
 import com.nivak.player.domain.model.PlayerThemeStyle
 import com.nivak.player.domain.model.ProgressBarStyle
+import com.nivak.player.ui.components.GlassOverlayCard
 import com.nivak.player.ui.theme.NivakThemeTokens
 import com.nivak.player.ui.theme.pressableScale
 import kotlin.math.PI
@@ -72,50 +72,47 @@ import kotlin.math.sin
 fun PlayerThemePickerDialog(
     selected: PlayerThemeStyle,
     onSelect: (PlayerThemeStyle) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    anchorInRoot: Offset? = null
 ) {
     val tokens = NivakThemeTokens.colors
-    Dialog(onDismissRequest = onDismiss) {
+    GlassOverlayCard(
+        title = "Player Theme",
+        centeredHeader = true,
+        showCloseButton = false,
+        anchorInRoot = anchorInRoot,
+        onDismiss = onDismiss
+    ) { dismissAnimated ->
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 560.dp)
-                .clip(RoundedCornerShape(28.dp))
-                .background(tokens.dialogBg)
-                .border(0.8.dp, tokens.dialogBorder, RoundedCornerShape(28.dp))
-                .padding(horizontal = 18.dp, vertical = 20.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Text("Player Theme", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, color = tokens.textPrimary)
-            Spacer(modifier = Modifier.height(14.dp))
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                PlayerThemeStyle.entries.forEach { style ->
-                    val isSelected = style == selected
-                    val rowBg by animateColorAsState(if (isSelected) tokens.selectedRowBg else Color.Transparent, tween(180), label = "pt_row")
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(rowBg)
-                            .pressableScale(0.96f)
-                            .clickable { onSelect(style) }
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        PlayerThemeMiniPreview(style = style, accent = tokens.accent)
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(style.displayName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = tokens.textPrimary)
-                            Text(style.subtitle, style = MaterialTheme.typography.labelSmall, color = tokens.textMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            PlayerThemeStyle.entries.forEach { style ->
+                val isSelected = style == selected
+                val rowBg by animateColorAsState(if (isSelected) tokens.selectedRowBg else Color.Transparent, tween(180), label = "pt_row")
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(rowBg)
+                        .pressableScale(0.96f)
+                        .clickable {
+                            dismissAnimated()
+                            onSelect(style)
                         }
-                        if (isSelected) {
-                            Icon(Icons.Rounded.Check, contentDescription = "Selected", tint = tokens.accent, modifier = Modifier.size(19.dp))
-                        }
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    PlayerThemeMiniPreview(style = style, accent = tokens.accent)
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(style.displayName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = tokens.textPrimary)
+                        Text(style.subtitle, style = MaterialTheme.typography.labelSmall, color = tokens.textMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                    if (isSelected) {
+                        Icon(Icons.Rounded.Check, contentDescription = "Selected", tint = tokens.accent, modifier = Modifier.size(19.dp))
                     }
                 }
             }
@@ -243,6 +240,15 @@ fun LyricsStyleMiniPreview(mode: LyricsStyleMode, accent: Color) {
         contentAlignment = Alignment.Center
     ) {
         when (mode) {
+            LyricsStyleMode.APPLE_MUSIC -> {
+                Canvas(modifier = Modifier.fillMaxSize().padding(8.dp)) {
+                    val w = size.width
+                    // Singer 1 left + Singer 2 right + active highlight + background vocal
+                    drawLine(ink, Offset(0f, 8f), Offset(w * 0.68f * t.coerceAtLeast(0.35f), 8f), 4.0f, StrokeCap.Round)
+                    drawLine(ink.copy(0.32f), Offset(0f, 15f), Offset(w * 0.42f, 15f), 2.4f, StrokeCap.Round)
+                    drawLine(ink.copy(0.34f), Offset(w * 0.34f, 25f), Offset(w, 25f), 3.2f, StrokeCap.Round)
+                }
+            }
             LyricsStyleMode.MINIMAL -> {
                 Canvas(modifier = Modifier.fillMaxSize().padding(8.dp)) {
                     val w = size.width
@@ -325,54 +331,51 @@ fun LyricsStyleMiniPreview(mode: LyricsStyleMode, accent: Color) {
 fun ProgressBarPickerDialog(
     selected: ProgressBarStyle,
     onSelect: (ProgressBarStyle) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    anchorInRoot: Offset? = null
 ) {
     val tokens = NivakThemeTokens.colors
-    Dialog(onDismissRequest = onDismiss) {
+    GlassOverlayCard(
+        title = "Progress Bar Style",
+        centeredHeader = true,
+        showCloseButton = false,
+        anchorInRoot = anchorInRoot,
+        onDismiss = onDismiss
+    ) { dismissAnimated ->
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 560.dp)
-                .clip(RoundedCornerShape(28.dp))
-                .background(tokens.dialogBg)
-                .border(0.8.dp, tokens.dialogBorder, RoundedCornerShape(28.dp))
-                .padding(horizontal = 18.dp, vertical = 20.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Text("Progress Bar Style", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, color = tokens.textPrimary)
-            Spacer(modifier = Modifier.height(14.dp))
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                ProgressBarStyle.entries.forEach { style ->
-                    val isSelected = style == selected
-                    val rowBg by animateColorAsState(if (isSelected) tokens.selectedRowBg else Color.Transparent, tween(180), label = "pb_row")
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(rowBg)
-                            .pressableScale(0.96f)
-                            .clickable { onSelect(style) }
-                            .padding(horizontal = 12.dp, vertical = 10.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(style.displayName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = tokens.textPrimary)
-                                Text(style.subtitle, style = MaterialTheme.typography.labelSmall, color = tokens.textMuted)
-                            }
-                            if (isSelected) Icon(Icons.Rounded.Check, null, tint = tokens.accent, modifier = Modifier.size(18.dp))
+            ProgressBarStyle.entries.forEach { style ->
+                val isSelected = style == selected
+                val rowBg by animateColorAsState(if (isSelected) tokens.selectedRowBg else Color.Transparent, tween(180), label = "pb_row")
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(rowBg)
+                        .pressableScale(0.96f)
+                        .clickable {
+                            dismissAnimated()
+                            onSelect(style)
                         }
-                        Spacer(modifier = Modifier.height(6.dp))
-                        ProgressBarLivePreview(style = style, active = tokens.accent, inactive = tokens.textMuted.copy(alpha = 0.28f))
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(style.displayName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = tokens.textPrimary)
+                            Text(style.subtitle, style = MaterialTheme.typography.labelSmall, color = tokens.textMuted)
+                        }
+                        if (isSelected) Icon(Icons.Rounded.Check, null, tint = tokens.accent, modifier = Modifier.size(18.dp))
                     }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    ProgressBarLivePreview(style = style, active = tokens.accent, inactive = tokens.textMuted.copy(alpha = 0.28f))
                 }
             }
         }

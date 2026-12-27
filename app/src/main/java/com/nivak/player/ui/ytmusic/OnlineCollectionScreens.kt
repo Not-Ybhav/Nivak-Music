@@ -41,9 +41,15 @@ import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.FindReplace
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -52,9 +58,9 @@ import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -62,31 +68,42 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.ColorUtils
 import androidx.palette.graphics.Palette
-import coil.ImageLoader
 import coil.compose.AsyncImage
+import coil.imageLoader
 import coil.request.ImageRequest
+import coil.size.Precision
 import com.nivak.player.data.ytmusic.YtMusicArtistPage
 import com.nivak.player.data.ytmusic.YtMusicCollectionPage
 import com.nivak.player.data.ytmusic.YtMusicItem
@@ -94,17 +111,22 @@ import com.nivak.player.data.ytmusic.YtMusicItemKind
 import com.nivak.player.ui.components.AlbumArt
 import com.nivak.player.ui.components.AnimatedArtistHeaderVideo
 import com.nivak.player.ui.components.ContextMenuAction
+import com.nivak.player.ui.components.GlassOverlayCard
 import com.nivak.player.ui.components.NivakContextMenu
+import com.nivak.player.ui.theme.NivakThemeTokens
+import com.nivak.player.ui.theme.appSharedElement
+import com.nivak.player.ui.theme.expressivePopWiggle
 import com.nivak.player.ui.theme.pressableScale
+import com.nivak.player.ui.theme.stableStatusBarsPadding
 import com.nivak.player.util.FormatUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 private enum class OnlineSortOrder(val label: String) {
-    DEFAULT("Default"),
+    DATE_ADDED_NEWEST("Newest added"),
+    DEFAULT("Playlist order"),
     NAME("Name"),
-    LENGTH("Length"),
-    RELEASE_DATE("Release date")
+    LENGTH("Length")
 }
 
 internal data class ExtractedPageColors(
@@ -181,7 +203,7 @@ internal fun rememberExtractedPageColors(
                     .allowHardware(false)
                     .size(128)
                     .build()
-                val drawable = ImageLoader(context).execute(req).drawable as? BitmapDrawable ?: return@runCatching null
+                val drawable = context.imageLoader.execute(req).drawable as? BitmapDrawable ?: return@runCatching null
                 val bmp: Bitmap = drawable.bitmap
                 val pal = Palette.from(bmp).generate()
 
@@ -282,7 +304,16 @@ fun OnlinePlaylistPageScreen(
     onShareUrl: (String, String) -> Unit,
     onOpenArtist: (String) -> Unit,
     onLikeTrack: (YtMusicItem) -> Unit,
-    modifier: Modifier = Modifier
+    onAddToPlaylist: (YtMusicItem) -> Unit = onLikeTrack,
+    onRenamePlaylist: ((String) -> Unit)? = null,
+    onRemoveTrack: ((YtMusicItem) -> Unit)? = null,
+    onMoveTrack: ((Int, Int) -> Unit)? = null,
+    onDeletePlaylist: (() -> Unit)? = null,
+    isImportedSpotifyPlaylist: Boolean = false,
+    onSearchFixMatch: (suspend (String) -> List<YtMusicItem>)? = null,
+    onApplyFixMatch: ((oldTrack: YtMusicItem, replacement: YtMusicItem) -> Unit)? = null,
+    modifier: Modifier = Modifier,
+    sharedCoverKey: String? = null
 ) {
     BackHandler { onBack() }
     val palette = rememberExtractedPageColors(page.artworkUrl, Color(0xFF2B1214))
@@ -294,11 +325,42 @@ fun OnlinePlaylistPageScreen(
 
     var showSearch by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
-    var sortOrder by remember { mutableStateOf(OnlineSortOrder.DEFAULT) }
+    val searchFocusRequester = remember { FocusRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
+    LaunchedEffect(showSearch) {
+        if (showSearch) {
+            listState.animateScrollToItem(index = 1, scrollOffset = -140)
+            kotlinx.coroutines.delay(90L)
+            runCatching {
+                searchFocusRequester.requestFocus()
+                keyboardController?.show()
+            }
+        } else {
+            focusManager.clearFocus(force = true)
+            keyboardController?.hide()
+        }
+    }
+    var sortOrder by remember(page.browseId, page.isAlbum) {
+        mutableStateOf(
+            if (!page.isAlbum && page.browseId != "VLLM") {
+                OnlineSortOrder.DATE_ADDED_NEWEST
+            } else {
+                OnlineSortOrder.DEFAULT
+            }
+        )
+    }
     var showSortMenu by remember { mutableStateOf(false) }
     var showMoreMenu by remember { mutableStateOf(false) }
+    var sortAnchorInRoot by remember { mutableStateOf<Offset?>(null) }
+    var moreAnchorInRoot by remember { mutableStateOf<Offset?>(null) }
     var subscribed by remember { mutableStateOf(false) }
     var menuTrack by remember { mutableStateOf<YtMusicItem?>(null) }
+    var menuTrackAnchor by remember { mutableStateOf<Offset?>(null) }
+    var fixMatchTarget by remember { mutableStateOf<YtMusicItem?>(null) }
+    var showRenameDialog by remember { mutableStateOf(false) }
+    var renameDraft by remember(page.title) { mutableStateOf(page.title) }
+    var showDeleteYtConfirm by remember { mutableStateOf(false) }
 
     val displayedTracks = remember(page.tracks, searchQuery, sortOrder) {
         val filtered = if (searchQuery.isBlank()) page.tracks
@@ -306,10 +368,10 @@ fun OnlinePlaylistPageScreen(
             it.title.contains(searchQuery, true) || it.artist.contains(searchQuery, true)
         }
         when (sortOrder) {
+            OnlineSortOrder.DATE_ADDED_NEWEST -> filtered.reversed()
             OnlineSortOrder.DEFAULT -> filtered
             OnlineSortOrder.NAME -> filtered.sortedBy { it.title.lowercase() }
             OnlineSortOrder.LENGTH -> filtered.sortedByDescending { it.durationSec }
-            OnlineSortOrder.RELEASE_DATE -> filtered.reversed()
         }
     }
 
@@ -335,8 +397,16 @@ fun OnlinePlaylistPageScreen(
                         .height(376.dp)
                 ) {
                     if (!page.artworkUrl.isNullOrBlank()) {
+                        val heroCtx = LocalContext.current
+                        val heroReq = remember(page.artworkUrl) {
+                            ImageRequest.Builder(heroCtx)
+                                .data(page.artworkUrl)
+                                .size(960)
+                                .precision(Precision.INEXACT)
+                                .build()
+                        }
                         AsyncImage(
-                            model = page.artworkUrl,
+                            model = heroReq,
                             contentDescription = page.title,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize()
@@ -407,7 +477,7 @@ fun OnlinePlaylistPageScreen(
                                     .clip(CircleShape)
                                     .background(Color.White.copy(alpha = 0.14f))
                                     .border(0.75.dp, Color.White.copy(alpha = 0.20f), CircleShape)
-                                    .pressableScale(0.9f)
+                                    .expressivePopWiggle(enabled = displayedTracks.isNotEmpty())
                                     .clickable(enabled = displayedTracks.isNotEmpty()) { onShufflePlay(displayedTracks) },
                                 contentAlignment = Alignment.Center
                             ) {
@@ -417,7 +487,7 @@ fun OnlinePlaylistPageScreen(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(999.dp))
                                     .background(palette.playAccent)
-                                    .pressableScale(0.94f)
+                                    .expressivePopWiggle(enabled = displayedTracks.isNotEmpty())
                                     .clickable(enabled = displayedTracks.isNotEmpty()) {
                                         onPlayTrack(displayedTracks.first(), displayedTracks)
                                     }
@@ -434,7 +504,7 @@ fun OnlinePlaylistPageScreen(
                                     .clip(CircleShape)
                                     .background(Color.White.copy(alpha = 0.14f))
                                     .border(0.75.dp, Color.White.copy(alpha = 0.20f), CircleShape)
-                                    .pressableScale(0.9f)
+                                    .expressivePopWiggle()
                                     .clickable { subscribed = !subscribed },
                                 contentAlignment = Alignment.Center
                             ) {
@@ -475,6 +545,7 @@ fun OnlinePlaylistPageScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 20.dp, vertical = 8.dp)
+                            .focusRequester(searchFocusRequester)
                     )
                 }
             }
@@ -494,15 +565,26 @@ fun OnlinePlaylistPageScreen(
                                 onClick = { onPlayTrack(track, displayedTracks) },
                                 onLongClick = { menuTrack = track }
                             )
-                            .padding(start = 20.dp, end = 6.dp, top = 11.dp, bottom = 11.dp),
+                            .padding(start = if (page.isAlbum) 20.dp else 18.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = "${idx + 1}",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = Color.White.copy(alpha = 0.65f),
-                            modifier = Modifier.width(30.dp)
-                        )
+                        if (page.isAlbum) {
+                            Text(
+                                text = "${idx + 1}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = Color.White.copy(alpha = 0.65f),
+                                modifier = Modifier.width(30.dp)
+                            )
+                        } else {
+                            AlbumArt(
+                                artworkUri = track.artworkUrl ?: page.artworkUrl,
+                                seed = "${track.title}-${track.artist}",
+                                shape = RoundedCornerShape(9.dp),
+                                maxSizePx = 192,
+                                modifier = Modifier.size(48.dp)
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                        }
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = track.title,
@@ -528,7 +610,11 @@ fun OnlinePlaylistPageScreen(
                                 modifier = Modifier.padding(end = 2.dp)
                             )
                         }
-                        IconButton(onClick = { menuTrack = track }) {
+                        var rowAnchor by remember { mutableStateOf<Offset?>(null) }
+                        IconButton(
+                            onClick = { menuTrackAnchor = rowAnchor; menuTrack = track },
+                            modifier = Modifier.onGloballyPositioned { rowAnchor = it.boundsInRoot().center }
+                        ) {
                             Icon(Icons.Rounded.MoreVert, contentDescription = "More", tint = Color.White.copy(alpha = 0.72f), modifier = Modifier.size(19.dp))
                         }
                     }
@@ -542,7 +628,7 @@ fun OnlinePlaylistPageScreen(
                 .fillMaxWidth()
                 .background(palette.dominantBg.copy(alpha = topBarBgAlpha))
         ) {
-            Column(modifier = Modifier.fillMaxWidth().statusBarsPadding()) {
+            Column(modifier = Modifier.fillMaxWidth().stableStatusBarsPadding()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -570,65 +656,27 @@ fun OnlinePlaylistPageScreen(
                             .padding(horizontal = 4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        IconButton(onClick = { showSearch = !showSearch }, modifier = Modifier.size(38.dp)) {
+                        IconButton(
+                            onClick = { showSearch = !showSearch },
+                            modifier = Modifier.size(38.dp)
+                        ) {
                             Icon(Icons.Rounded.Search, contentDescription = "Search in playlist", tint = Color.White, modifier = Modifier.size(20.dp))
                         }
-                        Box {
-                            IconButton(onClick = { showSortMenu = true }, modifier = Modifier.size(38.dp)) {
-                                Icon(Icons.AutoMirrored.Rounded.Sort, contentDescription = "Sort", tint = Color.White, modifier = Modifier.size(20.dp))
-                            }
-                            DropdownMenu(expanded = showSortMenu, onDismissRequest = { showSortMenu = false }) {
-                                OnlineSortOrder.entries.forEach { order ->
-                                    DropdownMenuItem(
-                                        text = { Text(order.label + if (order == sortOrder) "  ✓" else "") },
-                                        onClick = { sortOrder = order; showSortMenu = false }
-                                    )
-                                }
-                            }
+                        IconButton(
+                            onClick = { showSortMenu = true },
+                            modifier = Modifier
+                                .size(38.dp)
+                                .onGloballyPositioned { sortAnchorInRoot = it.boundsInRoot().center }
+                        ) {
+                            Icon(Icons.AutoMirrored.Rounded.Sort, contentDescription = "Sort", tint = Color.White, modifier = Modifier.size(20.dp))
                         }
-                        Box {
-                            IconButton(onClick = { showMoreMenu = true }, modifier = Modifier.size(38.dp)) {
-                                Icon(Icons.Rounded.MoreVert, contentDescription = "More", tint = Color.White, modifier = Modifier.size(20.dp))
-                            }
-                            DropdownMenu(expanded = showMoreMenu, onDismissRequest = { showMoreMenu = false }) {
-                                DropdownMenuItem(
-                                    text = { Text("Add all to queue") },
-                                    leadingIcon = { Icon(Icons.AutoMirrored.Rounded.QueueMusic, null) },
-                                    onClick = {
-                                        showMoreMenu = false
-                                        displayedTracks.forEach(onAddToQueue)
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Download all") },
-                                    leadingIcon = { Icon(Icons.Rounded.Download, null) },
-                                    onClick = {
-                                        showMoreMenu = false
-                                        onDownloadAll(displayedTracks)
-                                    }
-                                )
-                                if (page.artist.isNotBlank()) {
-                                    DropdownMenuItem(
-                                        text = { Text("Go to artist") },
-                                        leadingIcon = { Icon(Icons.Rounded.Person, null) },
-                                        onClick = { showMoreMenu = false; onOpenArtist(page.artist) }
-                                    )
-                                }
-                                DropdownMenuItem(
-                                    text = { Text(if (subscribed) "Subscribed" else "Subscribe") },
-                                    leadingIcon = { Icon(if (subscribed) Icons.Rounded.Star else Icons.Rounded.StarBorder, null) },
-                                    onClick = { subscribed = !subscribed; showMoreMenu = false }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Share") },
-                                    leadingIcon = { Icon(Icons.Rounded.Share, null) },
-                                    onClick = {
-                                        showMoreMenu = false
-                                        val url = "https://music.youtube.com/playlist?list=${page.browseId.removePrefix("VL")}"
-                                        onShareUrl(page.title, url)
-                                    }
-                                )
-                            }
+                        IconButton(
+                            onClick = { showMoreMenu = true },
+                            modifier = Modifier
+                                .size(38.dp)
+                                .onGloballyPositioned { moreAnchorInRoot = it.boundsInRoot().center }
+                        ) {
+                            Icon(Icons.Rounded.MoreVert, contentDescription = "More", tint = Color.White, modifier = Modifier.size(20.dp))
                         }
                     }
                 }
@@ -638,23 +686,353 @@ fun OnlinePlaylistPageScreen(
             }
         }
 
+        if (showSortMenu) {
+            val tokens = NivakThemeTokens.colors
+            val fgPrimary = if (tokens.isDark) Color.White else Color(0xFF111318)
+            val fgMuted = if (tokens.isDark) Color.White.copy(alpha = 0.70f) else Color(0xFF4B5260)
+            GlassOverlayCard(
+                title = "Sort by",
+                centeredHeader = true,
+                showCloseButton = false,
+                anchorInRoot = sortAnchorInRoot,
+                onDismiss = { showSortMenu = false }
+            ) { dismissAnimated ->
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    OnlineSortOrder.entries.forEach { order ->
+                        val isSel = order == sortOrder
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(if (isSel) tokens.selectedRowBg else Color.Transparent)
+                                .pressableScale(0.97f)
+                                .clickable {
+                                    sortOrder = order
+                                    dismissAnimated()
+                                }
+                                .padding(horizontal = 14.dp, vertical = 13.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = order.label,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (isSel) fgPrimary else fgMuted,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (isSel) {
+                                Icon(Icons.Rounded.Check, contentDescription = null, tint = tokens.accent, modifier = Modifier.size(19.dp))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        NivakContextMenu(
+            expanded = showMoreMenu,
+            onDismiss = { showMoreMenu = false },
+            anchorInRoot = moreAnchorInRoot,
+            title = page.title,
+            actions = buildList {
+                add(ContextMenuAction("Add all to queue", Icons.AutoMirrored.Rounded.QueueMusic) {
+                    displayedTracks.forEach(onAddToQueue)
+                })
+                add(ContextMenuAction("Download all", Icons.Rounded.Download) {
+                    onDownloadAll(displayedTracks)
+                })
+                if (page.artist.isNotBlank()) {
+                    add(ContextMenuAction("Go to artist", Icons.Rounded.Person, dividerBefore = true) {
+                        onOpenArtist(page.artist)
+                    })
+                }
+                add(ContextMenuAction(if (subscribed) "Subscribed" else "Subscribe", if (subscribed) Icons.Rounded.Star else Icons.Rounded.StarBorder) {
+                    subscribed = !subscribed
+                })
+                if (page.isEditable && onRenamePlaylist != null) {
+                    add(ContextMenuAction("Rename playlist", Icons.Rounded.Edit, dividerBefore = true) {
+                        renameDraft = page.title
+                        showRenameDialog = true
+                    })
+                }
+                if ((page.isEditable || page.browseId.startsWith("spotify_pl_")) && onDeletePlaylist != null) {
+                    add(ContextMenuAction("Delete playlist", Icons.Rounded.DeleteOutline, isDestructive = true) {
+                        showDeleteYtConfirm = true
+                    })
+                }
+                add(ContextMenuAction("Share", Icons.Rounded.Share, dividerBefore = !page.isEditable) {
+                    val url = "https://music.youtube.com/playlist?list=${page.browseId.removePrefix("VL")}"
+                    onShareUrl(page.title, url)
+                })
+            }
+        )
+
         menuTrack?.let { track ->
+            val trackIdx = page.tracks.indexOfFirst { it === track || (it.id == track.id && it.setVideoId == track.setVideoId) }
             NivakContextMenu(
                 expanded = true,
                 onDismiss = { menuTrack = null },
+                anchorInRoot = menuTrackAnchor,
                 title = track.title,
-                actions = listOf(
-                    ContextMenuAction("Play next", Icons.AutoMirrored.Rounded.PlaylistPlay) { onPlayNext(track) },
-                    ContextMenuAction("Add to queue", Icons.AutoMirrored.Rounded.QueueMusic) { onAddToQueue(track) },
-                    ContextMenuAction("Add to playlist", Icons.AutoMirrored.Rounded.PlaylistAdd, dividerBefore = true) { onLikeTrack(track) },
-                    ContextMenuAction("Like", Icons.Rounded.FavoriteBorder) { onLikeTrack(track) },
-                    ContextMenuAction("Go to artist", Icons.Rounded.Person) { onOpenArtist(track.artist) },
-                    ContextMenuAction("Download", Icons.Rounded.Download, dividerBefore = true) { onDownloadTrack(track) },
-                    ContextMenuAction("Share", Icons.Rounded.Share) {
-                        onShareUrl(track.title, "https://music.youtube.com/watch?v=${track.id}")
+                actions = buildList {
+                    add(ContextMenuAction("Play next", Icons.AutoMirrored.Rounded.PlaylistPlay) { onPlayNext(track) })
+                    add(ContextMenuAction("Add to queue", Icons.AutoMirrored.Rounded.QueueMusic) { onAddToQueue(track) })
+                    add(ContextMenuAction("Add to playlist", Icons.AutoMirrored.Rounded.PlaylistAdd, dividerBefore = true) { onAddToPlaylist(track) })
+                    add(ContextMenuAction("Like", Icons.Rounded.FavoriteBorder) { onLikeTrack(track) })
+                    add(ContextMenuAction("Go to artist", Icons.Rounded.Person) { onOpenArtist(track.artist) })
+                    if (page.isEditable && sortOrder == OnlineSortOrder.DEFAULT && searchQuery.isBlank() && onMoveTrack != null && trackIdx >= 0) {
+                        if (trackIdx > 0) {
+                            add(ContextMenuAction("Move up", Icons.Rounded.KeyboardArrowUp, dividerBefore = true) {
+                                onMoveTrack(trackIdx, trackIdx - 1)
+                            })
+                        }
+                        if (trackIdx < page.tracks.lastIndex) {
+                            add(ContextMenuAction("Move down", Icons.Rounded.KeyboardArrowDown) {
+                                onMoveTrack(trackIdx, trackIdx + 1)
+                            })
+                        }
                     }
-                )
+                    if (page.isEditable && onRemoveTrack != null) {
+                        add(ContextMenuAction("Remove from playlist", Icons.Rounded.DeleteOutline, isDestructive = true) {
+                            onRemoveTrack(track)
+                        })
+                    }
+                    if (isImportedSpotifyPlaylist && onSearchFixMatch != null && onApplyFixMatch != null) {
+                        add(ContextMenuAction("Fix match", Icons.Rounded.FindReplace, dividerBefore = true) {
+                            fixMatchTarget = track
+                        })
+                    }
+                    add(ContextMenuAction("Download", Icons.Rounded.Download, dividerBefore = true) { onDownloadTrack(track) })
+                    add(ContextMenuAction("Share", Icons.Rounded.Share) {
+                        onShareUrl(track.title, "https://music.youtube.com/watch?v=${track.id}")
+                    })
+                }
             )
+        }
+
+        if (showRenameDialog && onRenamePlaylist != null) {
+            val tokens = NivakThemeTokens.colors
+            AlertDialog(
+                onDismissRequest = { showRenameDialog = false },
+                containerColor = tokens.dialogBg,
+                title = { Text("Rename YT Music playlist", color = tokens.textPrimary) },
+                text = {
+                    OutlinedTextField(
+                        value = renameDraft,
+                        onValueChange = { renameDraft = it },
+                        singleLine = true,
+                        label = { Text("Playlist name") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            onRenamePlaylist(renameDraft.trim())
+                            showRenameDialog = false
+                        },
+                        enabled = renameDraft.isNotBlank()
+                    ) { Text("Save") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showRenameDialog = false }) { Text("Cancel") }
+                }
+            )
+        }
+
+        if (showDeleteYtConfirm && onDeletePlaylist != null) {
+            val tokens = NivakThemeTokens.colors
+            AlertDialog(
+                onDismissRequest = { showDeleteYtConfirm = false },
+                containerColor = tokens.dialogBg,
+                title = { Text("Delete \"${page.title}\"?", color = tokens.textPrimary) },
+                text = {
+                    Text(
+                        text = if (page.browseId.startsWith("spotify_pl_")) {
+                            "Remove \"${page.title}\" from your library?"
+                        } else {
+                            "This will permanently delete the playlist from your YouTube Music account."
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = tokens.textMuted
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        showDeleteYtConfirm = false
+                        onDeletePlaylist()
+                    }) {
+                        Text("Delete", color = Color(0xFFFF5A5F), fontWeight = FontWeight.SemiBold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showDeleteYtConfirm = false }) { Text("Cancel") }
+                }
+            )
+        }
+
+        fixMatchTarget?.let { targetTrack ->
+            if (onSearchFixMatch != null && onApplyFixMatch != null) {
+                FixMatchDialog(
+                    initialTitle = targetTrack.title,
+                    initialArtist = targetTrack.artist,
+                    onSearchCandidates = onSearchFixMatch,
+                    onSelectCandidate = { replacement ->
+                        onApplyFixMatch(targetTrack, replacement)
+                        fixMatchTarget = null
+                    },
+                    onDismiss = { fixMatchTarget = null }
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Shared overlay dialog allowing users to pick the right YouTube Music match for any
+ * Spotify-imported song (used from both online YT playlists and offline imported playlists).
+ */
+@Composable
+fun FixMatchDialog(
+    initialTitle: String,
+    initialArtist: String,
+    onSearchCandidates: suspend (String) -> List<YtMusicItem>,
+    onSelectCandidate: (YtMusicItem) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val tokens = NivakThemeTokens.colors
+    var query by remember(initialTitle, initialArtist) {
+        mutableStateOf(listOf(initialTitle, initialArtist).filter { it.isNotBlank() }.joinToString(" "))
+    }
+    var candidates by remember { mutableStateOf<List<YtMusicItem>>(emptyList()) }
+    var isLoading by remember { mutableStateOf(false) }
+    var searchNonce by remember { mutableStateOf(0) }
+    val scope = rememberCoroutineScope()
+
+    LaunchedEffect(query, searchNonce) {
+        if (query.isBlank()) {
+            candidates = emptyList()
+            isLoading = false
+            return@LaunchedEffect
+        }
+        isLoading = true
+        candidates = onSearchCandidates(query)
+        isLoading = false
+    }
+
+    GlassOverlayCard(
+        title = "Fix match",
+        subtitle = "$initialTitle — $initialArtist",
+        centeredHeader = true,
+        showCloseButton = false,
+        maxHeight = 560.dp,
+        onDismiss = onDismiss
+    ) { dismissAnimated ->
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                singleLine = true,
+                label = { Text("Search YouTube Music") },
+                trailingIcon = {
+                    IconButton(onClick = { scope.launch { searchNonce++ } }) {
+                        Icon(Icons.Rounded.Search, contentDescription = "Search", tint = tokens.accent)
+                    }
+                },
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = tokens.accent,
+                    unfocusedBorderColor = tokens.divider,
+                    focusedTextColor = tokens.textPrimary,
+                    unfocusedTextColor = tokens.textPrimary
+                ),
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            if (isLoading) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp, color = tokens.accent)
+                }
+            } else if (candidates.isEmpty()) {
+                Text(
+                    text = "No candidates found. Try editing the search query.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = tokens.textMuted,
+                    modifier = Modifier.padding(vertical = 12.dp)
+                )
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    items(candidates, key = { it.id }) { cand ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(tokens.surfaceElevated)
+                                .pressableScale(0.98f)
+                                .clickable {
+                                    onSelectCandidate(cand)
+                                    dismissAnimated()
+                                }
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            AlbumArt(
+                                artworkUri = cand.artworkUrl,
+                                seed = "${cand.title}-${cand.artist}",
+                                shape = RoundedCornerShape(8.dp),
+                                maxSizePx = 144,
+                                modifier = Modifier.size(44.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = cand.title,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = tokens.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = buildString {
+                                        append(cand.artist)
+                                        if (cand.durationSec > 0) {
+                                            append(" • ${FormatUtils.formatDuration(cand.durationSec * 1000L)}")
+                                        }
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = tokens.textMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Text(
+                                text = "Use",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = tokens.accent
+                            )
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End
+            ) {
+                TextButton(onClick = { dismissAnimated() }) {
+                    Text("Cancel", color = tokens.textMuted)
+                }
+            }
         }
     }
 }
@@ -683,9 +1061,12 @@ fun OnlineArtistPageScreen(
     onOpenItem: (YtMusicItem) -> Unit,
     onShareUrl: (String, String) -> Unit,
     onLikeTrack: (YtMusicItem) -> Unit,
+    onAddToPlaylist: (YtMusicItem) -> Unit = onLikeTrack,
+    onToggleSubscribe: (YtMusicArtistPage) -> Unit = {},
     animatedArtistCanvasEnabled: Boolean = true,
     animatedArtworkOnMobileData: Boolean = false,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    sharedCoverKey: String? = null
 ) {
     BackHandler { onBack() }
     var videoBgColor by remember(page.name) { mutableStateOf<Color?>(null) }
@@ -704,8 +1085,10 @@ fun OnlineArtistPageScreen(
     }
     val topBarBgAlpha by animateFloatAsState(if (isScrolled) 0.90f else 0f, tween(220), label = "art_bar_alpha")
 
-    var subscribed by remember { mutableStateOf(false) }
+    var showArtistMenu by remember { mutableStateOf(false) }
+    var artistMenuAnchor by remember { mutableStateOf<Offset?>(null) }
     var menuTrack by remember { mutableStateOf<YtMusicItem?>(null) }
+    var menuTrackAnchor by remember { mutableStateOf<Offset?>(null) }
 
     val featuredRelease = remember(page.shelves) {
         val preferredShelf = page.shelves.firstOrNull {
@@ -742,8 +1125,16 @@ fun OnlineArtistPageScreen(
                         .clipToBounds()
                 ) {
                     if (!page.bannerUrl.isNullOrBlank()) {
+                        val bannerCtx = LocalContext.current
+                        val bannerReq = remember(page.bannerUrl) {
+                            ImageRequest.Builder(bannerCtx)
+                                .data(page.bannerUrl)
+                                .size(960)
+                                .precision(Precision.INEXACT)
+                                .build()
+                        }
                         AsyncImage(
-                            model = page.bannerUrl,
+                            model = bannerReq,
                             contentDescription = page.name,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize()
@@ -799,7 +1190,7 @@ fun OnlineArtistPageScreen(
                                     .clip(CircleShape)
                                     .background(Color.White.copy(alpha = 0.14f))
                                     .border(0.75.dp, Color.White.copy(alpha = 0.22f), CircleShape)
-                                    .pressableScale(0.9f)
+                                    .expressivePopWiggle(enabled = page.topSongs.isNotEmpty())
                                     .clickable(enabled = page.topSongs.isNotEmpty()) { onShufflePlay(page.topSongs) },
                                 contentAlignment = Alignment.Center
                             ) {
@@ -810,7 +1201,7 @@ fun OnlineArtistPageScreen(
                                     .size(62.dp)
                                     .clip(CircleShape)
                                     .background(palette.playAccent)
-                                    .pressableScale(0.92f)
+                                    .expressivePopWiggle(enabled = page.topSongs.isNotEmpty())
                                     .clickable(enabled = page.topSongs.isNotEmpty()) {
                                         onPlayTrack(page.topSongs.first(), page.topSongs)
                                     },
@@ -818,14 +1209,15 @@ fun OnlineArtistPageScreen(
                             ) {
                                 Icon(Icons.Rounded.PlayArrow, contentDescription = "Play", tint = palette.playIconInk, modifier = Modifier.size(32.dp))
                             }
+                            val subscribed = page.isSubscribed
                             Box(
                                 modifier = Modifier
                                     .size(46.dp)
                                     .clip(CircleShape)
                                     .background(Color.White.copy(alpha = 0.14f))
                                     .border(0.75.dp, Color.White.copy(alpha = 0.22f), CircleShape)
-                                    .pressableScale(0.9f)
-                                    .clickable { subscribed = !subscribed },
+                                    .expressivePopWiggle()
+                                    .clickable { onToggleSubscribe(page) },
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
@@ -927,7 +1319,7 @@ fun OnlineArtistPageScreen(
                             contentPadding = PaddingValues(horizontal = 20.dp),
                             horizontalArrangement = Arrangement.spacedBy(16.dp)
                         ) {
-                            items(cols.size) { ci ->
+                            items(cols.size, key = { ci -> "ar_col_$ci" }) { ci ->
                                 Column(
                                     modifier = Modifier.width(304.dp),
                                     verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -949,7 +1341,13 @@ fun OnlineArtistPageScreen(
                                                 Text(song.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                                 Text(song.artist.ifBlank { page.name }, style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.70f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                             }
-                                            IconButton(onClick = { menuTrack = song }, modifier = Modifier.size(34.dp)) {
+                                            var rowAnchor by remember { mutableStateOf<Offset?>(null) }
+                                            IconButton(
+                                                onClick = { menuTrackAnchor = rowAnchor; menuTrack = song },
+                                                modifier = Modifier
+                                                    .size(34.dp)
+                                                    .onGloballyPositioned { rowAnchor = it.boundsInRoot().center }
+                                            ) {
                                                 Icon(Icons.Rounded.MoreVert, contentDescription = "More", tint = Color.White.copy(alpha = 0.72f), modifier = Modifier.size(18.dp))
                                             }
                                         }
@@ -1072,7 +1470,7 @@ fun OnlineArtistPageScreen(
                 .fillMaxWidth()
                 .background(palette.dominantBg.copy(alpha = topBarBgAlpha))
         ) {
-            Column(modifier = Modifier.fillMaxWidth().statusBarsPadding()) {
+            Column(modifier = Modifier.fillMaxWidth().stableStatusBarsPadding()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1113,6 +1511,17 @@ fun OnlineArtistPageScreen(
                         ) {
                             Icon(Icons.Rounded.Share, contentDescription = "Share artist", tint = Color.White, modifier = Modifier.size(18.dp))
                         }
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .onGloballyPositioned { artistMenuAnchor = it.boundsInRoot().center }
+                                .clip(CircleShape)
+                                .pressableScale(0.88f)
+                                .clickable { showArtistMenu = true },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Rounded.MoreVert, contentDescription = "Artist options", tint = Color.White, modifier = Modifier.size(19.dp))
+                        }
                         if (!userAvatarUrl.isNullOrBlank()) {
                             AlbumArt(
                                 artworkUri = userAvatarUrl,
@@ -1129,15 +1538,40 @@ fun OnlineArtistPageScreen(
             }
         }
 
+        NivakContextMenu(
+            expanded = showArtistMenu,
+            onDismiss = { showArtistMenu = false },
+            anchorInRoot = artistMenuAnchor,
+            title = page.name,
+            actions = buildList {
+                if (page.topSongs.isNotEmpty()) {
+                    add(ContextMenuAction("Play top songs", Icons.Rounded.PlayArrow) {
+                        onPlayTrack(page.topSongs.first(), page.topSongs)
+                    })
+                    add(ContextMenuAction("Shuffle top songs", Icons.Rounded.Shuffle) {
+                        onShufflePlay(page.topSongs)
+                    })
+                }
+                val subscribed = page.isSubscribed
+                add(ContextMenuAction(if (subscribed) "Subscribed" else "Subscribe", if (subscribed) Icons.Rounded.Star else Icons.Rounded.StarBorder, dividerBefore = page.topSongs.isNotEmpty()) {
+                    onToggleSubscribe(page)
+                })
+                add(ContextMenuAction("Share artist", Icons.Rounded.Share) {
+                    onShareUrl(page.name, "https://music.youtube.com/channel/${page.browseId}")
+                })
+            }
+        )
+
         menuTrack?.let { track ->
             NivakContextMenu(
                 expanded = true,
                 onDismiss = { menuTrack = null },
+                anchorInRoot = menuTrackAnchor,
                 title = track.title,
                 actions = listOf(
                     ContextMenuAction("Play next", Icons.AutoMirrored.Rounded.PlaylistPlay) { onPlayNext(track) },
                     ContextMenuAction("Add to queue", Icons.AutoMirrored.Rounded.QueueMusic) { onAddToQueue(track) },
-                    ContextMenuAction("Add to playlist", Icons.AutoMirrored.Rounded.PlaylistAdd, dividerBefore = true) { onLikeTrack(track) },
+                    ContextMenuAction("Add to playlist", Icons.AutoMirrored.Rounded.PlaylistAdd, dividerBefore = true) { onAddToPlaylist(track) },
                     ContextMenuAction("Like", Icons.Rounded.FavoriteBorder) { onLikeTrack(track) },
                     ContextMenuAction("Download", Icons.Rounded.Download, dividerBefore = true) { onDownloadTrack(track) },
                     ContextMenuAction("Share", Icons.Rounded.Share) {

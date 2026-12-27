@@ -2,11 +2,12 @@ package com.nivak.player.data.lyrics
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
 import java.net.URLEncoder
+import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.abs
@@ -24,6 +25,14 @@ data class LrcLibResult(
 @Singleton
 class LrcLibClient @Inject constructor() {
 
+    private val client by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(6, TimeUnit.SECONDS)
+            .readTimeout(8, TimeUnit.SECONDS)
+            .callTimeout(10, TimeUnit.SECONDS)
+            .build()
+    }
+
     suspend fun fetchLyrics(
         title: String,
         artist: String,
@@ -31,18 +40,28 @@ class LrcLibClient @Inject constructor() {
     ): LrcLibResult? = withContext(Dispatchers.IO) {
         val cleanTitle = cleanQuery(title)
         val cleanArtist = if (artist.equals("Unknown Artist", ignoreCase = true)) "" else cleanQuery(artist)
+        val primary = primaryArtist(cleanArtist)
         val seconds = (durationMs / 1000L).toInt().coerceAtLeast(0)
 
-        // 1. Try exact match first
-        val exact = if (cleanArtist.isNotEmpty() && seconds > 0) {
-            runCatching { exactMatch(cleanTitle, cleanArtist, seconds) }.getOrNull()
-        } else null
-        if (exact != null && (!exact.syncedLyrics.isNullOrBlank() || !exact.plainLyrics.isNullOrBlank())) {
-            return@withContext exact
+        // 1. Exact match with full cleaned artist, then primary artist fallback
+        val artistsToTry = listOf(cleanArtist, primary).filter { it.isNotBlank() }.distinct()
+        for (art in artistsToTry) {
+            if (seconds > 0) {
+                val exact = runCatching { exactMatch(cleanTitle, art, seconds) }.getOrNull()
+                if (exact != null && (!exact.syncedLyrics.isNullOrBlank() || !exact.plainLyrics.isNullOrBlank())) {
+                    return@withContext exact
+                }
+            }
         }
 
-        // 2. Fallback to fuzzy search selecting closest duration hit (preferring synced lyrics)
-        runCatching { searchBestHit(cleanTitle, cleanArtist, seconds) }.getOrNull()
+        // 2. Fuzzy search with primary artist first, then title-only fallback
+        for (art in artistsToTry + "") {
+            val hit = runCatching { searchBestHit(cleanTitle, art, seconds) }.getOrNull()
+            if (hit != null && (!hit.syncedLyrics.isNullOrBlank() || !hit.plainLyrics.isNullOrBlank())) {
+                return@withContext hit
+            }
+        }
+        null
     }
 
     private fun exactMatch(title: String, artist: String, seconds: Int): LrcLibResult? {
@@ -96,23 +115,23 @@ class LrcLibClient @Inject constructor() {
     }
 
     private fun httpGet(urlStr: String): String? {
-        var connection: HttpURLConnection? = null
         return try {
-            connection = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 6_000
-                readTimeout = 7_000
-                setRequestProperty("User-Agent", "NivakPlayer/1.0 (https://github.com/nivak)")
-                setRequestProperty("Accept", "application/json")
+            val req = Request.Builder()
+                .url(urlStr)
+                .header("User-Agent", "NivakPlayer/1.0 (https://github.com/Not-Ybhav/Nivak-Music)")
+                .header("Accept", "application/json")
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                resp.body?.string()
             }
-            if (connection.responseCode !in 200..299) return null
-            connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
         } catch (_: Exception) {
             null
-        } finally {
-            connection?.disconnect()
         }
     }
+
+    private fun primaryArtist(artist: String): String =
+        artist.split(ARTIST_SEP_REGEX).firstOrNull { it.isNotBlank() }?.trim().orEmpty()
 
     private fun encode(value: String): String = URLEncoder.encode(value, "UTF-8")
 
@@ -127,6 +146,7 @@ class LrcLibClient @Inject constructor() {
 
     companion object {
         private const val BASE_URL = "https://lrclib.net/api"
+        private val ARTIST_SEP_REGEX = Regex("""\s*(?:,|&|/|\band\b|\bx\b|\bwith\b|\bfeat\.?|\bft\.?)\s*""", RegexOption.IGNORE_CASE)
         private val NOISE_REGEX = Regex(
             """\((?:from|feat\.?|ft\.?|official|lyrical|video|audio|remix|slowed|reverb)[^)]*\)|\[[^]]*]|""" +
                 """\b(?:official (?:video|audio|music video)|lyrical|full song|4k video|hd audio)\b""",

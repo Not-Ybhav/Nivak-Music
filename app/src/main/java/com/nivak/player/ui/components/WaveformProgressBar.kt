@@ -43,6 +43,7 @@ fun WaveformProgressBar(
     activeColor: Color,
     inactiveColor: Color,
     autoMixWindowFraction: Float = 0f,
+    isAutoMixing: Boolean = false,
     onSeekChange: (Float) -> Unit,
     onSeekFinish: () -> Unit,
     modifier: Modifier = Modifier
@@ -54,6 +55,7 @@ fun WaveformProgressBar(
     val currentOnChange by rememberUpdatedState(onSeekChange)
     val currentOnFinish by rememberUpdatedState(onSeekFinish)
     val haptics = rememberNivakHaptics()
+    val blinkAlpha = rememberAutoMixBlinkAlpha(isAutoMixing)
 
     LaunchedEffect(tapSeq) {
         if (tapSeq > 0) {
@@ -204,7 +206,7 @@ fun WaveformProgressBar(
         val featherPx = 4.dp.toPx()
         val gradStart = (progressX - featherPx).coerceIn(0f, w)
         val gradEnd = (progressX + featherPx).coerceIn(gradStart + 0.5f, (w + 0.5f).coerceAtLeast(gradStart + 0.5f))
-        val brightActive = if (glowAlpha > 0.01f) {
+        val baseBrightActive = if (glowAlpha > 0.01f) {
             Color(
                 red = (activeColor.red + (1f - activeColor.red) * 0.25f * glowAlpha).coerceIn(0f, 1f),
                 green = (activeColor.green + (1f - activeColor.green) * 0.25f * glowAlpha).coerceIn(0f, 1f),
@@ -212,6 +214,9 @@ fun WaveformProgressBar(
                 alpha = (activeColor.alpha + 0.12f * glowAlpha).coerceIn(0f, 1f)
             )
         } else activeColor
+        val brightActive = if (isAutoMixing) {
+            baseBrightActive.copy(alpha = (baseBrightActive.alpha * blinkAlpha).coerceIn(0.28f, 1f))
+        } else baseBrightActive
 
         // Generous float32-safe stop margins so coerceIn can NEVER receive min > max
         val stop0 = (gradStart / w).coerceIn(0f, 0.990f)
@@ -226,7 +231,7 @@ fun WaveformProgressBar(
                 stop0 to brightActive,
                 stop1 to inactiveColor,
                 tailStart to inactiveColor,
-                1f to activeColor.copy(alpha = 0.48f)
+                1f to activeColor.copy(alpha = if (isAutoMixing) 0.68f * blinkAlpha else 0.42f)
             )
         } else {
             arrayOf(
@@ -240,6 +245,15 @@ fun WaveformProgressBar(
         drawRect(
             brush = Brush.horizontalGradient(colorStops = stops, startX = 0f, endX = w),
             blendMode = BlendMode.SrcIn
+        )
+        drawAutoMixTriggerMarker(
+            w = w,
+            cy = cy,
+            autoMixWindowFraction = autoMixWindowFraction,
+            activeColor = activeColor,
+            isAutoMixing = isAutoMixing,
+            blinkAlpha = blinkAlpha,
+            barHeightPx = 6.dp.toPx()
         )
     }
 }

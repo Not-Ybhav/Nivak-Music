@@ -3,8 +3,10 @@ package com.nivak.player.ui.home
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.nivak.player.data.repository.MusicRepository
+import com.nivak.player.data.repository.PlaylistRepository
 import com.nivak.player.domain.model.Artist
 import com.nivak.player.domain.model.Mix
+import com.nivak.player.domain.model.Playlist
 import com.nivak.player.domain.model.Song
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.SharingStarted
@@ -15,10 +17,14 @@ import javax.inject.Inject
 
 @HiltViewModel
 class HomeViewModel @Inject constructor(
-    musicRepository: MusicRepository
+    musicRepository: MusicRepository,
+    playlistRepository: PlaylistRepository
 ) : ViewModel() {
 
     val allSongs: StateFlow<List<Song>> = musicRepository.allSongs
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val playlists: StateFlow<List<Playlist>> = playlistRepository.playlists
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val speedDial: StateFlow<List<Song>> = musicRepository.speedDialSongs

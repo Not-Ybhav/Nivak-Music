@@ -23,6 +23,24 @@ class AudioPipelineStateHolder @Inject constructor() {
     private val _preferredOutputDeviceId = MutableStateFlow<Int?>(null)
     val preferredOutputDeviceId: StateFlow<Int?> = _preferredOutputDeviceId.asStateFlow()
 
+    private val _isPhoneSpeakerActive = MutableStateFlow(true)
+    val isPhoneSpeakerActive: StateFlow<Boolean> = _isPhoneSpeakerActive.asStateFlow()
+
+    private val _activeRouteLabel = MutableStateFlow("Phone speaker")
+    val activeRouteLabel: StateFlow<String> = _activeRouteLabel.asStateFlow()
+
+    private val _floatOutputConfigured = MutableStateFlow(false)
+    val floatOutputConfigured: StateFlow<Boolean> = _floatOutputConfigured.asStateFlow()
+
+    fun updateAudioRouteInfo(isPhoneSpeaker: Boolean, routeLabel: String) {
+        _isPhoneSpeakerActive.value = isPhoneSpeaker
+        if (routeLabel.isNotBlank()) _activeRouteLabel.value = routeLabel
+    }
+
+    fun updateFloatOutputConfigured(enabled: Boolean) {
+        _floatOutputConfigured.value = enabled
+    }
+
     fun setSnapshot(snapshot: AudioPipelineTelemetry) {
         _telemetry.value = snapshot
     }

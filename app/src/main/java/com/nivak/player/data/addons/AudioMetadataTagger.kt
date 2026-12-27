@@ -107,6 +107,36 @@ class AudioMetadataTagger @Inject constructor(
     }
 
     private fun fetchCoverBytes(urlStr: String): ByteArray? {
+        val upgraded = BitChordParser.upgradeArtworkUrl(urlStr) ?: urlStr
+        val raw = downloadRawImageBytes(upgraded) ?: if (upgraded != urlStr) downloadRawImageBytes(urlStr) else null
+        raw ?: return null
+        val info = detectImageInfo(raw) ?: return null
+        // Always normalize WebP or oversized images to standard 1000px JPEG so M4A/MP3/FLAC/MediaStore all show cover art
+        val shouldTranscode = info.mime == "image/webp" || raw.size > 1_200_000
+        if (!shouldTranscode) return raw
+        return runCatching {
+            val bitmap = android.graphics.BitmapFactory.decodeByteArray(raw, 0, raw.size) ?: return raw
+            val maxSide = maxOf(bitmap.width, bitmap.height)
+            val scaled = if (maxSide > 1000) {
+                val ratio = 1000f / maxSide.toFloat()
+                android.graphics.Bitmap.createScaledBitmap(
+                    bitmap,
+                    (bitmap.width * ratio).toInt().coerceAtLeast(1),
+                    (bitmap.height * ratio).toInt().coerceAtLeast(1),
+                    true
+                )
+            } else {
+                bitmap
+            }
+            val out = ByteArrayOutputStream()
+            scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, 92, out)
+            if (scaled !== bitmap) scaled.recycle()
+            bitmap.recycle()
+            out.toByteArray().takeIf { it.isNotEmpty() } ?: raw
+        }.getOrDefault(raw)
+    }
+
+    private fun downloadRawImageBytes(urlStr: String): ByteArray? {
         var conn: HttpURLConnection? = null
         return try {
             conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
@@ -114,7 +144,11 @@ class AudioMetadataTagger @Inject constructor(
                 connectTimeout = 8_000
                 readTimeout = 12_000
                 instanceFollowRedirects = true
-                setRequestProperty("User-Agent", "Nivak/1.0")
+                setRequestProperty(
+                    "User-Agent",
+                    "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36"
+                )
+                setRequestProperty("Accept", "image/jpeg,image/png,image/*,*/*;q=0.8")
             }
             if (conn.responseCode !in 200..299) return null
             val out = ByteArrayOutputStream()

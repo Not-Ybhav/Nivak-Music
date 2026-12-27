@@ -32,6 +32,23 @@ internal data class SpotifyTrackCandidate(
     val trackUri: String get() = "spotify:track:$trackId"
 }
 
+internal data class SpotifyLikedTrackSummary(
+    val trackId: String,
+    val title: String,
+    val artist: String,
+    val album: String,
+    val durationMs: Long,
+    val artworkUrl: String?
+)
+
+internal data class SpotifyUserPlaylistSummary(
+    val id: String,
+    val name: String,
+    val ownerName: String,
+    val trackCount: Int,
+    val artworkUrl: String?
+)
+
 internal enum class SpotifyCanvasLookupStatus {
     FOUND,
     NOT_FOUND,
@@ -116,6 +133,84 @@ class SpotifyCanvasClient(
         } catch (_: Throwable) {
             SpotifyCanvasLookupResult(SpotifyCanvasLookupStatus.ERROR)
         }
+    }
+
+    internal fun fetchUserLibrary(
+        spDcCookie: String
+    ): Pair<List<SpotifyLikedTrackSummary>, List<SpotifyUserPlaylistSummary>> {
+        val cleanCookie = SpotifyCredentialStore.normalizeSpDcInput(spDcCookie)
+        if (cleanCookie.isEmpty()) return emptyList<SpotifyLikedTrackSummary>() to emptyList()
+        var session = getOrRefreshWebSession(cleanCookie, forceRefresh = false)
+        val clientToken = getOrFetchClientToken(session.clientId)
+
+        fun authedGet(url: String): String? {
+            if (!isAllowedHost(url)) return null
+            var retried = false
+            while (true) {
+                val req = Request.Builder()
+                    .url(url)
+                    .header("Authorization", "Bearer ${session.accessToken}")
+                    .header("Accept", "application/json")
+                    .header("User-Agent", WEB_USER_AGENT)
+                    .apply { if (!clientToken.isNullOrBlank()) header("client-token", clientToken) }
+                    .get()
+                    .build()
+                val body = okHttp.newCall(req).execute().use { resp ->
+                    if ((resp.code == 401 || resp.code == 403) && !retried) {
+                        retried = true
+                        session = getOrRefreshWebSession(cleanCookie, forceRefresh = true)
+                        null
+                    } else if (!resp.isSuccessful) {
+                        return null
+                    } else {
+                        resp.body?.string().orEmpty()
+                    }
+                }
+                if (body != null) return body
+            }
+        }
+
+        val liked = runCatching {
+            val raw = authedGet("${baseUrls.apiSpotify}/v1/me/tracks?limit=50") ?: return@runCatching emptyList()
+            val root = parseJsonObject(raw) ?: return@runCatching emptyList()
+            val items = root["items"] as? List<*> ?: return@runCatching emptyList()
+            items.mapNotNull { entry ->
+                val wrapper = entry as? Map<*, *> ?: return@mapNotNull null
+                val track = wrapper["track"] as? Map<*, *> ?: return@mapNotNull null
+                val id = (track["id"] as? String)?.trim()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                val name = (track["name"] as? String)?.trim()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                val artists = (track["artists"] as? List<*>)
+                    ?.mapNotNull { (it as? Map<*, *>)?.get("name") as? String }
+                    ?.joinToString(", ")
+                    .orEmpty()
+                val albMap = track["album"] as? Map<*, *>
+                val albName = (albMap?.get("name") as? String).orEmpty()
+                val imgUrl = (albMap?.get("images") as? List<*>)
+                    ?.firstOrNull()
+                    ?.let { (it as? Map<*, *>)?.get("url") as? String }
+                val durMs = (track["duration_ms"] as? Number)?.toLong() ?: 0L
+                SpotifyLikedTrackSummary(id, name, artists, albName, durMs, imgUrl)
+            }
+        }.getOrDefault(emptyList())
+
+        val playlists = runCatching {
+            val raw = authedGet("${baseUrls.apiSpotify}/v1/me/playlists?limit=30") ?: return@runCatching emptyList()
+            val root = parseJsonObject(raw) ?: return@runCatching emptyList()
+            val items = root["items"] as? List<*> ?: return@runCatching emptyList()
+            items.mapNotNull { entry ->
+                val pl = entry as? Map<*, *> ?: return@mapNotNull null
+                val id = (pl["id"] as? String)?.trim()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                val name = (pl["name"] as? String)?.trim()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                val owner = ((pl["owner"] as? Map<*, *>)?.get("display_name") as? String).orEmpty()
+                val count = ((pl["tracks"] as? Map<*, *>)?.get("total") as? Number)?.toInt() ?: 0
+                val imgUrl = (pl["images"] as? List<*>)
+                    ?.firstOrNull()
+                    ?.let { (it as? Map<*, *>)?.get("url") as? String }
+                SpotifyUserPlaylistSummary(id, name, owner, count, imgUrl)
+            }
+        }.getOrDefault(emptyList())
+
+        return liked to playlists
     }
 
     private fun getOrRefreshWebSession(spDcCookie: String, forceRefresh: Boolean): SpotifyWebSession {

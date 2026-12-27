@@ -7,6 +7,7 @@ import com.nivak.player.data.ytmusic.YtMusicItem
 import com.nivak.player.data.ytmusic.YtMusicItemKind
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -53,48 +54,39 @@ class YouTubeMusicSource @Inject constructor(
     private val extractionMutex = Mutex()
 
     init {
-        ensureNewPipeInitialized()
+        // Defer NewPipe initialization off the main thread so Hilt injection stays fast at cold launch
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO).launch {
+            ensureNewPipeInitialized()
+        }
     }
 
     override suspend fun search(
         query: String,
-        filter: OnlineSearchFilter
+        filter: OnlineSearchFilter,
+        hideVideoSongs: Boolean
     ): Result<MusicSearchResult> = withContext(Dispatchers.IO) {
         val clean = query.trim()
         if (clean.isBlank()) return@withContext Result.success(MusicSearchResult())
-        ensureNewPipeInitialized()
 
-        // Prefer NewPipeExtractor for YouTube Music songs; combine with WEB_REMIX sections for
-        // Artists / Albums / Playlists when available so rich carousels always match YT Music.
-        val npResult = runCatching { searchWithNewPipe(clean, filter) }
-        val ytFallback = if (filter == OnlineSearchFilter.ALL || npResult.isFailure || npResult.getOrNull()?.songs?.isEmpty() == true) {
-            runCatching { ytMusicClient.search(clean, filter) }.getOrNull()
-        } else null
-
-        val primary = npResult.getOrNull()
-        if (primary != null && (primary.songs.isNotEmpty() || primary.artists.isNotEmpty() || primary.albums.isNotEmpty() || primary.playlists.isNotEmpty())) {
-            val merged = primary.copy(
-                topResult = ytFallback?.topResult ?: primary.topResult,
-                artists = primary.artists.ifEmpty { ytFallback?.artists.orEmpty() },
-                albums = primary.albums.ifEmpty { ytFallback?.albums.orEmpty() },
-                playlists = primary.playlists.ifEmpty { ytFallback?.playlists.orEmpty() },
-                songs = ytFallback?.songs?.takeIf { it.isNotEmpty() } ?: primary.songs
-            )
-            Result.success(merged)
-        } else if (ytFallback != null && !ytFallback.isEmpty) {
-            Result.success(
-                MusicSearchResult(
-                    topResult = ytFallback.topResult,
-                    songs = ytFallback.songs,
-                    artists = ytFallback.artists,
-                    albums = ytFallback.albums,
-                    playlists = ytFallback.playlists
+        // Always use YouTube Music InnerTube WEB_REMIX search (with Songs filter & hl/gl),
+        // never falling back to generic YouTube search.
+        val ytAttempt = runCatching { ytMusicClient.search(clean, filter, hideVideoSongs = hideVideoSongs) }
+        ytAttempt.fold(
+            onSuccess = { ytRes ->
+                Result.success(
+                    MusicSearchResult(
+                        topResult = ytRes.topResult,
+                        songs = ytRes.songs,
+                        artists = ytRes.artists,
+                        albums = ytRes.albums,
+                        playlists = ytRes.playlists
+                    )
                 )
-            )
-        } else {
-            val err = npResult.exceptionOrNull()
-            Result.failure(mapException(err, "Search failed for \"$clean\""))
-        }
+            },
+            onFailure = { err ->
+                Result.failure(mapException(err, "Search failed for \"$clean\""))
+            }
+        )
     }
 
     private fun searchWithNewPipe(query: String, filter: OnlineSearchFilter): MusicSearchResult {
@@ -321,9 +313,16 @@ class YouTubeMusicSource @Inject constructor(
         cleanVideoId(trackId)?.let { streamCache.remove(it) }
     }
 
-    override suspend fun resolveUpNext(trackId: String): List<YtMusicItem> {
-        val videoId = cleanVideoId(trackId) ?: return emptyList()
-        return ytMusicClient.fetchUpNextQueue(videoId)
+    override suspend fun resolveUpNext(
+        trackId: String,
+        playlistId: String?,
+        continuationToken: String?
+    ): com.nivak.player.data.ytmusic.YtMusicWatchQueueResult {
+        if (!continuationToken.isNullOrBlank()) {
+            return ytMusicClient.fetchWatchQueue(continuationToken = continuationToken)
+        }
+        val videoId = cleanVideoId(trackId) ?: return com.nivak.player.data.ytmusic.YtMusicWatchQueueResult()
+        return ytMusicClient.fetchWatchQueue(videoId = videoId, playlistId = playlistId)
     }
 
     private fun cacheStream(videoId: String, stream: ResolvedAudioStream) {

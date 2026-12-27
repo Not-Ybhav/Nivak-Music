@@ -47,10 +47,12 @@ fun SquigglyWaveformProgressBar(
     inactiveColor: Color,
     thumbColor: Color = activeColor,
     autoMixWindowFraction: Float = 0f,
+    isAutoMixing: Boolean = false,
     onSeekChange: (Float) -> Unit,
     onSeekFinish: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val blinkAlpha = rememberAutoMixBlinkAlpha(isAutoMixing)
     var isDragging by remember { mutableStateOf(false) }
     var tapHighlight by remember { mutableStateOf(false) }
     var tapSeq by remember { mutableStateOf(0) }
@@ -134,7 +136,10 @@ fun SquigglyWaveformProgressBar(
         if (w <= 2f || h <= 2f || !w.isFinite()) return@Canvas
         val cy = h / 2f
         val progressX = w * shownProgress
-        val strokePx = if (isDragging) 4.2.dp.toPx() else 3.2.dp.toPx()
+        val strokePx = if (isDragging) 4.8.dp.toPx() else 3.2.dp.toPx()
+        val effectiveActive = if (isAutoMixing) {
+            activeColor.copy(alpha = (activeColor.alpha * blinkAlpha).coerceIn(0.32f, 1f))
+        } else activeColor
 
         // Active squiggly wave segment
         if (progressX > 1f) {
@@ -160,7 +165,7 @@ fun SquigglyWaveformProgressBar(
             }
             drawPath(
                 path = wavePath,
-                color = activeColor,
+                color = effectiveActive,
                 style = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round)
             )
         }
@@ -176,18 +181,27 @@ fun SquigglyWaveformProgressBar(
             )
         }
 
-        // Optional AutoMix cue window highlight near end of track
+        // AutoMix cue window highlight + tiny vertical trigger indicator bar near end of track
         if (autoMixWindowFraction in 0.01f..0.45f) {
             val winStartX = (w * (1f - autoMixWindowFraction)).coerceAtLeast(progressX)
             if (w - winStartX > 4f) {
                 val hPx = 3.dp.toPx()
                 drawRoundRect(
-                    color = activeColor.copy(alpha = 0.42f),
+                    color = activeColor.copy(alpha = if (isAutoMixing) 0.56f * blinkAlpha else 0.36f),
                     topLeft = Offset(winStartX, cy - hPx / 2f),
                     size = Size(w - winStartX, hPx),
                     cornerRadius = CornerRadius(hPx / 2f, hPx / 2f)
                 )
             }
+            drawAutoMixTriggerMarker(
+                w = w,
+                cy = cy,
+                autoMixWindowFraction = autoMixWindowFraction,
+                activeColor = activeColor,
+                isAutoMixing = isAutoMixing,
+                blinkAlpha = blinkAlpha,
+                barHeightPx = strokePx
+            )
         }
 
         // Luminous highlight halo + crisp thumb centered cleanly on the track

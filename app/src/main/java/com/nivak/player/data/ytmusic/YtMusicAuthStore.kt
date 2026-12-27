@@ -2,9 +2,13 @@ package com.nivak.player.data.ytmusic
 
 import android.content.Context
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.io.File
 import java.security.MessageDigest
@@ -35,11 +39,40 @@ class YtMusicAuthStore @Inject constructor(
     @ApplicationContext private val context: Context
 ) {
     private val file: File by lazy { File(context.filesDir, "ytmusic_auth.json") }
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val loadLock = Any()
+    @Volatile
+    private var loadedFromDisk = false
 
-    private val _session = MutableStateFlow(load())
+    private val _session = MutableStateFlow(YtMusicSession())
     val session: StateFlow<YtMusicSession> = _session.asStateFlow()
 
+    init {
+        ioScope.launch { ensureLoadedSync() }
+    }
+
+    @Suppress("SENSELESS_COMPARISON")
+    private fun ensureLoadedSync() {
+        val lock = loadLock ?: return
+        if (loadedFromDisk) return
+        synchronized(lock) {
+            if (!loadedFromDisk) {
+                val diskSession = runCatching { load() }.getOrDefault(YtMusicSession())
+                if (diskSession.cookie.isNotBlank() && _session.value.cookie.isBlank()) {
+                    _session.value = diskSession
+                }
+                loadedFromDisk = true
+            }
+        }
+    }
+
+    fun currentSession(): YtMusicSession {
+        ensureLoadedSync()
+        return _session.value
+    }
+
     fun saveSession(session: YtMusicSession) {
+        loadedFromDisk = true
         _session.value = session
         runCatching {
             val obj = JSONObject()
@@ -57,6 +90,7 @@ class YtMusicAuthStore @Inject constructor(
     }
 
     fun updateAccountDetails(name: String, handle: String, avatarUrl: String?) {
+        ensureLoadedSync()
         val current = _session.value
         if (!current.isSignedIn) return
         saveSession(
@@ -69,11 +103,13 @@ class YtMusicAuthStore @Inject constructor(
     }
 
     fun signOut() {
+        loadedFromDisk = true
         _session.value = YtMusicSession()
         runCatching { file.delete() }
     }
 
     fun authHeaders(): Map<String, String> {
+        ensureLoadedSync()
         val s = _session.value
         if (!s.isSignedIn) return emptyMap()
         val sapisid = extractApiSid(s.cookie) ?: return emptyMap()

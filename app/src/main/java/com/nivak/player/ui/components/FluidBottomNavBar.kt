@@ -68,8 +68,12 @@ import androidx.compose.animation.core.animateDp
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.updateTransition
+import androidx.compose.runtime.collectAsState
+import com.nivak.player.domain.model.PlaybackPositionState
 import com.nivak.player.domain.model.PlaybackUiState
+import com.nivak.player.ui.player.LocalPlaybackPositionFlow
 import com.nivak.player.ui.theme.AnimatedPlayPauseGlyph
+import com.nivak.player.ui.theme.AnimatedSkipButton
 import com.nivak.player.ui.theme.NivakThemeTokens
 import com.nivak.player.ui.theme.pressableScale
 import com.nivak.player.ui.theme.rememberNivakHaptics
@@ -112,6 +116,7 @@ fun FluidBottomNavBar(
     isMusicExpanded: Boolean? = null,
     onMusicExpandedChange: ((Boolean) -> Unit)? = null,
     onMiniPlayerBoundsChanged: ((Rect) -> Unit)? = null,
+    externalExpandProgressProvider: () -> Float = { 0f },
     modifier: Modifier = Modifier
 ) {
     val tokens = NivakThemeTokens.colors
@@ -244,6 +249,7 @@ fun FluidBottomNavBar(
                     UnifiedPlayerMorphContent(
                         playbackState = playbackState,
                         progress = playerProgress.coerceIn(0f, 1f),
+                        externalExpandProgressProvider = externalExpandProgressProvider,
                         onPlayPause = { onPlayPause?.invoke() },
                         onNext = { onNext?.invoke() },
                         onPrevious = { onPrevious?.invoke() },
@@ -510,6 +516,7 @@ private fun TabsCircleContent(
 private fun UnifiedPlayerMorphContent(
     playbackState: PlaybackUiState,
     progress: Float,
+    externalExpandProgressProvider: () -> Float = { 0f },
     onPlayPause: () -> Unit,
     onNext: () -> Unit,
     onPrevious: () -> Unit,
@@ -522,10 +529,6 @@ private fun UnifiedPlayerMorphContent(
     val haptics = rememberNivakHaptics()
     val currentProgress by rememberUpdatedState(progress)
 
-    val trackFraction = if (playbackState.durationMs > 0L) {
-        (playbackState.positionMs.toFloat() / playbackState.durationMs.toFloat()).coerceIn(0f, 1f)
-    } else 0f
-
     val contentAlpha = (progress * 3f - 1f).coerceIn(0f, 1f)
     val ringActive = if (tokens.isDark) Color.White else tokens.accent
     val ringTrack = tokens.textPrimary.copy(alpha = 0.20f)
@@ -534,6 +537,9 @@ private fun UnifiedPlayerMorphContent(
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .graphicsLayer {
+                alpha = (1f - (externalExpandProgressProvider() / 0.25f)).coerceIn(0f, 1f)
+            }
             .pointerInput(song.id) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
@@ -571,27 +577,18 @@ private fun UnifiedPlayerMorphContent(
                 }
             }
     ) {
-        // Progress ring ALWAYS wrapped crisply around the circular album artwork
-        // in both the collapsed orb AND the expanded MiniPlayer capsule!
+        // Progress ring isolated in its own leaf composable so 250ms ticks never recompose the bar
         val artOffset = 7.dp - (1.dp * progress)
-        Canvas(
+        MiniPlayerProgressRing(
+            fallbackPosMs = playbackState.positionMs,
+            fallbackDurMs = playbackState.durationMs,
+            ringTrack = ringTrack,
+            ringActive = ringActive,
             modifier = Modifier
                 .align(Alignment.CenterStart)
                 .offset(x = artOffset - 3.dp)
                 .size(54.dp)
-        ) {
-            val sw = 2.8.dp.toPx()
-            drawCircle(color = ringTrack, style = Stroke(width = sw))
-            if (trackFraction > 0f) {
-                drawArc(
-                    color = ringActive,
-                    startAngle = -90f,
-                    sweepAngle = 360f * trackFraction,
-                    useCenter = false,
-                    style = Stroke(width = sw, cap = StrokeCap.Round)
-                )
-            }
-        }
+        )
 
         // Shared circular album artwork anchored seamlessly inside the progress ring
         AlbumArt(
@@ -599,6 +596,8 @@ private fun UnifiedPlayerMorphContent(
             seed = "${song.title}-${song.artist}",
             shape = CircleShape,
             iconSize = 19.dp,
+            maxSizePx = 192,
+            crossfade = false,
             useRotatingDiscFallback = song.contentUri.startsWith("tdlib://"),
             isPlaying = playbackState.isPlaying,
             modifier = Modifier
@@ -671,18 +670,45 @@ private fun UnifiedPlayerMorphContent(
                         size = 27.dp
                     )
                 }
-                IconButton(
+                AnimatedSkipButton(
+                    isNext = true,
+                    icon = Icons.Rounded.SkipNext,
+                    contentDescription = "Next track",
+                    tint = fgPrimary,
+                    iconSize = 26.dp,
                     onClick = { haptics.click(); onNext() },
-                    modifier = Modifier.size(38.dp).pressableScale(pressedScale = 0.84f)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.SkipNext,
-                        contentDescription = "Next track",
-                        tint = fgPrimary,
-                        modifier = Modifier.size(26.dp)
-                    )
-                }
+                    modifier = Modifier.size(38.dp).clip(CircleShape)
+                )
             }
+        }
+    }
+}
+
+@Composable
+private fun MiniPlayerProgressRing(
+    fallbackPosMs: Long,
+    fallbackDurMs: Long,
+    ringTrack: Color,
+    ringActive: Color,
+    modifier: Modifier = Modifier
+) {
+    val posFlow = LocalPlaybackPositionFlow.current
+    val posState by (posFlow?.collectAsState() ?: remember { mutableStateOf(PlaybackPositionState(fallbackPosMs, fallbackDurMs, 0L)) })
+    val pos = if (posState.durationMs > 0L || posState.positionMs > 0L) posState.positionMs else fallbackPosMs
+    val dur = if (posState.durationMs > 0L) posState.durationMs else fallbackDurMs
+    val fraction = if (dur > 0L) (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f) else 0f
+
+    Canvas(modifier = modifier) {
+        val sw = 2.8.dp.toPx()
+        drawCircle(color = ringTrack, style = Stroke(width = sw))
+        if (fraction > 0f) {
+            drawArc(
+                color = ringActive,
+                startAngle = -90f,
+                sweepAngle = 360f * fraction,
+                useCenter = false,
+                style = Stroke(width = sw, cap = StrokeCap.Round)
+            )
         }
     }
 }
