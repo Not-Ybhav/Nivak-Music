@@ -40,7 +40,6 @@
   <a href="https://ibb.co/Pvvtkb8M"><img src="https://i.ibb.co/zTTNdLwF/Screenshot-20261222-230827-Nivak-2.jpg" alt="NivakPlayer Screenshot 4" width="220" /></a>
   <a href="https://ibb.co/chK8dZCx"><img src="https://i.ibb.co/TMD057br/Screenshot-20261222-230833-Nivak-2.jpg" alt="NivakPlayer Screenshot 5" width="220" /></a>
   <a href="https://ibb.co/xtnhdRMq"><img src="https://i.ibb.co/RkX2dVCT/Screenshot-20261222-230849-Nivak-2.jpg" alt="NivakPlayer Screenshot 6" width="220" /></a>
-  <a href="https://ibb.co/pvcQkzjG"><img src="https://i.ibb.co/JRVqS7j0/Screenshot-20261222-230901-Nivak-2.jpg" alt="NivakPlayer Screenshot 7" width="220" /></a>
 </p>
 
 ---
