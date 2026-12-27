@@ -39,14 +39,9 @@
   <a href="https://ibb.co/cSJBqzsw"><img src="https://i.ibb.co/5gT0ZqJk/Screenshot-20261222-230822-Nivak-2.jpg" alt="NivakPlayer Screenshot 3" width="220" /></a>
   <a href="https://ibb.co/Pvvtkb8M"><img src="https://i.ibb.co/zTTNdLwF/Screenshot-20261222-230827-Nivak-2.jpg" alt="NivakPlayer Screenshot 4" width="220" /></a>
   <a href="https://ibb.co/chK8dZCx"><img src="https://i.ibb.co/TMD057br/Screenshot-20261222-230833-Nivak-2.jpg" alt="NivakPlayer Screenshot 5" width="220" /></a>
-  <a href="https://ibb.co/xtnhdRMq"><img src="https://i.ibb.co/RkX2dVCT/Screenshot-20261222-230849-Nivak-2.jpg" alt="NivakPlayer Screenshot 6" width="220" /></a>
-<<<<<<< Updated upstream
-=======
-  <a href="https://ibb.co/pvcQkzjG"><img src="https://i.ibb.co/JRVqS7j0/Screenshot-20261222-230901-Nivak-2.jpg" alt="NivakPlayer Screenshot 7" width="220" /></a>
   <a href="https://ibb.co/vx3NTYQp"><img src="https://i.ibb.co/hRBG4fZb/Screenshot-20261227-224036-Nivak.png" alt="Screenshot-20261227-224036-Nivak" width="220" /></a>
   <a href="https://ibb.co/m5mJK78k"><img src="https://i.ibb.co/jkdhYFRm/Screenshot-20261227-210232-Moto-App-Launcher-2.jpg" alt="Screenshot-20261227-210232-Moto-App-Launcher-2" width="220" /></a>
   <a href="https://ibb.co/h14dpFqt"><img src="https://i.ibb.co/Lhcg4dG2/Screenshot-20261227-210243-Moto-App-Launcher-2.jpg" alt="Screenshot-20261227-210243-Moto-App-Launcher-2" width="220" /></a>
->>>>>>> Stashed changes
 </p>
 
 ---
