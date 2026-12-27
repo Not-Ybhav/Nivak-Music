@@ -1,1 +1,9 @@
-[]
+[
+  {
+    "id": "hotfix-2026-12-28-yt-playback",
+    "title": "Nivak Hotfix Update Available",
+    "message": "Fixes YouTube Music search playback failures, AutoMix + Hi-Res upgrade pauses, Artist 'Show all' shelves with Grid/Stacked view, multi-page back navigation, and adds 'Allow playback on call' in Playback settings. Update now from Settings > App update.",
+    "date": "2026-12-28",
+    "link": "https://github.com/Not-Ybhav/Nivak-Music/releases/latest"
+  }
+]
