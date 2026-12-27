@@ -272,6 +272,7 @@ data class AppSettings(
     val smartTrackBuffering: Boolean = false,
     val fadeOutBeforePausing: Boolean = true,
     val autoPlayOnBluetoothConnection: Boolean = false,
+    val allowPlaybackDuringCall: Boolean = false,
     val spatialAudioEnabled: Boolean = false,
     // Downloads settings
     val downloadQuality: DownloadQualityOption = DownloadQualityOption.LOSSLESS,

@@ -22,6 +22,7 @@ import com.nivak.player.data.preferences.SettingsDataStore
 import com.nivak.player.data.ytmusic.CachedYtMusicFeed
 import com.nivak.player.data.ytmusic.OnlineSearchFilter
 import com.nivak.player.data.ytmusic.YtMusicArtistPage
+import com.nivak.player.data.ytmusic.YtMusicArtistShelf
 import com.nivak.player.data.ytmusic.YtMusicAuthStore
 import com.nivak.player.data.ytmusic.YtMusicClient
 import com.nivak.player.data.ytmusic.YtMusicCollectionPage
@@ -163,15 +164,49 @@ class AddonViewModel @Inject constructor(
     private val _onlineCollection = MutableStateFlow<OnlineCollectionState?>(null)
     val onlineCollection: StateFlow<OnlineCollectionState?> = _onlineCollection.asStateFlow()
 
-    private val _onlinePlaylistPage = MutableStateFlow<YtMusicCollectionPage?>(null)
-    val onlinePlaylistPage: StateFlow<YtMusicCollectionPage?> = combine(_onlinePlaylistPage, hideVideoSongs) { page, hide ->
-        page?.let { ytMusicClient.filterCollectionPage(it, hide) }
+    sealed interface OnlineOverlayPage {
+        val stackKey: String
+        data class Playlist(val page: YtMusicCollectionPage) : OnlineOverlayPage {
+            override val stackKey: String get() = "pl:${page.browseId}"
+        }
+        data class Artist(val page: YtMusicArtistPage) : OnlineOverlayPage {
+            override val stackKey: String get() = "art:${page.browseId.ifBlank { page.name.lowercase() }}"
+        }
+        data class ShelfDetail(
+            val id: String,
+            val title: String,
+            val artistName: String,
+            val items: List<YtMusicItem>,
+            val browseId: String? = null,
+            val params: String? = null,
+            val accentArtworkUrl: String? = null
+        ) : OnlineOverlayPage {
+            override val stackKey: String get() = "shelf:$id"
+        }
+    }
+
+    private val _onlinePageStack = MutableStateFlow<List<OnlineOverlayPage>>(emptyList())
+
+    val topOnlinePage: StateFlow<OnlineOverlayPage?> = combine(_onlinePageStack, hideVideoSongs) { stack, hide ->
+        when (val top = stack.lastOrNull()) {
+            is OnlineOverlayPage.Playlist -> OnlineOverlayPage.Playlist(ytMusicClient.filterCollectionPage(top.page, hide))
+            is OnlineOverlayPage.Artist -> OnlineOverlayPage.Artist(ytMusicClient.filterArtistPage(top.page, hide))
+            is OnlineOverlayPage.ShelfDetail -> if (hide) {
+                top.copy(items = top.items.mapNotNull { it.resolveAudioOnly(true) }.distinctBy { "${it.kind}_${it.id}_${it.browseId}" })
+            } else {
+                top
+            }
+            null -> null
+        }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
-    private val _onlineArtistPage = MutableStateFlow<YtMusicArtistPage?>(null)
-    val onlineArtistPage: StateFlow<YtMusicArtistPage?> = combine(_onlineArtistPage, hideVideoSongs) { page, hide ->
-        page?.let { ytMusicClient.filterArtistPage(it, hide) }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+    val onlinePlaylistPage: StateFlow<YtMusicCollectionPage?> = topOnlinePage
+        .map { (it as? OnlineOverlayPage.Playlist)?.page }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    val onlineArtistPage: StateFlow<YtMusicArtistPage?> = topOnlinePage
+        .map { (it as? OnlineOverlayPage.Artist)?.page }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
     private val _isLoadingOnlinePage = MutableStateFlow(false)
     val isLoadingOnlinePage: StateFlow<Boolean> = _isLoadingOnlinePage.asStateFlow()
@@ -432,19 +467,96 @@ class AddonViewModel @Inject constructor(
         }
     }
 
+    private fun pushOnlinePage(page: OnlineOverlayPage) {
+        _onlinePageStack.update { stack ->
+            val top = stack.lastOrNull()
+            if (top != null && top.stackKey == page.stackKey) {
+                stack.dropLast(1) + page
+            } else {
+                stack + page
+            }
+        }
+    }
+
+    private fun updatePlaylistInStack(browseId: String, transform: (YtMusicCollectionPage) -> YtMusicCollectionPage) {
+        _onlinePageStack.update { stack ->
+            stack.map { entry ->
+                if (entry is OnlineOverlayPage.Playlist && entry.page.browseId == browseId) {
+                    OnlineOverlayPage.Playlist(transform(entry.page))
+                } else entry
+            }
+        }
+    }
+
+    private fun updateArtistInStack(matchKey: String, transform: (YtMusicArtistPage) -> YtMusicArtistPage) {
+        _onlinePageStack.update { stack ->
+            stack.map { entry ->
+                if (entry is OnlineOverlayPage.Artist && entry.stackKey == matchKey) {
+                    OnlineOverlayPage.Artist(transform(entry.page))
+                } else entry
+            }
+        }
+    }
+
+    private fun topPlaylistPage(): YtMusicCollectionPage? =
+        (_onlinePageStack.value.lastOrNull() as? OnlineOverlayPage.Playlist)?.page
+
+    fun popOnlinePage() {
+        _onlinePageStack.update { if (it.isNotEmpty()) it.dropLast(1) else emptyList() }
+    }
+
+    fun dismissOnlinePlaylistPage() = popOnlinePage()
+    fun dismissOnlineArtistPage() = popOnlinePage()
+    fun dismissAllOnlinePages() { _onlinePageStack.value = emptyList() }
+
+    fun openArtistShelfDetail(shelf: YtMusicArtistShelf, artistName: String, bannerUrl: String?) {
+        val shelfId = "${artistName.lowercase()}_${shelf.title.lowercase()}"
+        val overlay = OnlineOverlayPage.ShelfDetail(
+            id = shelfId,
+            title = shelf.title,
+            artistName = artistName,
+            items = shelf.items,
+            browseId = shelf.browseId,
+            params = shelf.params,
+            accentArtworkUrl = bannerUrl ?: shelf.items.firstOrNull()?.artworkUrl
+        )
+        pushOnlinePage(overlay)
+        val bid = shelf.browseId
+        if (!bid.isNullOrBlank()) {
+            _isLoadingOnlinePage.value = false
+            viewModelScope.launch {
+                val expanded = ytMusicClient.fetchBrowseItems(bid, shelf.params)
+                if (expanded.isNotEmpty()) {
+                    _onlinePageStack.update { stack ->
+                        stack.map { entry ->
+                            if (entry is OnlineOverlayPage.ShelfDetail && entry.id == shelfId) {
+                                val merged = (entry.items + expanded).distinctBy { "${it.kind}_${it.id}_${it.browseId}" }
+                                entry.copy(items = merged)
+                            } else entry
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     fun openYtMood(mood: YtMusicMood) {
-        _onlinePlaylistPage.value = YtMusicCollectionPage(
-            browseId = mood.browseId.ifBlank { mood.title },
-            title = mood.title,
-            subtitle = "Mood & Genre • YouTube Music"
+        val bid = mood.browseId.ifBlank { mood.title }
+        pushOnlinePage(
+            OnlineOverlayPage.Playlist(
+                YtMusicCollectionPage(
+                    browseId = bid,
+                    title = mood.title,
+                    subtitle = "Mood & Genre • YouTube Music"
+                )
+            )
         )
         _isLoadingOnlinePage.value = true
         viewModelScope.launch {
             val tracks = ytMusicClient.fetchMoodTracks(mood, hideVideoSongs = hideVideoSongs.value)
-            _onlinePlaylistPage.value = _onlinePlaylistPage.value?.copy(
-                artworkUrl = tracks.firstOrNull()?.artworkUrl,
-                tracks = tracks
-            )
+            updatePlaylistInStack(bid) {
+                it.copy(artworkUrl = tracks.firstOrNull()?.artworkUrl, tracks = tracks)
+            }
             _isLoadingOnlinePage.value = false
         }
     }
@@ -452,28 +564,34 @@ class AddonViewModel @Inject constructor(
     fun openYtCollection(item: YtMusicItem) {
         val browseId = item.browseId ?: item.id
         if (item.kind == YtMusicItemKind.ARTIST || browseId.startsWith("UC")) {
-            _onlineArtistPage.value = YtMusicArtistPage(
+            val placeholder = YtMusicArtistPage(
                 browseId = browseId,
                 name = item.title,
                 bannerUrl = item.artworkUrl
             )
+            val key = OnlineOverlayPage.Artist(placeholder).stackKey
+            pushOnlinePage(OnlineOverlayPage.Artist(placeholder))
             _isLoadingOnlinePage.value = true
             viewModelScope.launch {
                 val page = ytMusicClient.fetchArtistPage(browseId, fallbackName = item.title, fallbackBanner = item.artworkUrl)
                 val effectiveSub = page.isSubscribed || onlineLibraryStore.isArtistSubscribed(page.browseId, page.name)
-                _onlineArtistPage.value = page.copy(isSubscribed = effectiveSub)
+                updateArtistInStack(key) { page.copy(isSubscribed = effectiveSub) }
                 _isLoadingOnlinePage.value = false
             }
             return
         }
         onlineLibraryStore.recordPlaylistPlay("yt:${browseId}")
-        _onlinePlaylistPage.value = YtMusicCollectionPage(
-            browseId = browseId,
-            title = item.title,
-            artist = item.artist,
-            subtitle = item.subtitle,
-            artworkUrl = item.artworkUrl,
-            isAlbum = item.kind == YtMusicItemKind.ALBUM
+        pushOnlinePage(
+            OnlineOverlayPage.Playlist(
+                YtMusicCollectionPage(
+                    browseId = browseId,
+                    title = item.title,
+                    artist = item.artist,
+                    subtitle = item.subtitle,
+                    artworkUrl = item.artworkUrl,
+                    isAlbum = item.kind == YtMusicItemKind.ALBUM
+                )
+            )
         )
         _isLoadingOnlinePage.value = true
         viewModelScope.launch {
@@ -490,7 +608,7 @@ class AddonViewModel @Inject constructor(
                     cleanBid in playlistSyncManager.syncedYtBrowseIds() ||
                     editableYtPlaylists.value.any { (it.browseId ?: it.id).removePrefix("VL") == cleanBid }
                 )
-            _onlinePlaylistPage.value = page.copy(isEditable = isOwnedEditable)
+            updatePlaylistInStack(browseId) { page.copy(isEditable = isOwnedEditable) }
             _isLoadingOnlinePage.value = false
         }
     }
@@ -498,7 +616,9 @@ class AddonViewModel @Inject constructor(
     fun openYtArtistByName(name: String) {
         val primaryName = name.split(",", "&", "feat.", "ft.").firstOrNull()?.trim().orEmpty().ifBlank { name.trim() }
         if (primaryName.isBlank()) return
-        _onlineArtistPage.value = YtMusicArtistPage(browseId = "", name = primaryName)
+        val placeholder = YtMusicArtistPage(browseId = "", name = primaryName)
+        val key = OnlineOverlayPage.Artist(placeholder).stackKey
+        pushOnlinePage(OnlineOverlayPage.Artist(placeholder))
         _isLoadingOnlinePage.value = true
         viewModelScope.launch {
             val hit = ytMusicClient.search(primaryName, OnlineSearchFilter.ARTISTS).artists.firstOrNull()
@@ -506,7 +626,13 @@ class AddonViewModel @Inject constructor(
             if (!bid.isNullOrBlank()) {
                 val page = ytMusicClient.fetchArtistPage(bid, fallbackName = primaryName, fallbackBanner = hit?.artworkUrl)
                 val effectiveSub = page.isSubscribed || onlineLibraryStore.isArtistSubscribed(page.browseId, page.name)
-                _onlineArtistPage.value = page.copy(isSubscribed = effectiveSub)
+                _onlinePageStack.update { stack ->
+                    stack.map { entry ->
+                        if (entry is OnlineOverlayPage.Artist && entry.stackKey == key) {
+                            OnlineOverlayPage.Artist(page.copy(isSubscribed = effectiveSub))
+                        } else entry
+                    }
+                }
             }
             _isLoadingOnlinePage.value = false
         }
@@ -524,8 +650,12 @@ class AddonViewModel @Inject constructor(
             browseId = page.browseId.takeIf { it.isNotBlank() }
         )
         onlineLibraryStore.toggleArtistSubscription(artistItem, nextSub)
-        _onlineArtistPage.value = _onlineArtistPage.value?.let { cur ->
-            if (cur.name == page.name) cur.copy(isSubscribed = nextSub) else cur
+        _onlinePageStack.update { stack ->
+            stack.map { entry ->
+                if (entry is OnlineOverlayPage.Artist && entry.page.name == page.name) {
+                    OnlineOverlayPage.Artist(entry.page.copy(isSubscribed = nextSub))
+                } else entry
+            }
         }
         playbackController.showStatusMessage(if (nextSub) "Subscribed to ${page.name}" else "Unsubscribed from ${page.name}")
         if (page.browseId.startsWith("UC")) {
@@ -534,28 +664,32 @@ class AddonViewModel @Inject constructor(
     }
 
     fun openYtLikedSongs() {
-        _onlinePlaylistPage.value = YtMusicCollectionPage(
-            browseId = "VLLM",
-            title = "Liked Songs",
-            artist = ytSession.value.accountName.ifBlank { "YouTube Music" },
-            subtitle = "Synced from your Google account",
-            artworkUrl = _ytLikedSongs.value.firstOrNull()?.artworkUrl,
-            tracks = _ytLikedSongs.value
+        val bid = "VLLM"
+        pushOnlinePage(
+            OnlineOverlayPage.Playlist(
+                YtMusicCollectionPage(
+                    browseId = bid,
+                    title = "Liked Songs",
+                    artist = ytSession.value.accountName.ifBlank { "YouTube Music" },
+                    subtitle = "Synced from your Google account",
+                    artworkUrl = _ytLikedSongs.value.firstOrNull()?.artworkUrl,
+                    tracks = _ytLikedSongs.value
+                )
+            )
         )
         _isLoadingOnlinePage.value = _ytLikedSongs.value.isEmpty()
         viewModelScope.launch {
             val tracks = ytMusicClient.fetchLikedSongs()
             _ytLikedSongs.value = tracks
-            _onlinePlaylistPage.value = _onlinePlaylistPage.value?.copy(
-                artworkUrl = tracks.firstOrNull()?.artworkUrl ?: _onlinePlaylistPage.value?.artworkUrl,
-                tracks = tracks
-            )
+            updatePlaylistInStack(bid) {
+                it.copy(
+                    artworkUrl = tracks.firstOrNull()?.artworkUrl ?: it.artworkUrl,
+                    tracks = tracks
+                )
+            }
             _isLoadingOnlinePage.value = false
         }
     }
-
-    fun dismissOnlinePlaylistPage() { _onlinePlaylistPage.value = null }
-    fun dismissOnlineArtistPage() { _onlineArtistPage.value = null }
 
     fun isSpotifyImportedPlaylist(browseId: String): Boolean {
         if (browseId.startsWith("spotify_pl_")) return true
@@ -580,12 +714,12 @@ class AddonViewModel @Inject constructor(
     }
 
     fun fixOnlinePlaylistTrackMatch(oldTrack: YtMusicItem, replacement: YtMusicItem) {
-        val page = _onlinePlaylistPage.value ?: return
+        val page = topPlaylistPage() ?: return
         val idx = page.tracks.indexOfFirst { it === oldTrack || (it.id == oldTrack.id && it.setVideoId == oldTrack.setVideoId) }
         if (idx < 0) return
         val updated = page.tracks.toMutableList()
         updated[idx] = replacement
-        _onlinePlaylistPage.value = page.copy(tracks = updated)
+        updatePlaylistInStack(page.browseId) { it.copy(tracks = updated) }
 
         if (page.isEditable && !page.browseId.startsWith("spotify_pl_")) {
             viewModelScope.launch {
@@ -606,10 +740,10 @@ class AddonViewModel @Inject constructor(
     }
 
     fun renameOnlinePlaylist(newName: String) {
-        val page = _onlinePlaylistPage.value ?: return
+        val page = topPlaylistPage() ?: return
         val trimmed = newName.trim()
         if (trimmed.isBlank()) return
-        _onlinePlaylistPage.value = page.copy(title = trimmed)
+        updatePlaylistInStack(page.browseId) { it.copy(title = trimmed) }
         _ytPlaylists.update { list ->
             list.map {
                 val bid = (it.browseId ?: it.id).removePrefix("VL")
@@ -621,10 +755,12 @@ class AddonViewModel @Inject constructor(
     }
 
     fun removeTrackFromOnlinePlaylist(track: YtMusicItem) {
-        val page = _onlinePlaylistPage.value ?: return
-        _onlinePlaylistPage.value = page.copy(
-            tracks = page.tracks.filterNot { it.id == track.id && (track.setVideoId == null || it.setVideoId == track.setVideoId) }
-        )
+        val page = topPlaylistPage() ?: return
+        updatePlaylistInStack(page.browseId) {
+            it.copy(
+                tracks = it.tracks.filterNot { tr -> tr.id == track.id && (track.setVideoId == null || tr.setVideoId == track.setVideoId) }
+            )
+        }
         playlistSyncManager.enqueueRemoveSong(
             localPlaylistId = -1L,
             song = placeholderSongFor(track),
@@ -635,13 +771,13 @@ class AddonViewModel @Inject constructor(
     }
 
     fun moveTrackInOnlinePlaylist(fromIndex: Int, toIndex: Int) {
-        val page = _onlinePlaylistPage.value ?: return
+        val page = topPlaylistPage() ?: return
         val list = page.tracks.toMutableList()
         if (fromIndex !in list.indices || toIndex !in list.indices || fromIndex == toIndex) return
         val moved = list.removeAt(fromIndex)
         list.add(toIndex, moved)
         val successor = list.getOrNull(toIndex + 1)
-        _onlinePlaylistPage.value = page.copy(tracks = list)
+        updatePlaylistInStack(page.browseId) { it.copy(tracks = list) }
         playlistSyncManager.enqueueMoveSong(
             localPlaylistId = -1L,
             movedSong = placeholderSongFor(moved),
@@ -653,9 +789,9 @@ class AddonViewModel @Inject constructor(
     }
 
     fun deleteOnlinePlaylistConfirmed() {
-        val page = _onlinePlaylistPage.value ?: return
+        val page = topPlaylistPage() ?: return
         val bid = page.browseId
-        _onlinePlaylistPage.value = null
+        popOnlinePage()
         if (bid.startsWith("spotify_pl_")) {
             val spId = bid.removePrefix("spotify_pl_")
             onlineLibraryStore.removeSpotifyPlaylistRecord(spId)
@@ -783,11 +919,7 @@ class AddonViewModel @Inject constructor(
         _likedOnlineKeys.value = if (nextLiked) _likedOnlineKeys.value + item.id else _likedOnlineKeys.value - item.id
         onlineLibraryStore.recordOnlineLike(item, nextLiked)
         playbackController.registerYtMetadata(song.id, item)
-        if (_onlinePlaylistPage.value != null) {
-            viewModelScope.launch { ytMusicClient.rateVideo(item.id, nextLiked) }
-        } else {
-            viewModelScope.launch { ytMusicClient.rateVideo(item.id, nextLiked) }
-        }
+        viewModelScope.launch { ytMusicClient.rateVideo(item.id, nextLiked) }
         playbackController.showStatusMessage(if (nextLiked) "Liked ${item.title}" else "Removed like: ${item.title}")
     }
 
@@ -1359,11 +1491,16 @@ class AddonViewModel @Inject constructor(
     }
 
     fun openSpotifySavedPlaylist(spotifyPlaylistId: String, title: String, artworkUrl: String?) {
-        _onlinePlaylistPage.value = YtMusicCollectionPage(
-            browseId = "spotify_pl_$spotifyPlaylistId",
-            title = title,
-            subtitle = "Spotify Playlist",
-            artworkUrl = artworkUrl
+        val bid = "spotify_pl_$spotifyPlaylistId"
+        pushOnlinePage(
+            OnlineOverlayPage.Playlist(
+                YtMusicCollectionPage(
+                    browseId = bid,
+                    title = title,
+                    subtitle = "Spotify Playlist",
+                    artworkUrl = artworkUrl
+                )
+            )
         )
         _isLoadingOnlinePage.value = true
         viewModelScope.launch {
@@ -1384,11 +1521,13 @@ class AddonViewModel @Inject constructor(
                         musicVideoType = YtMusicClient.MUSIC_VIDEO_TYPE_ATV
                     )
                 }
-                _onlinePlaylistPage.value = _onlinePlaylistPage.value?.copy(
-                    artworkUrl = fetched.coverUrl ?: artworkUrl,
-                    tracks = tracks,
-                    subtitle = "Spotify • ${tracks.size} tracks"
-                )
+                updatePlaylistInStack(bid) {
+                    it.copy(
+                        artworkUrl = fetched.coverUrl ?: artworkUrl,
+                        tracks = tracks,
+                        subtitle = "Spotify • ${tracks.size} tracks"
+                    )
+                }
             }
             _isLoadingOnlinePage.value = false
         }

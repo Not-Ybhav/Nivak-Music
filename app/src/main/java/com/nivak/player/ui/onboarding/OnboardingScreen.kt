@@ -201,7 +201,7 @@ private fun WelcomeStep(
             )
             Spacer(modifier = Modifier.height(10.dp))
             Text(
-                text = "A pure offline music player built for hi-res lossless audio, synced lyrics, and effortless library discovery. Zero internet. Zero tracking.",
+                text = "The most beautiful YouTube Music client & local player — crafted to feel effortlessly smooth and rock-solid, with built-in support for hi-res lossless audio addons, synced word-by-word lyrics, and seamless AutoMix.",
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -216,8 +216,8 @@ private fun WelcomeStep(
 
             PermissionCard(
                 icon = Icons.Rounded.LibraryMusic,
-                title = "Music & Audio Access",
-                description = "To scan your device for MP3, Opus, M4A, OGG, WAV, FLAC, and ALAC files.",
+                title = "Music & Audio Access (Optional)",
+                description = "To play your local MP3, Opus, M4A, OGG, WAV, FLAC, and ALAC files alongside YouTube Music & addons.",
                 granted = audioGranted
             )
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {

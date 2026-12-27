@@ -125,6 +125,7 @@ class PlaybackController @Inject constructor(
     private var fadeGeneration: Long = 0L
     private var lastSaveTimeMs: Long = 0L
     private var hasRestoredQueue = false
+    private var consecutivePlaybackErrors: Int = 0
 
     private val _uiState = MutableStateFlow(PlaybackUiState())
     val uiState: StateFlow<PlaybackUiState> = _uiState.asStateFlow()
@@ -278,7 +279,9 @@ class PlaybackController @Inject constructor(
     private fun attachListener(mc: MediaController) {
         mc.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
-                if (!isPlaying && fadeJob?.isActive == true) {
+                if (isPlaying) {
+                    consecutivePlaybackErrors = 0
+                } else if (fadeJob?.isActive == true) {
                     fadeGeneration++
                     fadeJob?.cancel()
                     mc.volume = 1f
@@ -359,20 +362,58 @@ class PlaybackController @Inject constructor(
 
             override fun onPlayerError(error: PlaybackException) {
                 val failingIndex = mc.currentMediaItemIndex
-                val failingId = mc.currentMediaItem?.mediaId?.toLongOrNull()
-                val title = _uiState.value.currentSong?.title ?: "Track"
-                _uiState.update {
-                    it.copy(statusMessage = "Skipped \"$title\" (file unavailable or corrupted)")
+                val failingItem = if (failingIndex in 0 until mc.mediaItemCount) {
+                    mc.getMediaItemAt(failingIndex)
+                } else {
+                    mc.currentMediaItem
                 }
-                if (failingIndex >= 0 && failingIndex < mc.mediaItemCount) {
-                    mc.removeMediaItem(failingIndex)
-                    if (mc.mediaItemCount > 0) {
-                        mc.prepare()
-                        mc.play()
+                val failingId = failingItem?.mediaId?.toLongOrNull()
+                val curSong = failingId?.let { songCache[it] } ?: _uiState.value.currentSong
+                val title = curSong?.title?.takeIf { it.isNotBlank() } ?: "Track"
+                val uri = failingItem?.localConfiguration?.uri?.toString() ?: curSong?.contentUri
+
+                // Invalidate any cached direct stream link so retrying fetches a fresh client URL
+                curSong?.let { extractLazyVideoId(it) }?.let { sourceManager.invalidateBuiltInStream(it) }
+
+                val isOnline = PlaybackErrorPolicy.isOnlineMedia(curSong, uri)
+                consecutivePlaybackErrors++
+                val hasNextTrack = failingIndex >= 0 && failingIndex + 1 < mc.mediaItemCount
+                val decision = PlaybackErrorPolicy.decide(
+                    isOnline = isOnline,
+                    consecutiveErrors = consecutivePlaybackErrors,
+                    hasMoreTracksAfterFailing = hasNextTrack,
+                    title = title
+                )
+
+                _uiState.update { it.copy(statusMessage = decision.message, isUpgradingQuality = false) }
+                when (decision.action) {
+                    PlaybackErrorPolicy.Action.REMOVE_AND_ADVANCE -> {
+                        if (failingIndex in 0 until mc.mediaItemCount) {
+                            mc.removeMediaItem(failingIndex)
+                            if (mc.mediaItemCount > 0) {
+                                mc.playWhenReady = true
+                                mc.prepare()
+                                mc.play()
+                            }
+                        }
                     }
-                }
-                if (failingId != null) {
-                    scope.launch { musicRepository.removeSongRecord(failingId) }
+                    PlaybackErrorPolicy.Action.REMOVE_AND_DELETE_LOCAL_AND_ADVANCE -> {
+                        if (failingIndex in 0 until mc.mediaItemCount) {
+                            mc.removeMediaItem(failingIndex)
+                            if (mc.mediaItemCount > 0) {
+                                mc.playWhenReady = true
+                                mc.prepare()
+                                mc.play()
+                            }
+                        }
+                        if (failingId != null && failingId >= 0L) {
+                            scope.launch { musicRepository.removeSongRecord(failingId) }
+                        }
+                    }
+                    PlaybackErrorPolicy.Action.PAUSE_AND_NOTIFY -> {
+                        mc.playWhenReady = false
+                        mc.pause()
+                    }
                 }
                 syncFromController(mc)
             }
@@ -684,6 +725,7 @@ class PlaybackController @Inject constructor(
             putInt(MusicService.EXTRA_UPGRADED_SAMPLE_RATE, keptSong.sampleRateHz)
             putInt(MusicService.EXTRA_UPGRADED_BIT_DEPTH, keptSong.bitDepth)
         }
+        val wasPlayingBeforeUpgrade = mc.playWhenReady || mc.isPlaying
         val future = mc.sendCustomCommand(
             SessionCommand(MusicService.COMMAND_SEAMLESS_QUALITY_UPGRADE, Bundle.EMPTY),
             args
@@ -691,21 +733,22 @@ class PlaybackController @Inject constructor(
         future.addListener({
             val result = runCatching { future.get() }.getOrNull()
             val stillOnSameSong = mc.currentMediaItem?.mediaId?.toLongOrNull() == targetSongId
-                if (!stillOnSameSong) {
-                    setUpgradingQuality(false)
-                    return@addListener
-                }
+            if (!stillOnSameSong) {
+                setUpgradingQuality(false)
+                return@addListener
+            }
             if (result?.resultCode == SessionResult.RESULT_SUCCESS) {
                 songCache[targetSongId] = keptSong
-                val shouldBePlaying = mc.playWhenReady || mc.isPlaying
-                if (shouldBePlaying && !mc.isPlaying) {
-                    mc.play()
+                val shouldBePlaying = wasPlayingBeforeUpgrade || mc.playWhenReady || mc.isPlaying
+                if (shouldBePlaying) {
+                    if (!mc.playWhenReady) mc.playWhenReady = true
+                    if (!mc.isPlaying) mc.play()
                 }
                 _uiState.update { state ->
                     state.copy(
                         currentSong = if (state.currentSong?.id == targetSongId) keptSong else state.currentSong,
                         queue = state.queue.map { if (it.id == targetSongId) keptSong else it },
-                        isPlaying = shouldBePlaying || mc.isPlaying,
+                        isPlaying = shouldBePlaying,
                         isUpgradingQuality = false
                     )
                 }
@@ -715,7 +758,7 @@ class PlaybackController @Inject constructor(
                 val idx = mc.currentMediaItemIndex
                 if (idx in 0 until mc.mediaItemCount) {
                     val preservePosMs = mc.currentPosition.coerceAtLeast(0L)
-                    val wasPlaying = mc.playWhenReady || mc.isPlaying
+                    val wasPlaying = wasPlayingBeforeUpgrade || mc.playWhenReady || mc.isPlaying
                     songCache[targetSongId] = keptSong
                     mc.replaceMediaItem(idx, keptSong.toMediaItem())
                     if (preservePosMs > 0L) mc.seekTo(idx, preservePosMs)
@@ -838,6 +881,7 @@ class PlaybackController @Inject constructor(
         preserveUserQueue: Boolean = true
     ) {
         val mc = controller ?: return
+        consecutivePlaybackErrors = 0
         queueGeneration++
         initialRadioJob?.cancel()
         radioContinuationJob?.cancel()
@@ -1344,11 +1388,15 @@ class PlaybackController @Inject constructor(
             }
         }
         cancelActiveFadeAndRestoreVolume(mc)
+        consecutivePlaybackErrors = 0
         sendManualPauseState(mc, false)
         lastUpgradeCheckedKey = ""
         pendingDirection = if (index < mc.currentMediaItemIndex) -1 else 1
         mc.seekTo(index, 0L)
         mc.playWhenReady = true
+        if (mc.playbackState == Player.STATE_IDLE) {
+            mc.prepare()
+        }
         mc.play()
         syncFromController(mc)
         val currentQueue = _uiState.value.queue
@@ -1427,6 +1475,7 @@ class PlaybackController @Inject constructor(
 
     fun clearQueueExceptCurrent() {
         val mc = controller ?: return
+        consecutivePlaybackErrors = 0
         queueGeneration++
         initialRadioJob?.cancel()
         radioContinuationJob?.cancel()
@@ -1471,9 +1520,13 @@ class PlaybackController @Inject constructor(
             mc.playWhenReady = false
             mc.pause()
         } else {
+            consecutivePlaybackErrors = 0
             sendManualPauseState(mc, false)
             if (mc.playbackState == Player.STATE_ENDED && mc.mediaItemCount > 0) {
                 mc.seekTo(0L)
+            }
+            if (mc.playbackState == Player.STATE_IDLE && mc.mediaItemCount > 0) {
+                mc.prepare()
             }
             mc.playWhenReady = true
             mc.play()
@@ -1482,6 +1535,7 @@ class PlaybackController @Inject constructor(
 
     fun skipNext() {
         val mc = controller ?: return
+        consecutivePlaybackErrors = 0
         cancelActiveFadeAndRestoreVolume(mc)
         sendManualPauseState(mc, false)
         lastUpgradeCheckedKey = ""
@@ -1526,6 +1580,7 @@ class PlaybackController @Inject constructor(
 
     fun skipPrevious() {
         val mc = controller ?: return
+        consecutivePlaybackErrors = 0
         cancelActiveFadeAndRestoreVolume(mc)
         sendManualPauseState(mc, false)
         pendingDirection = -1
@@ -1783,5 +1838,65 @@ class PlaybackController @Inject constructor(
         RepeatModeState.ONE -> Player.REPEAT_MODE_ONE
         RepeatModeState.ALL -> Player.REPEAT_MODE_ALL
         RepeatModeState.OFF -> Player.REPEAT_MODE_OFF
+    }
+}
+
+/**
+ * Prevents infinite queue-skip loops and preserves online tracks/queues on transient streaming failures.
+ */
+internal object PlaybackErrorPolicy {
+    enum class Action {
+        REMOVE_AND_ADVANCE,
+        REMOVE_AND_DELETE_LOCAL_AND_ADVANCE,
+        PAUSE_AND_NOTIFY
+    }
+
+    data class Decision(
+        val action: Action,
+        val message: String
+    )
+
+    fun isOnlineMedia(song: Song?, uri: String?): Boolean {
+        if (song != null && song.id < 0L) return true
+        val checkUri = (uri ?: song?.contentUri).orEmpty().trim().lowercase()
+        return checkUri.startsWith(com.nivak.player.data.sources.SourceManager.LAZY_YT_SCHEME) ||
+            checkUri.startsWith("ytmusic://") ||
+            checkUri.startsWith("http://") ||
+            checkUri.startsWith("https://") ||
+            checkUri.startsWith("tdlib://")
+    }
+
+    fun decide(
+        isOnline: Boolean,
+        consecutiveErrors: Int,
+        hasMoreTracksAfterFailing: Boolean,
+        title: String
+    ): Decision {
+        val safeTitle = title.ifBlank { "Track" }
+        return if (isOnline) {
+            if (consecutiveErrors < 2 && hasMoreTracksAfterFailing) {
+                Decision(
+                    action = Action.REMOVE_AND_ADVANCE,
+                    message = "Could not stream \"$safeTitle\" — trying next track"
+                )
+            } else {
+                Decision(
+                    action = Action.PAUSE_AND_NOTIFY,
+                    message = "Unable to stream \"$safeTitle\". Check internet connection or tap Play to retry."
+                )
+            }
+        } else {
+            if (consecutiveErrors < 3 && hasMoreTracksAfterFailing) {
+                Decision(
+                    action = Action.REMOVE_AND_DELETE_LOCAL_AND_ADVANCE,
+                    message = "Skipped \"$safeTitle\" (file unavailable or corrupted)"
+                )
+            } else {
+                Decision(
+                    action = Action.PAUSE_AND_NOTIFY,
+                    message = "Stopped: local file \"$safeTitle\" is unavailable or corrupted"
+                )
+            }
+        }
     }
 }

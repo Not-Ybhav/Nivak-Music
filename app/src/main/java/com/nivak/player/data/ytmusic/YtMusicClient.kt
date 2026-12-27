@@ -80,7 +80,9 @@ enum class YtMusicItemKind {
 data class YtMusicHomeShelf(
     val title: String,
     val items: List<YtMusicItem>,
-    val isSongList: Boolean = false
+    val isSongList: Boolean = false,
+    val browseId: String? = null,
+    val params: String? = null
 )
 
 data class YtMusicMood(
@@ -131,7 +133,9 @@ data class YtMusicCollectionPage(
 data class YtMusicArtistShelf(
     val title: String,
     val items: List<YtMusicItem>,
-    val isSongList: Boolean = false
+    val isSongList: Boolean = false,
+    val browseId: String? = null,
+    val params: String? = null
 )
 
 data class YtMusicArtistPage(
@@ -170,6 +174,38 @@ class YtMusicClient @Inject constructor(
         .callTimeout(10, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .build()
+
+    /** Pooled OkHttp client for long-lived media streams (no per-call deadline). */
+    val streamingHttpClient: OkHttpClient = OkHttpClient.Builder()
+        .connectionPool(ConnectionPool(8, 2, TimeUnit.MINUTES))
+        .pingInterval(15, TimeUnit.SECONDS)
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .retryOnConnectionFailure(true)
+        .build()
+
+    @Volatile
+    private var preferredStreamClientKey: String? = null
+
+    /** Quick byte-range probe so fallback retries never hand a 403/404 URL to ExoPlayer. */
+    fun isStreamReachable(url: String, headers: Map<String, String> = emptyMap()): Boolean {
+        if (!url.startsWith("http")) return false
+        return runCatching {
+            val req = Request.Builder()
+                .url(url)
+                .get()
+                .header("Range", "bytes=0-1")
+                .apply {
+                    headers.forEach { (k, v) -> header(k, v) }
+                }
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                resp.code == 200 || resp.code == 206
+            }
+        }.getOrDefault(false)
+    }
     suspend fun fetchAccountInfo(): YtMusicAccountInfo? = withContext(Dispatchers.IO) {
         if (!authStore.currentSession().isSignedIn) return@withContext null
         val resp = postMusic("account/account_menu", JSONObject(), requireAuth = true) ?: return@withContext null
@@ -632,7 +668,13 @@ class YtMusicClient @Inject constructor(
 
         // Albums, Singles & EPs, Featured on, Playlists, Fans might also like
         val rawShelves = parseShelves(resp).map { s ->
-            YtMusicArtistShelf(title = s.title, items = s.items, isSongList = s.isSongList)
+            YtMusicArtistShelf(
+                title = s.title,
+                items = s.items,
+                isSongList = s.isSongList,
+                browseId = s.browseId,
+                params = s.params
+            )
         }
 
         YtMusicArtistPage(
@@ -649,38 +691,60 @@ class YtMusicClient @Inject constructor(
     }
 
     /**
+     * Fetches the expanded list for an artist/home "Show all" shelf endpoint (`browseId` + optional `params`).
+     */
+    suspend fun fetchBrowseItems(browseId: String, params: String? = null): List<YtMusicItem> =
+        withContext(Dispatchers.IO) {
+            if (browseId.isBlank()) return@withContext emptyList()
+            val body = JSONObject().put("browseId", browseId).apply {
+                if (!params.isNullOrBlank()) put("params", params)
+            }
+            val resp = postMusic("browse", body, requireAuth = false) ?: return@withContext emptyList()
+            val collected = mutableListOf<YtMusicItem>()
+            collectTwoRowItems(resp, collected)
+            collectResponsiveListItems(resp, collected)
+            var token = findContinuationToken(resp)
+            var hops = 0
+            while (!token.isNullOrBlank() && hops < 2) {
+                val cont = postMusic("browse", JSONObject().put("continuation", token), requireAuth = false) ?: break
+                collectTwoRowItems(cont, collected)
+                collectResponsiveListItems(cont, collected)
+                token = findContinuationToken(cont)
+                hops++
+            }
+            collected.distinctBy { "${it.kind}_${it.id}_${it.browseId}" }
+        }
+
+    /**
      * Resolves a direct playable audio URL from YouTube's InnerTube `/player` endpoint
      * (zero addons required — verified live against `www.youtube.com`).
-     * Races `ANDROID_VR` and `IOS` over a pooled HTTP/2 connection for BitChord-speed
-     * instant start, falling back sequentially to `ANDROID` and legacy `IOS`.
+     *
+     * Prioritizes `ANDROID_VR` first (never letting `IOS` win a latency race ahead of `ANDROID_VR`),
+     * then falls back sequentially to `ANDROID`, secondary `ANDROID_VR`, and `IOS`.
+     * When [excludedUrls] is non-empty (e.g. after a playback open error), already-failed URLs are
+     * skipped and remaining candidates are verified with a lightweight byte-range check.
      */
-    suspend fun resolveDirectAudioStream(videoId: String): YtMusicDirectStream? = withContext(Dispatchers.IO) {
+    suspend fun resolveDirectAudioStream(
+        videoId: String,
+        excludedUrls: Set<String> = emptySet()
+    ): YtMusicDirectStream? = withContext(Dispatchers.IO) {
         if (videoId.isBlank()) return@withContext null
-        val vrClient = PlayerClientSpec(
-            name = "ANDROID_VR",
-            version = "1.65.10",
-            clientId = "28",
-            host = YOUTUBE_ORIGIN,
-            userAgent = "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
-            sdkVersion = 32,
-            deviceMake = "Oculus",
-            deviceModel = "Quest 3",
-            osName = "Android",
-            osVersion = "12L"
-        )
-        val iosClient = PlayerClientSpec(
-            name = "IOS",
-            version = "20.10.4",
-            clientId = "5",
-            host = YOUTUBE_ORIGIN,
-            userAgent = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
-            deviceMake = "Apple",
-            deviceModel = "iPhone16,2",
-            osName = "iPhone",
-            osVersion = "18.3.2.22D82"
-        )
-        val fallbacks = listOf(
+        val orderedClients = listOf(
             PlayerClientSpec(
+                key = "ANDROID_VR_165",
+                name = "ANDROID_VR",
+                version = "1.65.10",
+                clientId = "28",
+                host = YOUTUBE_ORIGIN,
+                userAgent = "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+                sdkVersion = 32,
+                deviceMake = "Oculus",
+                deviceModel = "Quest 3",
+                osName = "Android",
+                osVersion = "12L"
+            ),
+            PlayerClientSpec(
+                key = "ANDROID_20",
                 name = "ANDROID",
                 version = "20.10.38",
                 clientId = "3",
@@ -691,6 +755,32 @@ class YtMusicClient @Inject constructor(
                 osVersion = "14"
             ),
             PlayerClientSpec(
+                key = "ANDROID_VR_160",
+                name = "ANDROID_VR",
+                version = "1.60.19",
+                clientId = "28",
+                host = YOUTUBE_ORIGIN,
+                userAgent = "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+                sdkVersion = 32,
+                deviceMake = "Oculus",
+                deviceModel = "Quest 3",
+                osName = "Android",
+                osVersion = "12L"
+            ),
+            PlayerClientSpec(
+                key = "IOS_2010",
+                name = "IOS",
+                version = "20.10.4",
+                clientId = "5",
+                host = YOUTUBE_ORIGIN,
+                userAgent = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+                deviceMake = "Apple",
+                deviceModel = "iPhone16,2",
+                osName = "iPhone",
+                osVersion = "18.3.2.22D82"
+            ),
+            PlayerClientSpec(
+                key = "IOS_2003",
                 name = "IOS",
                 version = "20.03.02",
                 clientId = "5",
@@ -703,39 +793,37 @@ class YtMusicClient @Inject constructor(
             )
         )
 
-        val primaryWinner = coroutineScope {
-            val pending = listOf(vrClient, iosClient).map { spec ->
-                async(Dispatchers.IO) { fetchPlayerAudioForClient(videoId, spec) }
-            }.toMutableList()
-            try {
-                while (pending.isNotEmpty()) {
-                    val (winner, stream) = select {
-                        pending.forEach { d -> d.onAwait { d to it } }
-                    }
-                    pending.remove(winner)
-                    if (stream != null) return@coroutineScope stream
-                }
-                null
-            } finally {
-                pending.forEach { it.cancel() }
-            }
+        val pref = preferredStreamClientKey
+        val clientsToTry = if (pref != null && excludedUrls.isEmpty()) {
+            orderedClients.sortedBy { if (it.key == pref) 0 else 1 }
+        } else {
+            orderedClients
         }
-        if (primaryWinner != null) {
-            com.nivak.player.data.addons.StreamTransportRegistry.declareHeaders(primaryWinner.url, primaryWinner.headers)
-            return@withContext primaryWinner
-        }
+        val shouldVerifyReachability = excludedUrls.isNotEmpty()
 
-        for (client in fallbacks) {
-            val stream = fetchPlayerAudioForClient(videoId, client)
-            if (stream != null) {
-                com.nivak.player.data.addons.StreamTransportRegistry.declareHeaders(stream.url, stream.headers)
-                return@withContext stream
+        for (client in clientsToTry) {
+            val candidates = fetchPlayerAudioCandidatesForClient(
+                videoId = videoId,
+                spec = client,
+                excludedUrls = excludedUrls
+            )
+            if (candidates.isEmpty()) continue
+            val picked = if (shouldVerifyReachability) {
+                candidates.firstOrNull { isStreamReachable(it.url, it.headers) }
+            } else {
+                candidates.firstOrNull()
+            }
+            if (picked != null) {
+                preferredStreamClientKey = client.key
+                com.nivak.player.data.addons.StreamTransportRegistry.declareHeaders(picked.url, picked.headers)
+                return@withContext picked
             }
         }
         null
     }
 
     private data class PlayerClientSpec(
+        val key: String,
         val name: String,
         val version: String,
         val clientId: String,
@@ -748,13 +836,22 @@ class YtMusicClient @Inject constructor(
         val osVersion: String? = null
     )
 
-    private fun fetchPlayerAudioForClient(videoId: String, spec: PlayerClientSpec): YtMusicDirectStream? {
+    private fun fetchPlayerAudioCandidatesForClient(
+        videoId: String,
+        spec: PlayerClientSpec,
+        excludedUrls: Set<String>
+    ): List<YtMusicDirectStream> {
         return try {
+            val locale = Locale.getDefault()
+            val hl = normalizeLang(locale.language)
+            val gl = normalizeRegion(locale.country)
+            val visitor = resolveAnonVisitorData()
             val clientObj = JSONObject()
                 .put("clientName", spec.name)
                 .put("clientVersion", spec.version)
-                .put("hl", "en")
-                .put("gl", "US")
+                .put("hl", hl)
+                .put("gl", gl)
+            visitor?.let { clientObj.put("visitorData", it) }
             spec.sdkVersion?.let { clientObj.put("androidSdkVersion", it) }
             spec.deviceMake?.let { clientObj.put("deviceMake", it) }
             spec.deviceModel?.let { clientObj.put("deviceModel", it) }
@@ -773,16 +870,17 @@ class YtMusicClient @Inject constructor(
                 .header("User-Agent", spec.userAgent)
                 .header("X-YouTube-Client-Name", spec.clientId)
                 .header("X-YouTube-Client-Version", spec.version)
+                .apply { visitor?.let { header("X-Goog-Visitor-Id", it) } }
                 .build()
             val text = httpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return null
+                if (!resp.isSuccessful) return emptyList()
                 resp.body?.string().orEmpty()
             }
-            if (text.isBlank()) return null
+            if (text.isBlank()) return emptyList()
             val root = JSONObject(text)
             val playability = root.optJSONObject("playabilityStatus")?.optString("status").orEmpty()
             if (playability.isNotBlank() && !playability.equals("OK", ignoreCase = true)) {
-                return null
+                return emptyList()
             }
             val loudnessDb = root.optJSONObject("playerConfig")
                 ?.optJSONObject("audioConfig")
@@ -792,28 +890,25 @@ class YtMusicClient @Inject constructor(
             if (loudnessDb != null) {
                 loudnessDbByVideoId[videoId] = loudnessDb
             }
-            val streamingData = root.optJSONObject("streamingData") ?: return null
+            val streamingData = root.optJSONObject("streamingData") ?: return emptyList()
             val mediaHeaders = mapOf("User-Agent" to spec.userAgent)
 
-            fun pickBestAudio(arr: JSONArray?): YtMusicDirectStream? {
-                if (arr == null) return null
-                var best: YtMusicDirectStream? = null
-                var bestScore = -1
+            fun collectAudio(arr: JSONArray?): List<Pair<Int, YtMusicDirectStream>> {
+                if (arr == null) return emptyList()
+                val out = mutableListOf<Pair<Int, YtMusicDirectStream>>()
                 for (i in 0 until arr.length()) {
                     val f = arr.optJSONObject(i) ?: continue
                     val mime = f.optString("mimeType")
                     if (!mime.startsWith("audio/")) continue
                     val url = f.optString("url").trim()
-                    if (!url.startsWith("http")) continue
+                    if (!url.startsWith("http") || url in excludedUrls) continue
                     val bitrate = f.optInt("bitrate", 0)
                     val sr = f.optString("audioSampleRate").toIntOrNull() ?: 48000
                     val isOpus = mime.contains("opus", true)
                     val codec = if (isOpus) "OPUS" else "AAC"
-                    // Prefer highest bitrate audio (slight bonus for AAC/M4A compatibility on downloads)
                     val score = bitrate + (if (!isOpus) 15_000 else 0)
-                    if (score > bestScore) {
-                        bestScore = score
-                        best = YtMusicDirectStream(
+                    out.add(
+                        score to YtMusicDirectStream(
                             url = url,
                             mimeType = mime.substringBefore(';').trim(),
                             codec = codec,
@@ -821,15 +916,18 @@ class YtMusicClient @Inject constructor(
                             sampleRateHz = sr,
                             headers = mediaHeaders
                         )
-                    }
+                    )
                 }
-                return best
+                return out
             }
 
-            pickBestAudio(streamingData.optJSONArray("adaptiveFormats"))
-                ?: pickBestAudio(streamingData.optJSONArray("formats"))
+            (collectAudio(streamingData.optJSONArray("adaptiveFormats")) +
+                collectAudio(streamingData.optJSONArray("formats")))
+                .sortedByDescending { it.first }
+                .map { it.second }
+                .distinctBy { it.url }
         } catch (_: Throwable) {
-            null
+            emptyList()
         }
     }
 
@@ -1794,11 +1892,15 @@ class YtMusicClient @Inject constructor(
                 is JSONObject -> {
                     val carousel = node.optJSONObject("musicCarouselShelfRenderer")
                     if (carousel != null) {
-                        val title = extractRunsText(
-                            carousel.optJSONObject("header")
-                                ?.optJSONObject("musicCarouselShelfBasicHeaderRenderer")
-                                ?.optJSONObject("title")
-                        ).trim()
+                        val headerObj = carousel.optJSONObject("header")
+                            ?.optJSONObject("musicCarouselShelfBasicHeaderRenderer")
+                        val title = extractRunsText(headerObj?.optJSONObject("title")).trim()
+                        val moreEndpoint = headerObj?.optJSONObject("moreContentButton")
+                            ?.optJSONObject("buttonRenderer")
+                            ?.optJSONObject("navigationEndpoint")
+                            ?.optJSONObject("browseEndpoint")
+                        val shelfBrowseId = moreEndpoint?.optString("browseId")?.trim()?.takeIf { it.isNotBlank() }
+                        val shelfParams = moreEndpoint?.optString("params")?.trim()?.takeIf { it.isNotBlank() }
                         val items = mutableListOf<YtMusicItem>()
                         carousel.optJSONArray("contents")?.let { arr ->
                             for (i in 0 until arr.length()) {
@@ -1811,7 +1913,15 @@ class YtMusicClient @Inject constructor(
                             val distinct = items.distinctBy { "${it.kind}_${it.id}_${it.browseId}" }
                             val songCount = distinct.count { it.kind == YtMusicItemKind.SONG }
                             val isSongList = songCount >= distinct.size * 0.7f
-                            shelves.add(YtMusicHomeShelf(title.ifBlank { "Picked for you" }, distinct, isSongList = isSongList))
+                            shelves.add(
+                                YtMusicHomeShelf(
+                                    title = title.ifBlank { "Picked for you" },
+                                    items = distinct,
+                                    isSongList = isSongList,
+                                    browseId = shelfBrowseId,
+                                    params = shelfParams
+                                )
+                            )
                         }
                         return
                     }

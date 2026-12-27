@@ -106,6 +106,7 @@ class SettingsDataStore @Inject constructor(
         val SMART_TRACK_BUFFERING = booleanPreferencesKey("smart_track_buffering")
         val FADE_OUT_BEFORE_PAUSING = booleanPreferencesKey("fade_out_before_pausing")
         val AUTO_PLAY_BLUETOOTH = booleanPreferencesKey("auto_play_on_bluetooth")
+        val ALLOW_PLAYBACK_DURING_CALL = booleanPreferencesKey("allow_playback_during_call")
         val SPATIAL_AUDIO = booleanPreferencesKey("spatial_audio_enabled")
         val DOWNLOAD_QUALITY = stringPreferencesKey("download_quality_option")
         val DOWNLOAD_WIFI_ONLY = booleanPreferencesKey("download_wifi_only")
@@ -250,6 +251,7 @@ class SettingsDataStore @Inject constructor(
             smartTrackBuffering = prefs[Keys.SMART_TRACK_BUFFERING] ?: false,
             fadeOutBeforePausing = prefs[Keys.FADE_OUT_BEFORE_PAUSING] ?: true,
             autoPlayOnBluetoothConnection = prefs[Keys.AUTO_PLAY_BLUETOOTH] ?: false,
+            allowPlaybackDuringCall = prefs[Keys.ALLOW_PLAYBACK_DURING_CALL] ?: false,
             spatialAudioEnabled = false,
             downloadQuality = prefs[Keys.DOWNLOAD_QUALITY]?.let {
                 runCatching { DownloadQualityOption.valueOf(it) }.getOrDefault(DownloadQualityOption.LOSSLESS)
@@ -586,6 +588,10 @@ class SettingsDataStore @Inject constructor(
 
     suspend fun setAutoPlayOnBluetoothConnection(enabled: Boolean) {
         context.settingsDataStore.edit { prefs -> prefs[Keys.AUTO_PLAY_BLUETOOTH] = enabled }
+    }
+
+    suspend fun setAllowPlaybackDuringCall(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs -> prefs[Keys.ALLOW_PLAYBACK_DURING_CALL] = enabled }
     }
 
     suspend fun setSpatialAudioEnabled(enabled: Boolean) {

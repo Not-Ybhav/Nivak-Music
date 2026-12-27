@@ -2,8 +2,10 @@ package com.nivak.player.ui
 
 import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
@@ -113,6 +115,7 @@ import com.nivak.player.ui.addons.AddonViewModel
 import com.nivak.player.ui.addons.AddonsSettingsScreen
 import com.nivak.player.ui.ytmusic.OnlineArtistPageScreen
 import com.nivak.player.ui.ytmusic.OnlinePlaylistPageScreen
+import com.nivak.player.ui.ytmusic.OnlineShelfDetailScreen
 import com.nivak.player.ui.ytmusic.YtMusicLoginScreen
 import com.nivak.player.ui.components.AddToPlaylistBottomSheet
 import com.nivak.player.ui.components.AlbumArt
@@ -336,6 +339,7 @@ fun NivakApp(
         val ytMoods by addonViewModel.ytMoods.collectAsState()
         val ytPlaylists by addonViewModel.ytPlaylists.collectAsState()
         val showYtLogin by addonViewModel.showYtLogin.collectAsState()
+        val topOnlinePage by addonViewModel.topOnlinePage.collectAsState()
         val onlinePlaylistPage by addonViewModel.onlinePlaylistPage.collectAsState()
         val onlineArtistPage by addonViewModel.onlineArtistPage.collectAsState()
         val isLoadingOnlinePage by addonViewModel.isLoadingOnlinePage.collectAsState()
@@ -368,8 +372,7 @@ fun NivakApp(
             currentRoute?.startsWith("folder/") == true
         val shouldHideStatusBar = settings.hideStatusBar && (
             isPlayerOverlayVisible ||
-                onlinePlaylistPage != null ||
-                onlineArtistPage != null ||
+                topOnlinePage != null ||
                 isCollectionRoute
             )
         LaunchedEffect(shouldHideStatusBar, hostContext) {
@@ -409,7 +412,7 @@ fun NivakApp(
         }
 
         // Handle hardware Back from Search / Library tabs smoothly back to Home before exiting
-        BackHandler(enabled = currentRoute == "tabs_root" && activeTabIndex != 0 && !isPlayerOverlayVisible && onlinePlaylistPage == null && onlineArtistPage == null) {
+        BackHandler(enabled = currentRoute == "tabs_root" && activeTabIndex != 0 && !isPlayerOverlayVisible && topOnlinePage == null) {
             switchToTab(0)
         }
 
@@ -464,8 +467,7 @@ fun NivakApp(
                                 onMiniPlayerBoundsChanged = { miniPlayerBoundsInRoot = it },
                                 externalExpandProgressProvider = expandProgressProvider,
                                 onSelectTab = { tab ->
-                                    addonViewModel.dismissOnlinePlaylistPage()
-                                    addonViewModel.dismissOnlineArtistPage()
+                                    addonViewModel.dismissAllOnlinePages()
                                     animatePlayerExpanded(false, 0f)
                                     isMiniPlayerExpanded = false
 
@@ -982,6 +984,7 @@ fun NivakApp(
                                     onSmartTrackBufferingChange = settingsViewModel::setSmartTrackBuffering,
                                     onFadeOutBeforePausingChange = settingsViewModel::setFadeOutBeforePausing,
                                     onAutoPlayOnBluetoothChange = settingsViewModel::setAutoPlayOnBluetoothConnection,
+                                    onAllowPlaybackDuringCallChange = settingsViewModel::setAllowPlaybackDuringCall,
                                     onSpatialAudioEnabledChange = settingsViewModel::setSpatialAudioEnabled,
                                     onDownloadQualityChange = settingsViewModel::setDownloadQuality,
                                     onDownloadOverWifiOnlyChange = settingsViewModel::setDownloadOverWifiOnly,
@@ -1428,9 +1431,9 @@ fun NivakApp(
                         }
                     }
 
-                    // Render Online Playlist & Artist pages with smooth centered Zoom-in / Zoom-out transitions
+                    // Render Online Playlist / Artist / Shelf Detail stack with smooth zoom transitions & preserved back stack
                     AnimatedVisibility(
-                        visible = onlinePlaylistPage != null,
+                        visible = topOnlinePage != null,
                         enter = if (prefersReducedMotion) fadeIn(tween(80)) else scaleIn(
                             initialScale = 0.88f,
                             animationSpec = tween(NivakMotion.PageMs, easing = NivakMotion.FluidEasing)
@@ -1440,88 +1443,109 @@ fun NivakApp(
                             animationSpec = tween(NivakMotion.PageMs, easing = NivakMotion.FluidEasing)
                         ) + fadeOut(tween(NivakMotion.PageMs - 60, easing = NivakMotion.FluidEasing))
                     ) {
-                        onlinePlaylistPage?.let { plPage ->
-                            CompositionLocalProvider(LocalAppAnimatedScope provides this) {
-                                OnlinePlaylistPageScreen(
-                                    page = plPage,
-                                    isLoading = isLoadingOnlinePage,
-                                    onBack = addonViewModel::dismissOnlinePlaylistPage,
-                                    onPlayTrack = addonViewModel::playYtTrackWithList,
-                                    onShufflePlay = { list ->
-                                        if (list.isNotEmpty()) {
-                                            val sh = list.shuffled()
-                                            addonViewModel.playYtTrackWithList(sh.first(), sh)
-                                        }
-                                    },
-                                    onPlayNext = addonViewModel::playNextYtItem,
-                                    onAddToQueue = addonViewModel::addToQueueYtItem,
-                                    onDownloadTrack = addonViewModel::downloadYtItem,
-                                    onDownloadAll = { tracks ->
-                                        addonViewModel.downloadAllYtItems(
-                                            items = tracks,
-                                            collectionTitle = plPage.title,
-                                            collectionArtwork = plPage.artworkUrl,
-                                            isAlbum = plPage.isAlbum
+                        AnimatedContent(
+                            targetState = topOnlinePage,
+                            contentKey = { it?.stackKey ?: "none" },
+                            transitionSpec = {
+                                if (prefersReducedMotion) {
+                                    fadeIn(tween(80)) togetherWith fadeOut(tween(80))
+                                } else {
+                                    (scaleIn(initialScale = 0.94f, animationSpec = tween(NivakMotion.PageMs, easing = NivakMotion.FluidEasing)) +
+                                        fadeIn(tween(NivakMotion.PageMs - 40, easing = NivakMotion.FluidEasing))) togetherWith
+                                        (scaleOut(targetScale = 0.96f, animationSpec = tween(NivakMotion.PageMs - 40, easing = NivakMotion.FluidEasing)) +
+                                            fadeOut(tween(NivakMotion.PageMs - 60, easing = NivakMotion.FluidEasing)))
+                                }
+                            },
+                            label = "online_overlay_stack"
+                        ) { activeOverlay ->
+                            CompositionLocalProvider(LocalAppAnimatedScope provides this@AnimatedVisibility) {
+                                when (activeOverlay) {
+                                    is com.nivak.player.ui.addons.AddonViewModel.OnlineOverlayPage.Playlist -> {
+                                        val plPage = activeOverlay.page
+                                        OnlinePlaylistPageScreen(
+                                            page = plPage,
+                                            isLoading = isLoadingOnlinePage,
+                                            onBack = addonViewModel::popOnlinePage,
+                                            onPlayTrack = addonViewModel::playYtTrackWithList,
+                                            onShufflePlay = { list ->
+                                                if (list.isNotEmpty()) {
+                                                    val sh = list.shuffled()
+                                                    addonViewModel.playYtTrackWithList(sh.first(), sh)
+                                                }
+                                            },
+                                            onPlayNext = addonViewModel::playNextYtItem,
+                                            onAddToQueue = addonViewModel::addToQueueYtItem,
+                                            onDownloadTrack = addonViewModel::downloadYtItem,
+                                            onDownloadAll = { tracks ->
+                                                addonViewModel.downloadAllYtItems(
+                                                    items = tracks,
+                                                    collectionTitle = plPage.title,
+                                                    collectionArtwork = plPage.artworkUrl,
+                                                    isAlbum = plPage.isAlbum
+                                                )
+                                            },
+                                            onShareUrl = addonViewModel::shareUrl,
+                                            onOpenArtist = { artistName ->
+                                                addonViewModel.openYtArtistByName(artistName)
+                                            },
+                                            onLikeTrack = addonViewModel::toggleLikeYtItem,
+                                            onAddToPlaylist = { track -> mainViewModel.openAddToPlaylistSheet(addonViewModel.placeholderSongFor(track)) },
+                                            onRenamePlaylist = addonViewModel::renameOnlinePlaylist,
+                                            onRemoveTrack = addonViewModel::removeTrackFromOnlinePlaylist,
+                                            onMoveTrack = addonViewModel::moveTrackInOnlinePlaylist,
+                                            onDeletePlaylist = addonViewModel::deleteOnlinePlaylistConfirmed,
+                                            isImportedSpotifyPlaylist = addonViewModel.isSpotifyImportedPlaylist(plPage.browseId),
+                                            onSearchFixMatch = addonViewModel::searchFixMatchCandidates,
+                                            onApplyFixMatch = addonViewModel::fixOnlinePlaylistTrackMatch
                                         )
-                                    },
-                                    onShareUrl = addonViewModel::shareUrl,
-                                    onOpenArtist = { artistName ->
-                                        addonViewModel.dismissOnlinePlaylistPage()
-                                        addonViewModel.openYtArtistByName(artistName)
-                                    },
-                                    onLikeTrack = addonViewModel::toggleLikeYtItem,
-                                    onAddToPlaylist = { track -> mainViewModel.openAddToPlaylistSheet(addonViewModel.placeholderSongFor(track)) },
-                                    onRenamePlaylist = addonViewModel::renameOnlinePlaylist,
-                                    onRemoveTrack = addonViewModel::removeTrackFromOnlinePlaylist,
-                                    onMoveTrack = addonViewModel::moveTrackInOnlinePlaylist,
-                                    onDeletePlaylist = addonViewModel::deleteOnlinePlaylistConfirmed,
-                                    isImportedSpotifyPlaylist = addonViewModel.isSpotifyImportedPlaylist(plPage.browseId),
-                                    onSearchFixMatch = addonViewModel::searchFixMatchCandidates,
-                                    onApplyFixMatch = addonViewModel::fixOnlinePlaylistTrackMatch
-                                )
-                            }
-                        }
-                    }
-
-                    AnimatedVisibility(
-                        visible = onlineArtistPage != null,
-                        enter = if (prefersReducedMotion) fadeIn(tween(80)) else scaleIn(
-                            initialScale = 0.88f,
-                            animationSpec = tween(NivakMotion.PageMs, easing = NivakMotion.FluidEasing)
-                        ) + fadeIn(tween(NivakMotion.PageMs - 40, easing = NivakMotion.FluidEasing)),
-                        exit = if (prefersReducedMotion) fadeOut(tween(80)) else scaleOut(
-                            targetScale = 0.88f,
-                            animationSpec = tween(NivakMotion.PageMs, easing = NivakMotion.FluidEasing)
-                        ) + fadeOut(tween(NivakMotion.PageMs - 60, easing = NivakMotion.FluidEasing))
-                    ) {
-                        onlineArtistPage?.let { arPage ->
-                            CompositionLocalProvider(LocalAppAnimatedScope provides this) {
-                                OnlineArtistPageScreen(
-                                    page = arPage,
-                                    isLoading = isLoadingOnlinePage,
-                                    userAvatarUrl = ytSession.accountAvatarUrl,
-                                    onBack = addonViewModel::dismissOnlineArtistPage,
-                                    onPlayTrack = addonViewModel::playYtTrackWithList,
-                                    onShufflePlay = { list ->
-                                        if (list.isNotEmpty()) {
-                                            val sh = list.shuffled()
-                                            addonViewModel.playYtTrackWithList(sh.first(), sh)
-                                        }
-                                    },
-                                    onPlayNext = addonViewModel::playNextYtItem,
-                                    onAddToQueue = addonViewModel::addToQueueYtItem,
-                                    onDownloadTrack = addonViewModel::downloadYtItem,
-                                    onOpenItem = { item ->
-                                        addonViewModel.dismissOnlineArtistPage()
-                                        addonViewModel.playYtMusicItem(item)
-                                    },
-                                    onShareUrl = addonViewModel::shareUrl,
-                                    onLikeTrack = addonViewModel::toggleLikeYtItem,
-                                    onAddToPlaylist = { track -> mainViewModel.openAddToPlaylistSheet(addonViewModel.placeholderSongFor(track)) },
-                                    onToggleSubscribe = addonViewModel::toggleArtistSubscription,
-                                    animatedArtistCanvasEnabled = settings.animatedArtistCanvasEnabled,
-                                    animatedArtworkOnMobileData = settings.animatedArtworkOnMobileData
-                                )
+                                    }
+                                    is com.nivak.player.ui.addons.AddonViewModel.OnlineOverlayPage.Artist -> {
+                                        val arPage = activeOverlay.page
+                                        OnlineArtistPageScreen(
+                                            page = arPage,
+                                            isLoading = isLoadingOnlinePage,
+                                            userAvatarUrl = ytSession.accountAvatarUrl,
+                                            onBack = addonViewModel::popOnlinePage,
+                                            onPlayTrack = addonViewModel::playYtTrackWithList,
+                                            onShufflePlay = { list ->
+                                                if (list.isNotEmpty()) {
+                                                    val sh = list.shuffled()
+                                                    addonViewModel.playYtTrackWithList(sh.first(), sh)
+                                                }
+                                            },
+                                            onPlayNext = addonViewModel::playNextYtItem,
+                                            onAddToQueue = addonViewModel::addToQueueYtItem,
+                                            onDownloadTrack = addonViewModel::downloadYtItem,
+                                            onOpenItem = { item ->
+                                                addonViewModel.playYtMusicItem(item)
+                                            },
+                                            onShowAllShelf = { shelf ->
+                                                addonViewModel.openArtistShelfDetail(shelf, arPage.name, arPage.bannerUrl)
+                                            },
+                                            onShareUrl = addonViewModel::shareUrl,
+                                            onLikeTrack = addonViewModel::toggleLikeYtItem,
+                                            onAddToPlaylist = { track -> mainViewModel.openAddToPlaylistSheet(addonViewModel.placeholderSongFor(track)) },
+                                            onToggleSubscribe = addonViewModel::toggleArtistSubscription,
+                                            animatedArtistCanvasEnabled = settings.animatedArtistCanvasEnabled,
+                                            animatedArtworkOnMobileData = settings.animatedArtworkOnMobileData
+                                        )
+                                    }
+                                    is com.nivak.player.ui.addons.AddonViewModel.OnlineOverlayPage.ShelfDetail -> {
+                                        OnlineShelfDetailScreen(
+                                            page = activeOverlay,
+                                            onBack = addonViewModel::popOnlinePage,
+                                            onOpenItem = { item -> addonViewModel.playYtMusicItem(item) },
+                                            onPlayTrack = addonViewModel::playYtTrackWithList,
+                                            onPlayNext = addonViewModel::playNextYtItem,
+                                            onAddToQueue = addonViewModel::addToQueueYtItem,
+                                            onDownloadTrack = addonViewModel::downloadYtItem,
+                                            onLikeTrack = addonViewModel::toggleLikeYtItem,
+                                            onAddToPlaylist = { track -> mainViewModel.openAddToPlaylistSheet(addonViewModel.placeholderSongFor(track)) },
+                                            onShareUrl = addonViewModel::shareUrl
+                                        )
+                                    }
+                                    null -> Unit
+                                }
                             }
                         }
                     }

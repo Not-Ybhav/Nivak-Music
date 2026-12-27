@@ -23,7 +23,8 @@ interface MusicSource {
 
     suspend fun resolvePlaybackStream(
         trackId: String,
-        forceRefresh: Boolean = false
+        forceRefresh: Boolean = false,
+        excludedUrls: Set<String> = emptySet()
     ): Result<ResolvedAudioStream>
 
     fun invalidateStream(trackId: String)

@@ -264,7 +264,7 @@ class MusicService : MediaSessionService() {
         configuredFloatOutput = shouldEnableFloatForSettings(initialSettings)
         audioPipelineStateHolder.updateFloatOutputConfigured(configuredFloatOutput)
 
-        activePlayer = buildExoPlayer(handleAudioFocus = true, enableFloat = configuredFloatOutput)
+        activePlayer = buildExoPlayer(handleAudioFocus = !initialSettings.allowPlaybackDuringCall, enableFloat = configuredFloatOutput)
         standbyPlayer = buildExoPlayer(handleAudioFocus = false, enableFloat = configuredFloatOutput)
 
         activePlayer.addListener(activeListener)
@@ -299,10 +299,14 @@ class MusicService : MediaSessionService() {
 
         serviceScope.launch {
             settingsDataStore.settings.collect { settings ->
+                val prevAllowCall = currentSettings.allowPlaybackDuringCall
                 currentSettings = settings
                 val shouldPauseAtEnd = !settings.gaplessPlayback && !settings.autoMixEnabled && settings.crossfadeSeconds == 0
                 activePlayer.pauseAtEndOfMediaItems = shouldPauseAtEnd
                 standbyPlayer.pauseAtEndOfMediaItems = shouldPauseAtEnd
+                if (prevAllowCall != settings.allowPlaybackDuringCall) {
+                    activePlayer.setAudioAttributes(audioAttributes, !settings.allowPlaybackDuringCall)
+                }
                 applyAudioSettingsToPlayers(settings)
                 val wantFloat = shouldEnableFloatForSettings(settings)
                 if (wantFloat != configuredFloatOutput) {
@@ -518,7 +522,7 @@ class MusicService : MediaSessionService() {
         playerLoudnessProcessors.remove(oldActive)
         playerLoudnessProcessors.remove(oldStandby)
 
-        val newActive = buildExoPlayer(handleAudioFocus = true, enableFloat = useFloat)
+        val newActive = buildExoPlayer(handleAudioFocus = !settings.allowPlaybackDuringCall, enableFloat = useFloat)
         val newStandby = buildExoPlayer(handleAudioFocus = false, enableFloat = useFloat)
         newActive.addListener(activeListener)
         newStandby.addListener(standbyListener)
@@ -557,10 +561,7 @@ class MusicService : MediaSessionService() {
         smartBufferJob?.cancel()
         smartBufferJob = serviceScope.launch(Dispatchers.IO) {
             runCatching {
-                val httpFactory = androidx.media3.datasource.DefaultHttpDataSource.Factory()
-                    .setAllowCrossProtocolRedirects(true)
-                    .setConnectTimeoutMs(8_000)
-                    .setReadTimeoutMs(15_000)
+                val httpFactory = OkHttpStreamDataSource.Factory(ytMusicClient.streamingHttpClient)
                 val headers = com.nivak.player.data.addons.StreamTransportRegistry.headersFor(uriStr)
                 val ds = CacheDataSource.Factory()
                     .setCache(cache)
@@ -626,10 +627,7 @@ class MusicService : MediaSessionService() {
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
 
-        val httpFactory = androidx.media3.datasource.DefaultHttpDataSource.Factory()
-            .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(6_000)
-            .setReadTimeoutMs(10_000)
+        val httpFactory = OkHttpStreamDataSource.Factory(ytMusicClient.streamingHttpClient)
         val upstreamFactory: DataSource.Factory = getOrCreateStreamCache()?.let { cache ->
             CacheDataSource.Factory()
                 .setCache(cache)
@@ -637,17 +635,22 @@ class MusicService : MediaSessionService() {
                 .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
         } ?: httpFactory
         val defaultFactory = DefaultDataSource.Factory(this, upstreamFactory)
+        val directHttpFactory = DefaultDataSource.Factory(this, httpFactory)
         val tdLibFactory = TdLibDataSource.Factory(tdLibManager)
         val routingFactory = DataSource.Factory {
             val defaultSource = defaultFactory.createDataSource()
+            val directNoCacheSource = directHttpFactory.createDataSource()
             val tdLibSource = tdLibFactory.createDataSource()
             object : DataSource {
                 private var active: DataSource? = null
                 private var activeLazyVideoId: String? = null
                 private var currentDataSpec: androidx.media3.datasource.DataSpec? = null
+                private var currentStreamUrl: String? = null
+                private val failedStreamUrls = mutableSetOf<String>()
 
                 override fun addTransferListener(transferListener: androidx.media3.datasource.TransferListener) {
                     defaultSource.addTransferListener(transferListener)
+                    directNoCacheSource.addTransferListener(transferListener)
                     tdLibSource.addTransferListener(transferListener)
                 }
 
@@ -658,6 +661,7 @@ class MusicService : MediaSessionService() {
                         active = tdLibSource
                         activeLazyVideoId = null
                         currentDataSpec = null
+                        currentStreamUrl = null
                         return tdLibSource.open(dataSpec)
                     }
                     if (scheme == com.nivak.player.data.sources.SourceManager.LAZY_YT_SCHEME || scheme == "ytmusic") {
@@ -667,10 +671,12 @@ class MusicService : MediaSessionService() {
                         }
                         activeLazyVideoId = videoId
                         currentDataSpec = dataSpec
-                        return openResolvedLazy(videoId, dataSpec, forceRefresh = false)
+                        failedStreamUrls.clear()
+                        return openResolvedLazy(videoId, dataSpec, attempt = 0)
                     }
                     activeLazyVideoId = null
                     currentDataSpec = null
+                    currentStreamUrl = null
                     val extraHeaders = com.nivak.player.data.addons.StreamTransportRegistry.headersFor(uri.toString())
                     active = defaultSource
                     return if (extraHeaders.isNotEmpty() && scheme?.startsWith("http") == true) {
@@ -684,29 +690,60 @@ class MusicService : MediaSessionService() {
                     }
                 }
 
+                private fun extractHttpErrorCode(err: Throwable?): Int? {
+                    var cur: Throwable? = err
+                    var depth = 0
+                    while (cur != null && depth < 6) {
+                        if (cur is androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException) {
+                            return cur.responseCode
+                        }
+                        cur = cur.cause
+                        depth++
+                    }
+                    return null
+                }
+
+                private fun isRetryableOpenFailure(err: Throwable): Boolean {
+                    val code = extractHttpErrorCode(err)
+                    if (code != null) {
+                        return code == 403 || code == 404 || code == 410 || code == 416 || code in 500..599
+                    }
+                    return err is androidx.media3.datasource.HttpDataSource.HttpDataSourceException
+                }
+
                 private fun openResolvedLazy(
                     videoId: String,
                     dataSpec: androidx.media3.datasource.DataSpec,
-                    forceRefresh: Boolean
+                    attempt: Int
                 ): Long {
+                    val forceRefresh = attempt > 0
+                    val excludedSnapshot = failedStreamUrls.toSet()
                     val stream = kotlinx.coroutines.runBlocking {
-                        sourceManager.resolveBuiltInStream(videoId, forceRefresh = forceRefresh)
+                        sourceManager.resolveBuiltInStream(
+                            trackId = videoId,
+                            forceRefresh = forceRefresh,
+                            excludedUrls = excludedSnapshot
+                        )
                     }.getOrElse { err ->
                         throw java.io.IOException(err.message ?: "Failed to resolve stream for $videoId", err)
                     }
+                    currentStreamUrl = stream.url
+                    // Bypass CacheDataSource on retries so a broken partial chunk never poisons fallback playback
+                    val chosenSource = if (attempt == 0) defaultSource else directNoCacheSource
                     val targetSpec = dataSpec.buildUpon()
                         .setUri(Uri.parse(stream.url))
-                        .setKey("yt_${videoId}_${stream.codec}_${stream.bitrateKbps}")
+                        .setKey("yt_${videoId}_${stream.url.hashCode()}")
                         .setHttpRequestHeaders(dataSpec.httpRequestHeaders + stream.headers)
                         .build()
-                    active = defaultSource
+                    active = chosenSource
                     return try {
-                        defaultSource.open(targetSpec)
-                    } catch (e: androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException) {
-                        if (!forceRefresh && (e.responseCode == 403 || e.responseCode == 404 || e.responseCode == 410)) {
-                            runCatching { defaultSource.close() }
+                        chosenSource.open(targetSpec)
+                    } catch (e: java.io.IOException) {
+                        if (attempt < 2 && isRetryableOpenFailure(e)) {
+                            runCatching { chosenSource.close() }
+                            failedStreamUrls.add(stream.url)
                             sourceManager.invalidateBuiltInStream(videoId)
-                            openResolvedLazy(videoId, dataSpec, forceRefresh = true)
+                            openResolvedLazy(videoId, dataSpec, attempt = attempt + 1)
                         } else {
                             throw e
                         }
@@ -717,14 +754,16 @@ class MusicService : MediaSessionService() {
                     val src = active ?: return C.RESULT_END_OF_INPUT
                     return try {
                         src.read(buffer, offset, length)
-                    } catch (e: androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException) {
+                    } catch (e: java.io.IOException) {
                         val vid = activeLazyVideoId
                         val spec = currentDataSpec
-                        if (vid != null && spec != null && (e.responseCode == 403 || e.responseCode == 410)) {
+                        val code = extractHttpErrorCode(e)
+                        if (vid != null && spec != null && (code == 403 || code == 410)) {
                             runCatching { src.close() }
+                            currentStreamUrl?.let { failedStreamUrls.add(it) }
                             sourceManager.invalidateBuiltInStream(vid)
-                            openResolvedLazy(vid, spec, forceRefresh = true)
-                            src.read(buffer, offset, length)
+                            openResolvedLazy(vid, spec, attempt = 1)
+                            active?.read(buffer, offset, length) ?: C.RESULT_END_OF_INPUT
                         } else {
                             throw e
                         }
@@ -1032,12 +1071,13 @@ class MusicService : MediaSessionService() {
     private fun completeRoleSwap(
         oldActive: ExoPlayer,
         newActive: ExoPlayer,
-        preservePlayWhenReady: Boolean = true
+        preservePlayWhenReady: Boolean = true,
+        isQualityUpgrade: Boolean = false
     ) {
         // Safe swap order adapted from Obsidian Music CrossfadeEngine:
         // 1. Mark non-crossfading first so re-entrant callbacks cannot double-swap.
         // 2. Sync playback mode & volume onto newActive, transfer listeners & MediaSession.
-        // 3. Mute & stop oldActive (keep volume at 0f until next prepareStandby).
+        // 3. Grant focus to newActive BEFORE releasing oldActive so Android AudioFocus cannot bounce to paused!
         // 4. Defer Equalizer AudioEffect attachment so it never races the player handoff.
         crossfadeGeneration++
         isCrossfading = false
@@ -1053,6 +1093,7 @@ class MusicService : MediaSessionService() {
             newActive.removeListener(standbyListener)
 
             val shouldKeepPlaying = preservePlayWhenReady && !manuallyPaused && !isCallActiveOrRinging()
+            val handleFocus = !currentSettings.allowPlaybackDuringCall
 
             // 1. Configure newActive and switch MediaSession FIRST so MediaController never observes oldActive.stop()
             newActive.repeatMode = oldActive.repeatMode
@@ -1069,7 +1110,17 @@ class MusicService : MediaSessionService() {
             standbyPlayer = oldActive
             mediaSession?.setPlayer(newActive)
 
-            // 2. Release AudioFocus & stop oldActive BEFORE granting focus to newActive so AudioFocus cannot bounce
+            // 2. Request audio focus & start newActive BEFORE abandoning focus on oldActive (prevents zero-focus pause bounce)
+            newActive.setHandleAudioBecomingNoisy(true)
+            newActive.setAudioAttributes(audioAttributes, handleFocus)
+            if (shouldKeepPlaying) {
+                newActive.playWhenReady = true
+                newActive.play()
+            } else {
+                newActive.playWhenReady = preservePlayWhenReady
+            }
+
+            // 3. Now stop oldActive quietly without disturbing AudioManager focus held by newActive
             oldActive.volume = 0f
             oldActive.playWhenReady = false
             oldActive.pauseAtEndOfMediaItems = false
@@ -1078,17 +1129,9 @@ class MusicService : MediaSessionService() {
             oldActive.stop()
             oldActive.clearMediaItems()
 
-            // 3. Grant full audio focus & keep newActive actively playing
-            newActive.setHandleAudioBecomingNoisy(true)
-            newActive.setAudioAttributes(audioAttributes, true)
-            if (shouldKeepPlaying) {
-                newActive.playWhenReady = true
-                newActive.play()
-            } else {
-                newActive.playWhenReady = preservePlayWhenReady
+            if (!isQualityUpgrade) {
+                autoMixStateHolder.markSwapped()
             }
-
-            autoMixStateHolder.markSwapped()
             val swappedSnapshot = (playerPipelineSnapshots[newActive] ?: AudioPipelineTelemetry())
                 .let { snap ->
                     val sid = newActive.audioSessionId.coerceAtLeast(0)
@@ -1097,15 +1140,15 @@ class MusicService : MediaSessionService() {
             playerPipelineSnapshots[newActive] = swappedSnapshot
             audioPipelineStateHolder.setSnapshot(swappedSnapshot)
             ensureTelemetryPopulated(newActive)
-            android.util.Log.d("NivakAutoMix", "Swapped active player to ${newActive.currentMediaItem?.mediaId}")
+            android.util.Log.d("NivakAutoMix", "Swapped active player to ${newActive.currentMediaItem?.mediaId} (upgrade=$isQualityUpgrade)")
 
             val newSessionId = newActive.audioSessionId
             serviceScope.launch {
                 if (newSessionId > 0) {
                     attachEq(newSessionId, delayMs = 60L)
                 }
-                // Staggered guards ensure newActive never stalls if AudioFocus transiently bounced on handoff
-                for (checkDelay in longArrayOf(80L, 260L)) {
+                // Staggered guards ensure newActive stays playing even if AudioFocus or MediaSession transiently flickers
+                for (checkDelay in longArrayOf(50L, 180L, 450L)) {
                     delay(checkDelay)
                     if (shouldKeepPlaying && !manuallyPaused && !isCallActiveOrRinging() && activePlayer === newActive) {
                         if (!newActive.playWhenReady || (newActive.playbackState == Player.STATE_READY && !newActive.isPlaying)) {
@@ -1383,14 +1426,14 @@ class MusicService : MediaSessionService() {
 
                 val dur = activePlayer.duration
                 val liveAnchor = activePlayer.currentPosition.coerceAtLeast(0L)
+                val wasPlayingInitial = activePlayer.playWhenReady || activePlayer.isPlaying || !manuallyPaused
 
                 // If active player is still resolving YT Music before emitting audio, swap directly with zero delay
                 if (activePlayer.playbackState != Player.STATE_READY && liveAnchor <= 250L) {
-                    val wasPlaying = activePlayer.playWhenReady || activePlayer.isPlaying || !manuallyPaused
                     activePlayer.setMediaItems(items, currentIdx, 0L)
-                    activePlayer.playWhenReady = wasPlaying
+                    activePlayer.playWhenReady = wasPlayingInitial
                     activePlayer.prepare()
-                    if (wasPlaying && !isCallActiveOrRinging()) {
+                    if (wasPlayingInitial && !isCallActiveOrRinging()) {
                         activePlayer.play()
                     }
                     finish(SessionResult.RESULT_SUCCESS)
@@ -1400,7 +1443,8 @@ class MusicService : MediaSessionService() {
                 isUpgradingStreamSwap = true
                 clearStandby()
 
-                val initialLookahead = (liveAnchor + 900L).let { p ->
+                // Buffer slightly ahead of live position so activePlayer catches up naturally with ZERO backward FLAC seeks
+                val initialLookahead = (liveAnchor + 1100L).let { p ->
                     if (dur > 2500L) p.coerceAtMost(dur - 800L) else p
                 }
 
@@ -1415,6 +1459,7 @@ class MusicService : MediaSessionService() {
                 standbyPlayer.clearMediaItems()
                 standbyPlayer.volume = 0f
                 standbyPlayer.playWhenReady = false
+                standbyPlayer.pauseAtEndOfMediaItems = false
                 standbyPlayer.repeatMode = activePlayer.repeatMode
                 standbyPlayer.shuffleModeEnabled = activePlayer.shuffleModeEnabled
                 standbyPlayer.addListener(upgradeListener)
@@ -1449,15 +1494,33 @@ class MusicService : MediaSessionService() {
                     return@launch
                 }
 
-                // Re-align standby precisely to active playback millisecond
-                val nowPos = activePlayer.currentPosition.coerceAtLeast(0L)
-                val alignedTarget = (nowPos + 55L).let { p ->
-                    if (dur > 1000L) p.coerceAtMost(dur - 300L) else p
+                // Wait smoothly until activePlayer reaches the pre-buffered offset of standbyPlayer (avoiding backward FLAC seeks),
+                // or seek forward cleanly if standby buffering took longer than the initial lookahead.
+                val standbyAnchorPos = standbyPlayer.currentPosition.coerceAtLeast(0L)
+                var alignElapsed = 0L
+                while (isActive && alignElapsed < 1400L) {
+                    val curActPos = activePlayer.currentPosition.coerceAtLeast(0L)
+                    if (activePlayer.currentMediaItem?.mediaId?.toLongOrNull() != targetSongId) {
+                        clearStandby()
+                        finish(SessionResult.RESULT_ERROR_UNKNOWN)
+                        return@launch
+                    }
+                    if (!wasPlayingInitial || !activePlayer.isPlaying || curActPos >= standbyAnchorPos - 55L) {
+                        break
+                    }
+                    delay(20L)
+                    alignElapsed += 20L
                 }
-                if (kotlin.math.abs(standbyPlayer.currentPosition - alignedTarget) > 140L) {
+
+                val nowPos = activePlayer.currentPosition.coerceAtLeast(0L)
+                val driftMs = standbyPlayer.currentPosition - nowPos
+                if (kotlin.math.abs(driftMs) > 220L) {
+                    val alignedTarget = (nowPos + 65L).let { p ->
+                        if (dur > 1000L) p.coerceAtMost(dur - 300L) else p
+                    }
                     standbyPlayer.seekTo(currentIdx, alignedTarget)
                     var seekWait = 0L
-                    while (isActive && seekWait < 1200L && standbyPlayer.playbackState != Player.STATE_READY) {
+                    while (isActive && seekWait < 3500L && standbyPlayer.playbackState != Player.STATE_READY) {
                         if (activePlayer.currentMediaItem?.mediaId?.toLongOrNull() != targetSongId) {
                             clearStandby()
                             finish(SessionResult.RESULT_ERROR_UNKNOWN)
@@ -1478,9 +1541,9 @@ class MusicService : MediaSessionService() {
 
                 val outgoing = activePlayer
                 val incoming = standbyPlayer
-                val wasPlaying = outgoing.playWhenReady || outgoing.isPlaying || !manuallyPaused
+                val wasPlaying = wasPlayingInitial || outgoing.playWhenReady || outgoing.isPlaying || !manuallyPaused
 
-                if (wasPlaying) {
+                if (wasPlaying && !isCallActiveOrRinging()) {
                     incoming.volume = 0f
                     incoming.playWhenReady = true
                     incoming.play()
@@ -1497,7 +1560,8 @@ class MusicService : MediaSessionService() {
                 completeRoleSwap(
                     oldActive = outgoing,
                     newActive = incoming,
-                    preservePlayWhenReady = wasPlaying
+                    preservePlayWhenReady = wasPlaying,
+                    isQualityUpgrade = true
                 )
                 finish(SessionResult.RESULT_SUCCESS)
             } catch (_: Throwable) {
@@ -1528,6 +1592,7 @@ class MusicService : MediaSessionService() {
     }
 
     private fun isCallActiveOrRinging(): Boolean {
+        if (currentSettings.allowPlaybackDuringCall) return false
         val mode = runCatching { audioManager?.mode }.getOrNull() ?: return false
         return mode == AudioManager.MODE_RINGTONE ||
             mode == AudioManager.MODE_IN_CALL ||
@@ -1535,6 +1600,7 @@ class MusicService : MediaSessionService() {
     }
 
     private fun pauseAllForInterruption() {
+        if (currentSettings.allowPlaybackDuringCall) return
         if (isCrossfading) {
             abortCrossfade(restoreVolume = true)
         }
@@ -1554,9 +1620,11 @@ class MusicService : MediaSessionService() {
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
             val am = audioManager ?: return
             val listener = AudioManager.OnModeChangedListener { mode ->
-                if (mode == AudioManager.MODE_RINGTONE ||
-                    mode == AudioManager.MODE_IN_CALL ||
-                    mode == AudioManager.MODE_IN_COMMUNICATION
+                if (!currentSettings.allowPlaybackDuringCall && (
+                        mode == AudioManager.MODE_RINGTONE ||
+                            mode == AudioManager.MODE_IN_CALL ||
+                            mode == AudioManager.MODE_IN_COMMUNICATION
+                        )
                 ) {
                     pauseAllForInterruption()
                 }

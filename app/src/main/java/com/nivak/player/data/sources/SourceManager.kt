@@ -39,12 +39,17 @@ class SourceManager @Inject constructor(
 
     suspend fun resolveBuiltInStream(
         trackId: String,
-        forceRefresh: Boolean = false
+        forceRefresh: Boolean = false,
+        excludedUrls: Set<String> = emptySet()
     ): Result<ResolvedAudioStream> {
         if (!isBuiltInYouTubeEnabled()) {
             return Result.failure(MusicSourceException.Disabled(youTubeMusicSource.displayName))
         }
-        return youTubeMusicSource.resolvePlaybackStream(trackId, forceRefresh = forceRefresh)
+        return youTubeMusicSource.resolvePlaybackStream(
+            trackId = trackId,
+            forceRefresh = forceRefresh,
+            excludedUrls = excludedUrls
+        )
     }
 
     fun invalidateBuiltInStream(trackId: String) {

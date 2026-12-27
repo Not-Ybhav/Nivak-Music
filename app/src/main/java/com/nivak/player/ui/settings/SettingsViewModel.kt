@@ -690,6 +690,10 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch { settingsDataStore.setAutoPlayOnBluetoothConnection(enabled) }
     }
 
+    fun setAllowPlaybackDuringCall(enabled: Boolean) {
+        viewModelScope.launch { settingsDataStore.setAllowPlaybackDuringCall(enabled) }
+    }
+
     fun setSpatialAudioEnabled(enabled: Boolean) {
         viewModelScope.launch { settingsDataStore.setSpatialAudioEnabled(enabled) }
     }

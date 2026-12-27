@@ -27,6 +27,7 @@ import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.BluetoothAudio
+import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.CloudDone
@@ -113,6 +114,7 @@ data class SettingsPreferenceActions(
     val onSmartTrackBufferingChange: (Boolean) -> Unit = {},
     val onFadeOutBeforePausingChange: (Boolean) -> Unit = {},
     val onAutoPlayOnBluetoothChange: (Boolean) -> Unit = {},
+    val onAllowPlaybackDuringCallChange: (Boolean) -> Unit = {},
     val onSpatialAudioEnabledChange: (Boolean) -> Unit = {},
     val onDownloadQualityChange: (DownloadQualityOption) -> Unit = {},
     val onDownloadOverWifiOnlyChange: (Boolean) -> Unit = {},
@@ -406,6 +408,14 @@ internal fun PlaybackBitChordPage(
                     subtitle = "Resumes playback when Bluetooth headphones or a speaker connect, unless you paused it yourself",
                     checked = settings.autoPlayOnBluetoothConnection,
                     onCheckedChange = actions.onAutoPlayOnBluetoothChange
+                )
+                HorizontalDivider(color = tokens.divider)
+                PreferenceToggleRow(
+                    icon = Icons.Rounded.Call,
+                    title = "Allow playback on call",
+                    subtitle = "Keep music playing even during incoming or active phone calls",
+                    checked = settings.allowPlaybackDuringCall,
+                    onCheckedChange = actions.onAllowPlaybackDuringCallChange
                 )
                 HorizontalDivider(color = tokens.divider)
                 PreferenceToggleRow(

@@ -3,9 +3,19 @@ package com.nivak.player.ui.ytmusic
 import android.graphics.Bitmap
 import android.graphics.drawable.BitmapDrawable
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.BoundsTransform
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionLayout
+import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -29,17 +39,22 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.automirrored.rounded.Sort
+import androidx.compose.material.icons.automirrored.rounded.ViewList
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
@@ -48,6 +63,7 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.FindReplace
+import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.MoreVert
@@ -87,6 +103,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
@@ -105,14 +122,17 @@ import coil.imageLoader
 import coil.request.ImageRequest
 import coil.size.Precision
 import com.nivak.player.data.ytmusic.YtMusicArtistPage
+import com.nivak.player.data.ytmusic.YtMusicArtistShelf
 import com.nivak.player.data.ytmusic.YtMusicCollectionPage
 import com.nivak.player.data.ytmusic.YtMusicItem
 import com.nivak.player.data.ytmusic.YtMusicItemKind
+import com.nivak.player.ui.addons.AddonViewModel
 import com.nivak.player.ui.components.AlbumArt
 import com.nivak.player.ui.components.AnimatedArtistHeaderVideo
 import com.nivak.player.ui.components.ContextMenuAction
 import com.nivak.player.ui.components.GlassOverlayCard
 import com.nivak.player.ui.components.NivakContextMenu
+import com.nivak.player.ui.theme.NivakMotion
 import com.nivak.player.ui.theme.NivakThemeTokens
 import com.nivak.player.ui.theme.appSharedElement
 import com.nivak.player.ui.theme.expressivePopWiggle
@@ -1059,6 +1079,7 @@ fun OnlineArtistPageScreen(
     onAddToQueue: (YtMusicItem) -> Unit,
     onDownloadTrack: (YtMusicItem) -> Unit,
     onOpenItem: (YtMusicItem) -> Unit,
+    onShowAllShelf: (YtMusicArtistShelf) -> Unit = {},
     onShareUrl: (String, String) -> Unit,
     onLikeTrack: (YtMusicItem) -> Unit,
     onAddToPlaylist: (YtMusicItem) -> Unit = onLikeTrack,
@@ -1374,7 +1395,7 @@ fun OnlineArtistPageScreen(
                                 fontWeight = FontWeight.Bold,
                                 color = Color.White
                             )
-                            if (shelf.items.size > 3) {
+                            if (shelf.items.size > 3 || !shelf.browseId.isNullOrBlank()) {
                                 Text(
                                     text = "Show all",
                                     style = MaterialTheme.typography.labelLarge,
@@ -1382,7 +1403,7 @@ fun OnlineArtistPageScreen(
                                     color = palette.playAccent,
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(8.dp))
-                                        .clickable { shelf.items.firstOrNull()?.let(onOpenItem) }
+                                        .clickable { onShowAllShelf(shelf) }
                                         .padding(horizontal = 6.dp, vertical = 2.dp)
                                 )
                             }
@@ -1579,6 +1600,450 @@ fun OnlineArtistPageScreen(
                     }
                 )
             )
+        }
+    }
+}
+
+private enum class ShelfDetailSort(val label: String) {
+    DEFAULT("Default order"),
+    ALPHABETICAL("Name (A–Z)")
+}
+
+@OptIn(ExperimentalSharedTransitionApi::class)
+private val ShelfFlowBoundsTransform = BoundsTransform { _, _ ->
+    spring(
+        dampingRatio = 0.84f,
+        stiffness = 340f
+    )
+}
+
+/**
+ * Expanded "Show all / Show more" page for any Artist shelf (Albums, Singles & EPs, Featured on,
+ * Playlists, Similar Artists) featuring live search, sort, and an animated Grid ↔ Stacked list switch.
+ */
+@OptIn(ExperimentalFoundationApi::class, ExperimentalSharedTransitionApi::class)
+@Composable
+fun OnlineShelfDetailScreen(
+    page: AddonViewModel.OnlineOverlayPage.ShelfDetail,
+    onBack: () -> Unit,
+    onOpenItem: (YtMusicItem) -> Unit,
+    onPlayTrack: (YtMusicItem, List<YtMusicItem>) -> Unit,
+    onPlayNext: (YtMusicItem) -> Unit,
+    onAddToQueue: (YtMusicItem) -> Unit,
+    onDownloadTrack: (YtMusicItem) -> Unit,
+    onLikeTrack: (YtMusicItem) -> Unit,
+    onAddToPlaylist: (YtMusicItem) -> Unit,
+    onShareUrl: (String, String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    BackHandler { onBack() }
+    val palette = rememberExtractedPageColors(
+        imageUrl = page.accentArtworkUrl ?: page.items.firstOrNull()?.artworkUrl,
+        fallbackBg = Color(0xFF1A191C)
+    )
+    var searchQuery by remember(page.id) { mutableStateOf("") }
+    var isGridView by remember(page.id) { mutableStateOf(true) }
+    var sortOrder by remember(page.id) { mutableStateOf(ShelfDetailSort.DEFAULT) }
+    var showSortMenu by remember { mutableStateOf(false) }
+    var sortAnchor by remember { mutableStateOf<Offset?>(null) }
+    var menuItem by remember { mutableStateOf<YtMusicItem?>(null) }
+    var menuAnchor by remember { mutableStateOf<Offset?>(null) }
+
+    val displayedItems = remember(page.items, searchQuery, sortOrder) {
+        val q = searchQuery.trim().lowercase()
+        val filtered = if (q.isBlank()) page.items else page.items.filter {
+            it.title.lowercase().contains(q) ||
+                it.artist.lowercase().contains(q) ||
+                it.subtitle.lowercase().contains(q)
+        }
+        when (sortOrder) {
+            ShelfDetailSort.DEFAULT -> filtered
+            ShelfDetailSort.ALPHABETICAL -> filtered.sortedBy { it.title.lowercase() }
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(palette.dominantHighlight, palette.dominantBg, Color(0xFF0E0E12))
+                )
+            )
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {}
+            )
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .stableStatusBarsPadding()
+        ) {
+            // Top bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onBack) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = Color.White)
+                }
+                Spacer(modifier = Modifier.width(4.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = page.title,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (page.artistName.isNotBlank()) {
+                        Text(
+                            text = page.artistName,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.White.copy(alpha = 0.72f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
+            // Live search box
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color.White.copy(alpha = 0.09f))
+                    .border(0.75.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.Rounded.Search, contentDescription = null, tint = Color.White.copy(alpha = 0.65f), modifier = Modifier.size(19.dp))
+                Spacer(modifier = Modifier.width(10.dp))
+                Box(modifier = Modifier.weight(1f)) {
+                    if (searchQuery.isEmpty()) {
+                        Text(
+                            text = "Search in ${page.title}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color.White.copy(alpha = 0.55f)
+                        )
+                    }
+                    BasicTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = Color.White),
+                        cursorBrush = SolidColor(palette.playAccent),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                if (searchQuery.isNotEmpty()) {
+                    Icon(
+                        Icons.Rounded.Close,
+                        contentDescription = "Clear",
+                        tint = Color.White.copy(alpha = 0.72f),
+                        modifier = Modifier
+                            .size(18.dp)
+                            .clickable { searchQuery = "" }
+                    )
+                }
+            }
+
+            // Sort + Count + Grid/Stacked switch
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .onGloballyPositioned { sortAnchor = it.boundsInRoot().center }
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { showSortMenu = true }
+                        .padding(vertical = 4.dp, horizontal = 2.dp)
+                ) {
+                    Icon(
+                        Icons.AutoMirrored.Rounded.Sort,
+                        contentDescription = "Sort",
+                        tint = Color.White,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = sortOrder.label,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Text(
+                        text = if (displayedItems.size == 1) "1 item" else "${displayedItems.size} items",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color.White.copy(alpha = 0.65f)
+                    )
+                }
+
+                IconButton(
+                    onClick = { isGridView = !isGridView },
+                    modifier = Modifier.size(34.dp)
+                ) {
+                    Icon(
+                        imageVector = if (isGridView) Icons.AutoMirrored.Rounded.ViewList else Icons.Rounded.GridView,
+                        contentDescription = if (isGridView) "Switch to stacked list view" else "Switch to grid view",
+                        tint = Color.White,
+                        modifier = Modifier.size(21.dp)
+                    )
+                }
+            }
+
+            SharedTransitionLayout(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                AnimatedContent(
+                    targetState = isGridView,
+                    transitionSpec = {
+                        fadeIn(tween(240, easing = NivakMotion.FluidEasing)) togetherWith
+                            fadeOut(tween(190, easing = NivakMotion.FluidEasing))
+                    },
+                    label = "online_shelf_layout_morph",
+                    modifier = Modifier.fillMaxSize()
+                ) { showGrid ->
+                    if (!showGrid) {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 156.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            itemsIndexed(displayedItems, key = { idx, it -> "s_l_${idx}_${it.kind}_${it.id}_${it.browseId}" }) { idx, item ->
+                                val stableKey = "${idx}_${item.kind}_${item.id}_${item.browseId}"
+                                val artShape = if (item.kind == YtMusicItemKind.ARTIST) CircleShape else RoundedCornerShape(12.dp)
+                                var rowAnchor by remember { mutableStateOf<Offset?>(null) }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .pressableScale(0.97f)
+                                        .combinedClickable(
+                                            onClick = {
+                                                if (item.kind == YtMusicItemKind.SONG) {
+                                                    onPlayTrack(item, displayedItems)
+                                                } else {
+                                                    onOpenItem(item)
+                                                }
+                                            },
+                                            onLongClick = { menuItem = item }
+                                        )
+                                        .padding(vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    AlbumArt(
+                                        artworkUri = item.artworkUrl,
+                                        seed = item.title,
+                                        shape = artShape,
+                                        modifier = Modifier
+                                            .size(56.dp)
+                                            .sharedElement(
+                                                state = rememberSharedContentState(key = "shelf_art_$stableKey"),
+                                                animatedVisibilityScope = this@AnimatedContent,
+                                                boundsTransform = ShelfFlowBoundsTransform
+                                            )
+                                    )
+                                    Spacer(modifier = Modifier.width(14.dp))
+                                    Column(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .sharedBounds(
+                                                sharedContentState = rememberSharedContentState(key = "shelf_txt_$stableKey"),
+                                                animatedVisibilityScope = this@AnimatedContent,
+                                                boundsTransform = ShelfFlowBoundsTransform,
+                                                resizeMode = SharedTransitionScope.ResizeMode.ScaleToBounds()
+                                            )
+                                    ) {
+                                        Text(
+                                            text = item.title,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = Color.White,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = item.subtitle.ifBlank { item.artist.ifBlank { page.artistName } },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = Color.White.copy(alpha = 0.68f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { menuAnchor = rowAnchor; menuItem = item },
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .onGloballyPositioned { rowAnchor = it.boundsInRoot().center }
+                                    ) {
+                                        Icon(Icons.Rounded.MoreVert, contentDescription = "More", tint = Color.White.copy(alpha = 0.72f), modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(2),
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 156.dp),
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(16.dp)
+                        ) {
+                            gridItemsIndexed(
+                                items = displayedItems,
+                                key = { idx, it -> "s_g_${idx}_${it.kind}_${it.id}_${it.browseId}" }
+                            ) { idx, item ->
+                                val stableKey = "${idx}_${item.kind}_${item.id}_${item.browseId}"
+                                val artShape = if (item.kind == YtMusicItemKind.ARTIST) CircleShape else RoundedCornerShape(14.dp)
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .pressableScale(0.95f)
+                                        .combinedClickable(
+                                            onClick = {
+                                                if (item.kind == YtMusicItemKind.SONG) {
+                                                    onPlayTrack(item, displayedItems)
+                                                } else {
+                                                    onOpenItem(item)
+                                                }
+                                            },
+                                            onLongClick = { menuItem = item }
+                                        )
+                                ) {
+                                    AlbumArt(
+                                        artworkUri = item.artworkUrl,
+                                        seed = item.title,
+                                        shape = artShape,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .aspectRatio(1f)
+                                            .sharedElement(
+                                                state = rememberSharedContentState(key = "shelf_art_$stableKey"),
+                                                animatedVisibilityScope = this@AnimatedContent,
+                                                boundsTransform = ShelfFlowBoundsTransform
+                                            )
+                                    )
+                                    Spacer(modifier = Modifier.height(7.dp))
+                                    Column(
+                                        modifier = Modifier.sharedBounds(
+                                            sharedContentState = rememberSharedContentState(key = "shelf_txt_$stableKey"),
+                                            animatedVisibilityScope = this@AnimatedContent,
+                                            boundsTransform = ShelfFlowBoundsTransform,
+                                            resizeMode = SharedTransitionScope.ResizeMode.ScaleToBounds()
+                                        )
+                                    ) {
+                                        Text(
+                                            text = item.title,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = Color.White,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = item.subtitle.ifBlank { item.artist.ifBlank { page.artistName } },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = Color.White.copy(alpha = 0.68f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        menuItem?.let { target ->
+            NivakContextMenu(
+                expanded = true,
+                onDismiss = { menuItem = null },
+                anchorInRoot = menuAnchor,
+                title = target.title,
+                actions = buildList {
+                    if (target.kind == YtMusicItemKind.SONG) {
+                        add(ContextMenuAction("Play now", Icons.Rounded.PlayArrow) {
+                            onPlayTrack(target, displayedItems)
+                        })
+                    } else {
+                        add(ContextMenuAction("Open", Icons.Rounded.PlayArrow) {
+                            onOpenItem(target)
+                        })
+                    }
+                    if (target.kind == YtMusicItemKind.SONG) {
+                        add(ContextMenuAction("Play next", Icons.AutoMirrored.Rounded.PlaylistPlay) { onPlayNext(target) })
+                        add(ContextMenuAction("Add to queue", Icons.AutoMirrored.Rounded.QueueMusic) { onAddToQueue(target) })
+                        add(ContextMenuAction("Add to playlist", Icons.AutoMirrored.Rounded.PlaylistAdd, dividerBefore = true) { onAddToPlaylist(target) })
+                        add(ContextMenuAction("Like", Icons.Rounded.FavoriteBorder) { onLikeTrack(target) })
+                        add(ContextMenuAction("Download", Icons.Rounded.Download, dividerBefore = true) { onDownloadTrack(target) })
+                        add(ContextMenuAction("Share", Icons.Rounded.Share) {
+                            onShareUrl(target.title, "https://music.youtube.com/watch?v=${target.id}")
+                        })
+                    } else {
+                        val shareUrl = when (target.kind) {
+                            YtMusicItemKind.ARTIST -> "https://music.youtube.com/channel/${target.browseId ?: target.id}"
+                            else -> "https://music.youtube.com/playlist?list=${(target.browseId ?: target.id).removePrefix("VL")}"
+                        }
+                        add(ContextMenuAction("Share", Icons.Rounded.Share, dividerBefore = true) {
+                            onShareUrl(target.title, shareUrl)
+                        })
+                    }
+                }
+            )
+        }
+
+        if (showSortMenu) {
+            GlassOverlayCard(
+                title = "Sort by",
+                centeredHeader = true,
+                showCloseButton = false,
+                anchorInRoot = sortAnchor,
+                onDismiss = { showSortMenu = false }
+            ) { dismissAnimated ->
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    ShelfDetailSort.entries.forEach { opt ->
+                        val isSel = opt == sortOrder
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(if (isSel) Color.White.copy(alpha = 0.14f) else Color.Transparent)
+                                .pressableScale(0.97f)
+                                .clickable {
+                                    sortOrder = opt
+                                    dismissAnimated()
+                                }
+                                .padding(horizontal = 14.dp, vertical = 13.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = opt.label,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (isSel) Color.White else Color.White.copy(alpha = 0.72f),
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (isSel) {
+                                Icon(Icons.Rounded.Check, contentDescription = null, tint = palette.playAccent, modifier = Modifier.size(19.dp))
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

@@ -699,13 +699,6 @@ private fun rememberPlayerMenuActions(
                 actions.onGoToAlbum("${song.album}||${song.albumArtist}")
             })
             add(ContextMenuAction("Share", Icons.Rounded.Share) { actions.onShareSong(song) })
-            add(ContextMenuAction("Set as ringtone", Icons.Rounded.RingVolume) {
-                val ok = AudioFileActions.setAsRingtone(context, song)
-                actions.onShowMessage(if (ok) "Set as ringtone" else "Allow Modify System Settings to set ringtone")
-            })
-            add(ContextMenuAction("Delete from device", Icons.Rounded.DeleteOutline, isDestructive = true, dividerBefore = true) {
-                state.showDeleteConfirm = true
-            })
         }
     }
 }
