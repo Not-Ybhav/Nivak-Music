@@ -160,4 +160,17 @@ class UpdatesAndAnnouncementsTest {
         assertNull(items[1].link)
         assertEquals(3L * 60L * 60L * 1000L, PeriodicSyncScheduler.CHECK_INTERVAL_MS)
     }
+
+    @Test
+    fun repositoryAnnouncementsJsonParsesCleanly() {
+        val candidates = listOf(
+            File("announcements.json"),
+            File("../announcements.json")
+        )
+        val target = candidates.firstOrNull { it.exists() }
+        assertNotNull("Expected announcements.json at repo root", target)
+        val items = UpdateMetadataParser.parseAnnouncementsJson(target!!.readText(Charsets.UTF_8))
+        assertTrue("announcements.json should contain active hotfix announcement", items.isNotEmpty())
+        assertEquals("hotfix-2026-12-28-yt-playback", items.first().id)
+    }
 }

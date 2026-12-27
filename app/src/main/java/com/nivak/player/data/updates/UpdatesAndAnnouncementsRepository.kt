@@ -80,7 +80,7 @@ class UpdatesAndAnnouncementsRepository @Inject constructor(
         )
     }
 
-    suspend fun checkForUpdates(): AppReleaseInfo? = withContext(Dispatchers.IO) {
+    suspend fun checkForUpdates(notifyIfNew: Boolean = true): AppReleaseInfo? = withContext(Dispatchers.IO) {
         _updateState.value = _updateState.value.copy(
             isChecking = true,
             checkError = null,
@@ -147,6 +147,15 @@ class UpdatesAndAnnouncementsRepository @Inject constructor(
                 lastCheckedAtMs = System.currentTimeMillis(),
                 needsInstallPermission = !ApkVerifier.canRequestPackageInstalls(context)
             )
+            if (notifyIfNew && isNewer && parsed.tagName.isNotBlank()) {
+                val lastNotifiedTag = settingsDataStore.notifiedReleaseTag.first()
+                if (!lastNotifiedTag.equals(parsed.tagName, ignoreCase = true)) {
+                    settingsDataStore.setNotifiedReleaseTag(parsed.tagName)
+                    if (canPostNotifications()) {
+                        postUpdateNotification(parsed)
+                    }
+                }
+            }
             parsed
         }.getOrElse { err ->
             _updateState.value = _updateState.value.copy(
@@ -400,6 +409,32 @@ class UpdatesAndAnnouncementsRepository @Inject constructor(
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .build()
         runCatching { nm.notify(7200 + (item.id.hashCode() and 0x0FFF), notification) }
+    }
+
+    private fun postUpdateNotification(release: AppReleaseInfo) {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_OPEN_ANNOUNCEMENTS, true)
+        }
+        val pi = PendingIntent.getActivity(
+            context,
+            release.tagName.hashCode(),
+            openIntent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val versionLabel = release.versionName.ifBlank { release.tagName }
+        val summary = "Nivak $versionLabel is ready to install. Open Settings to update."
+        val notification = NotificationCompat.Builder(context, NivakApplication.ANNOUNCEMENTS_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_nivak_launcher)
+            .setContentTitle("Nivak Update Available ($versionLabel)")
+            .setContentText(summary)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(summary))
+            .setAutoCancel(true)
+            .setContentIntent(pi)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .build()
+        runCatching { nm.notify(7100 + (release.tagName.hashCode() and 0x0FFF), notification) }
     }
 
     companion object {

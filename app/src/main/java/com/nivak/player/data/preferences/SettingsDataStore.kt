@@ -125,6 +125,7 @@ class SettingsDataStore @Inject constructor(
         val SQUARE_VIDEO_THUMBNAILS = booleanPreferencesKey("square_video_thumbnails")
         val READ_ANNOUNCEMENT_IDS = stringSetPreferencesKey("read_announcement_ids")
         val NOTIFIED_ANNOUNCEMENT_IDS = stringSetPreferencesKey("notified_announcement_ids")
+        val NOTIFIED_RELEASE_TAG = stringPreferencesKey("notified_release_tag")
     }
 
     val settings: Flow<AppSettings> = context.settingsDataStore.data.map { prefs ->
@@ -703,6 +704,17 @@ class SettingsDataStore @Inject constructor(
         context.settingsDataStore.edit { prefs ->
             val current = prefs[Keys.NOTIFIED_ANNOUNCEMENT_IDS] ?: emptySet()
             prefs[Keys.NOTIFIED_ANNOUNCEMENT_IDS] = current + ids
+        }
+    }
+
+    val notifiedReleaseTag: Flow<String> = context.settingsDataStore.data.map { prefs ->
+        prefs[Keys.NOTIFIED_RELEASE_TAG] ?: ""
+    }
+
+    suspend fun setNotifiedReleaseTag(tag: String) {
+        if (tag.isBlank()) return
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.NOTIFIED_RELEASE_TAG] = tag
         }
     }
 }
