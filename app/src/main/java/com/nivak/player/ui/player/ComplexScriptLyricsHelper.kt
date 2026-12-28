@@ -2,7 +2,7 @@ package com.nivak.player.ui.player
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -87,6 +87,19 @@ internal fun computeSungCharCursor(spans: List<IntactWordSpan>, positionMs: Long
     return span.startChar + (span.endChar - span.startChar) * progress
 }
 
+private fun normalizeMonotonicSpans(spans: List<IntactWordSpan>): List<IntactWordSpan> {
+    if (spans.isEmpty()) return emptyList()
+    val out = ArrayList<IntactWordSpan>(spans.size)
+    var prevStart = 0L
+    for (s in spans) {
+        val st = maxOf(prevStart, s.word.startMs)
+        val en = maxOf(st + 60L, s.word.endMs)
+        prevStart = st
+        out.add(s.copy(word = s.word.copy(startMs = st, endMs = en)))
+    }
+    return out
+}
+
 private fun wordVisualHorizontalBounds(
     layout: TextLayoutResult,
     textLength: Int,
@@ -100,20 +113,26 @@ private fun wordVisualHorizontalBounds(
     val e = endChar.coerceAtMost(lEnd).coerceAtMost(textLength)
     if (e <= s) return null
 
-    var minL = Float.POSITIVE_INFINITY
-    var maxR = Float.NEGATIVE_INFINITY
-    for (c in s until e) {
-        val box = runCatching { layout.getBoundingBox(c) }.getOrNull() ?: continue
-        if (box.right > box.left) {
-            if (box.left < minL) minL = box.left
-            if (box.right > maxR) maxR = box.right
+    // Use HarfBuzz cursor positions first so Devanagari/Arabic matras & ligatures never jump
+    val x0 = layout.getHorizontalPosition(s, usePrimaryDirection = true)
+    val x1 = layout.getHorizontalPosition(e, usePrimaryDirection = true)
+    var minL = minOf(x0, x1)
+    var maxR = maxOf(x0, x1)
+
+    if ((maxR - minL) < 1f) {
+        var boxMin = Float.POSITIVE_INFINITY
+        var boxMax = Float.NEGATIVE_INFINITY
+        for (c in s until e) {
+            val box = runCatching { layout.getBoundingBox(c) }.getOrNull() ?: continue
+            if (box.right > box.left) {
+                if (box.left < boxMin) boxMin = box.left
+                if (box.right > boxMax) boxMax = box.right
+            }
         }
-    }
-    if (!minL.isFinite() || !maxR.isFinite()) {
-        val x0 = layout.getHorizontalPosition(s, usePrimaryDirection = true)
-        val x1 = layout.getHorizontalPosition(e, usePrimaryDirection = true)
-        minL = minOf(x0, x1)
-        maxR = maxOf(x0, x1)
+        if (boxMin.isFinite() && boxMax.isFinite()) {
+            minL = boxMin
+            maxR = boxMax
+        }
     }
     return minL to maxR
 }
@@ -123,11 +142,14 @@ private fun wordVisualHorizontalBounds(
  * using physical per-word bounding boxes and solid-color `clipRect` passes rather than
  * splitting Indic/Hindi words across isolated canvases or gradient shaders, keeping every
  * matra & conjunct intact while sweeping smoothly at 60fps.
+ *
+ * Reads [positionMsProvider] only inside the Canvas draw phase so parent/sibling Composables
+ * never recompose at 60fps and inactive Hindi lines stay 100% flicker-free.
  */
 @Composable
 internal fun IntactLineWordWipe(
     words: List<LyricWord>,
-    positionMs: Long,
+    positionMsProvider: () -> Long,
     textStyle: TextStyle,
     inkColor: Color,
     glowColor: Color,
@@ -135,55 +157,35 @@ internal fun IntactLineWordWipe(
     centered: Boolean,
     kineticPop: Boolean,
     onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val textMeasurer = rememberTextMeasurer()
     val density = LocalDensity.current
-    val (fullLine, spans) = remember(words) { buildIntactLineSpans(words) }
+    val (fullLine, spans) = remember(words) {
+        val (line, rawSpans) = buildIntactLineSpans(words)
+        line to normalizeMonotonicSpans(rawSpans)
+    }
     if (fullLine.isEmpty()) return
 
     val resolvedStyle = remember(textStyle, centered) {
         textStyle.copy(textAlign = if (centered) TextAlign.Center else TextAlign.Start)
     }
 
-    val activeSpanIdx = remember(spans, positionMs) {
-        when {
-            spans.isEmpty() || positionMs < spans.first().word.startMs -> -1
-            positionMs >= spans.last().word.endMs -> spans.lastIndex
-            else -> spans.indexOfLast { it.word.startMs <= positionMs }.coerceAtLeast(0)
-        }
-    }
-    val activeSpan = spans.getOrNull(activeSpanIdx)
-    val isSingingNow = activeSpan != null && positionMs <= activeSpan.word.endMs
-    val activeWordProgress = if (activeSpan != null) {
-        val dur = (activeSpan.word.endMs - activeSpan.word.startMs).coerceAtLeast(80L).toFloat()
-        ((positionMs - activeSpan.word.startMs).toFloat() / dur).coerceIn(0f, 1f)
-    } else 0f
-
-    val lineLiftPx by animateFloatAsState(
-        targetValue = with(density) { if (isSingingNow && kineticPop) (-2f).dp.toPx() else 0f },
-        animationSpec = NivakMotion.SoftSpring,
-        label = "indic_line_lift"
-    )
-    val lineScale by animateFloatAsState(
-        targetValue = if (isSingingNow && kineticPop) 1.022f else 1.0f,
-        animationSpec = NivakMotion.SoftSpring,
-        label = "indic_line_scale"
-    )
-
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
-            .clickable(
+            .combinedClickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
+                onLongClick = onLongClick,
                 onClick = onClick
             )
             .padding(vertical = 2.dp)
     ) {
         val maxWidthPx = with(density) { maxWidth.toPx().toInt().coerceAtLeast(64) }
-        val hPadPx = with(density) { 4.dp.toPx() }
-        val vPadPx = with(density) { 4.dp.toPx() }
+        val hPadPx = with(density) { 6.dp.toPx() }
+        val vPadPx = with(density) { 6.dp.toPx() }
         val layout = remember(fullLine, resolvedStyle, maxWidthPx) {
             textMeasurer.measure(
                 text = AnnotatedString(fullLine),
@@ -191,19 +193,38 @@ internal fun IntactLineWordWipe(
                 constraints = Constraints(minWidth = maxWidthPx, maxWidth = maxWidthPx)
             )
         }
+        val lineWordBounds = remember(layout, spans) {
+            Array(layout.lineCount) { lineIdx ->
+                val lStart = layout.getLineStart(lineIdx)
+                val lEnd = layout.getLineEnd(lineIdx, visibleEnd = true)
+                spans.map { span ->
+                    if (span.endChar > lStart && span.startChar < lEnd) {
+                        wordVisualHorizontalBounds(layout, fullLine.length, span.startChar, span.endChar, lineIdx)
+                    } else null
+                }
+            }
+        }
         val heightDp = with(density) { (layout.size.height + vPadPx * 2f).toDp() }
 
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(heightDp)
-                .graphicsLayer {
-                    translationY = lineLiftPx
-                    scaleX = lineScale
-                    scaleY = lineScale
-                }
         ) {
-            val dimColor = inkColor.copy(alpha = if (isDark) 0.30f else 0.25f)
+            val positionMs = positionMsProvider()
+            val activeSpanIdx = when {
+                spans.isEmpty() || positionMs < spans.first().word.startMs -> -1
+                positionMs >= spans.last().word.endMs -> spans.lastIndex
+                else -> spans.indexOfLast { it.word.startMs <= positionMs }.coerceAtLeast(0)
+            }
+            val activeSpan = spans.getOrNull(activeSpanIdx)
+            val isSingingNow = activeSpan != null && positionMs <= activeSpan.word.endMs
+            val activeWordProgress = if (activeSpan != null) {
+                val dur = (activeSpan.word.endMs - activeSpan.word.startMs).coerceAtLeast(80L).toFloat()
+                ((positionMs - activeSpan.word.startMs).toFloat() / dur).coerceIn(0f, 1f)
+            } else 0f
+
+            val dimColor = inkColor.copy(alpha = if (isDark) 0.34f else 0.28f)
             val topLeft = Offset(0f, vPadPx)
 
             // 1. Intact base full-line pass in dim ink (never splits conjuncts/matras)
@@ -215,39 +236,35 @@ internal fun IntactLineWordWipe(
 
             if (activeSpanIdx < 0) return@Canvas
 
-            val glowShadow = if (isSingingNow && isDark) {
-                val strength = sin(activeWordProgress * Math.PI).toFloat().coerceIn(0f, 1f)
-                Shadow(
-                    color = glowColor.copy(alpha = 0.44f * strength),
-                    offset = Offset.Zero,
-                    blurRadius = 15f
-                )
-            } else null
-
-            val featherPx = 14.dp.toPx()
+            val softHaloColor = if (isDark) glowColor.copy(alpha = 0.20f) else Color.Transparent
+            val featherPx = 12.dp.toPx()
             val canvasW = size.width
             val canvasH = size.height
+            val matraOverhang = vPadPx * 0.65f
 
             for (lineIdx in 0 until layout.lineCount) {
                 val lStart = layout.getLineStart(lineIdx)
                 val lEnd = layout.getLineEnd(lineIdx, visibleEnd = true)
-                val clipTop = if (lineIdx == 0) 0f else vPadPx + layout.getLineTop(lineIdx)
-                val clipBottom = if (lineIdx == layout.lineCount - 1) canvasH else vPadPx + layout.getLineBottom(lineIdx)
+                val clipTop = if (lineIdx == 0) 0f else (vPadPx + layout.getLineTop(lineIdx) - matraOverhang).coerceAtLeast(0f)
+                val clipBottom = if (lineIdx == layout.lineCount - 1) canvasH else (vPadPx + layout.getLineBottom(lineIdx) + matraOverhang).coerceAtMost(canvasH)
                 val isRtl = layout.getParagraphDirection(lStart.coerceIn(0, fullLine.lastIndex.coerceAtLeast(0))) ==
                     ResolvedTextDirection.Rtl
 
-                // Check all spans touching this visual line
-                val lastPastInLine = spans.take(activeSpanIdx).lastOrNull { it.endChar > lStart && it.startChar < lEnd }
+                val lastPastInLineIdx = (0 until activeSpanIdx).lastOrNull { idx ->
+                    val sp = spans[idx]
+                    sp.endChar > lStart && sp.startChar < lEnd
+                }
                 val activeInLine = activeSpan?.takeIf { it.endChar > lStart && it.startChar < lEnd }
 
                 if (activeInLine == null) {
                     val activeAlreadyPassedLine = activeSpan != null && activeSpan.startChar >= lEnd
-                    if (activeAlreadyPassedLine || (lastPastInLine != null && lastPastInLine.endChar >= lEnd)) {
+                    val lastPastSpan = lastPastInLineIdx?.let { spans[it] }
+                    if (activeAlreadyPassedLine || (lastPastSpan != null && lastPastSpan.endChar >= lEnd)) {
                         clipRect(left = -hPadPx, top = clipTop, right = canvasW + hPadPx, bottom = clipBottom) {
-                            drawText(textLayoutResult = layout, color = inkColor, shadow = glowShadow, topLeft = topLeft)
+                            drawText(textLayoutResult = layout, color = inkColor, topLeft = topLeft)
                         }
-                    } else if (lastPastInLine != null) {
-                        val b = wordVisualHorizontalBounds(layout, fullLine.length, lastPastInLine.startChar, lastPastInLine.endChar, lineIdx)
+                    } else if (lastPastInLineIdx != null) {
+                        val b = lineWordBounds[lineIdx].getOrNull(lastPastInLineIdx)
                         if (b != null) {
                             if (!isRtl) {
                                 clipRect(left = -hPadPx, top = clipTop, right = b.second, bottom = clipBottom) {
@@ -263,23 +280,24 @@ internal fun IntactLineWordWipe(
                     continue
                 }
 
-                // Active word is inside this visual line: smoothly wipe pixel bounds [wordLeft .. wordRight]
-                val bounds = wordVisualHorizontalBounds(
-                    layout = layout,
-                    textLength = fullLine.length,
-                    startChar = activeInLine.startChar,
-                    endChar = activeInLine.endChar,
-                    lineIdx = lineIdx
-                ) ?: continue
+                // Active word is inside this visual line: smoothly wipe cached pixel bounds [left .. right]
+                val bounds = lineWordBounds[lineIdx].getOrNull(activeSpanIdx) ?: continue
 
                 if (!isRtl) {
                     val wipeX = bounds.first + (bounds.second - bounds.first) * activeWordProgress
                     clipRect(left = -hPadPx, top = clipTop, right = wipeX, bottom = clipBottom) {
-                        drawText(textLayoutResult = layout, color = inkColor, shadow = glowShadow, topLeft = topLeft)
+                        if (isSingingNow && softHaloColor.alpha > 0.01f) {
+                            drawText(
+                                textLayoutResult = layout,
+                                color = softHaloColor,
+                                topLeft = Offset(topLeft.x, topLeft.y + 0.5f)
+                            )
+                        }
+                        drawText(textLayoutResult = layout, color = inkColor, topLeft = topLeft)
                     }
-                    val step = featherPx / 3f
-                    val alphas = floatArrayOf(0.70f, 0.44f, 0.18f)
-                    for (s in 0..2) {
+                    val step = featherPx / 2f
+                    val alphas = floatArrayOf(0.68f, 0.34f)
+                    for (s in 0..1) {
                         val sl = wipeX + s * step
                         val sr = sl + step
                         clipRect(left = sl, top = clipTop, right = sr, bottom = clipBottom) {
@@ -293,11 +311,11 @@ internal fun IntactLineWordWipe(
                 } else {
                     val wipeX = bounds.second - (bounds.second - bounds.first) * activeWordProgress
                     clipRect(left = wipeX, top = clipTop, right = canvasW + hPadPx, bottom = clipBottom) {
-                        drawText(textLayoutResult = layout, color = inkColor, shadow = glowShadow, topLeft = topLeft)
+                        drawText(textLayoutResult = layout, color = inkColor, topLeft = topLeft)
                     }
-                    val step = featherPx / 3f
-                    val alphas = floatArrayOf(0.70f, 0.44f, 0.18f)
-                    for (s in 0..2) {
+                    val step = featherPx / 2f
+                    val alphas = floatArrayOf(0.68f, 0.34f)
+                    for (s in 0..1) {
                         val sr = wipeX - s * step
                         val sl = sr - step
                         clipRect(left = sl, top = clipTop, right = sr, bottom = clipBottom) {
@@ -313,3 +331,30 @@ internal fun IntactLineWordWipe(
         }
     }
 }
+
+@Composable
+internal fun IntactLineWordWipe(
+    words: List<LyricWord>,
+    positionMs: Long,
+    textStyle: TextStyle,
+    inkColor: Color,
+    glowColor: Color,
+    isDark: Boolean,
+    centered: Boolean,
+    kineticPop: Boolean,
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
+) = IntactLineWordWipe(
+    words = words,
+    positionMsProvider = { positionMs },
+    textStyle = textStyle,
+    inkColor = inkColor,
+    glowColor = glowColor,
+    isDark = isDark,
+    centered = centered,
+    kineticPop = kineticPop,
+    onClick = onClick,
+    onLongClick = onLongClick,
+    modifier = modifier
+)

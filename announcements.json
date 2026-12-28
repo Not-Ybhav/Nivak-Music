@@ -1,17 +1,16 @@
-{
-    "id": "hotfix-2026-12-28-streaming-automix-moods",
-<<<<<<< HEAD
-    "title": "Nivak Hotfix Update Available",
-    "message": "Fixes YouTube Music streaming 403 errors, AutoMix end-of-crossfade pauses, Find Your Mood artwork & shelves, and addon quota error reporting. Adds 'Direct stream from addons' toggle, new app icon, 3s/6s/9s AutoMix ordering, and automatic cleanup of installed update APKs.",
-    "date": "2026-12-28",
+[
+  {
+    "id": "release-1.0.2-2026-12-29",
+    "title": "Nivak 1.0.2 Update Available",
+    "message": "Your short announcement message here.",
+    "date": "2026-12-29",
     "link": "https://github.com/Not-Ybhav/Nivak-Music/releases/latest"
   },
   {
-    "id": "hotfix-2026-12-28-yt-playback",
-=======
->>>>>>> f406f27271ba6a751bd665019c08165454a0f392
+    "id": "hotfix-2026-12-28-streaming-automix-moods",
     "title": "Nivak Hotfix Update Available",
     "message": "Fixes YouTube Music streaming 403 errors, AutoMix end-of-crossfade pauses, Find Your Mood artwork & shelves, and addon quota error reporting. Adds 'Direct stream from addons' toggle, new app icon, 3s/6s/9s AutoMix ordering, and automatic cleanup of installed update APKs.",
     "date": "2026-12-28",
     "link": "https://github.com/Not-Ybhav/Nivak-Music/releases/latest"
   }
+]

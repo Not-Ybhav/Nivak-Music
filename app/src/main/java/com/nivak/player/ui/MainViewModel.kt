@@ -185,6 +185,10 @@ class MainViewModel @Inject constructor(
         viewModelScope.launch { settingsDataStore.setLyricsBackgroundMode(mode) }
     }
 
+    fun setLyricsShareShowLogo(enabled: Boolean) {
+        viewModelScope.launch { settingsDataStore.setLyricsShareShowLogo(enabled) }
+    }
+
     fun setProgressBarStyle(style: com.nivak.player.domain.model.ProgressBarStyle) {
         viewModelScope.launch { settingsDataStore.setProgressBarStyle(style) }
     }
@@ -258,6 +262,7 @@ class MainViewModel @Inject constructor(
 
     fun playNext(song: Song) = playbackController.playNext(song)
     fun addToQueue(song: Song) = playbackController.addToQueue(song)
+    fun startRadioForSong(song: Song) = playbackController.startRadioForSong(song)
 
     fun playNextList(songs: List<Song>, label: String) {
         if (songs.isEmpty()) {

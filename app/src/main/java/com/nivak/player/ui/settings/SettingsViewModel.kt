@@ -1,9 +1,21 @@
 package com.nivak.player.ui.settings
 
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.nivak.player.BuildConfig
+import com.nivak.player.data.backup.BackupAndRestoreRepository
+import com.nivak.player.data.backup.BackupCategory
+import com.nivak.player.data.backup.BackupInspectionResult
 import com.nivak.player.data.canvas.SpotifyCanvasAuthUiState
 import com.nivak.player.data.canvas.SpotifyCanvasRepository
+import com.nivak.player.data.discord.DiscordCredentialStore
+import com.nivak.player.data.discord.DiscordRpcManager
+import com.nivak.player.data.scrobbling.LastFmClient
+import com.nivak.player.data.scrobbling.LastFmCredentialStore
+import com.nivak.player.data.scrobbling.ScrobbleRetryManager
 import com.nivak.player.data.updates.AnnouncementsUiState
 import com.nivak.player.data.updates.ReleaseAsset
 import com.nivak.player.data.updates.UpdateUiState
@@ -36,10 +48,13 @@ import com.nivak.player.domain.model.ScanProgress
 import com.nivak.player.player.AudioPipelineStateHolder
 import com.nivak.player.player.PlaybackController
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -54,8 +69,17 @@ data class TelegramStreamUiState(
     val tracks: List<TelegramAudioTrack> = emptyList()
 )
 
+data class BackupRestoreUiState(
+    val isBusy: Boolean = false,
+    val statusMessage: String? = null,
+    val isError: Boolean = false,
+    val pendingRestoreUri: Uri? = null,
+    val pendingInspection: BackupInspectionResult? = null
+)
+
 @HiltViewModel
 class SettingsViewModel @Inject constructor(
+    @ApplicationContext private val appContext: Context,
     private val settingsDataStore: SettingsDataStore,
     private val musicRepository: MusicRepository,
     private val lyricsRepository: LyricsRepository,
@@ -64,8 +88,60 @@ class SettingsViewModel @Inject constructor(
     private val telegramPlaylistStore: TelegramPlaylistStore,
     private val spotifyCanvasRepository: SpotifyCanvasRepository,
     private val updatesRepo: UpdatesAndAnnouncementsRepository,
-    private val audioPipelineStateHolder: AudioPipelineStateHolder
+    private val audioPipelineStateHolder: AudioPipelineStateHolder,
+    private val discordCredentialStore: DiscordCredentialStore,
+    private val discordRpcManager: DiscordRpcManager,
+    private val lastFmCredentialStore: LastFmCredentialStore,
+    private val lastFmClient: LastFmClient,
+    private val scrobbleRetryManager: ScrobbleRetryManager,
+    private val backupAndRestoreRepository: BackupAndRestoreRepository
 ) : ViewModel() {
+
+    private data class IntegrationTransientState(
+        val discordVerifying: Boolean = false,
+        val discordError: String? = null,
+        val lastfmAwaitingApproval: Boolean = false,
+        val lastfmAuthUrl: String? = null,
+        val lastfmError: String? = null,
+        val pendingCountRefresh: Int = 0
+    )
+
+    private val _integrationTransient = MutableStateFlow(IntegrationTransientState())
+    private var lastfmAuthJob: Job? = null
+
+    val integrationsUiState: StateFlow<IntegrationsUiState> = combine(
+        discordCredentialStore.hasTokenFlow,
+        lastFmCredentialStore.hasSessionFlow,
+        lastFmCredentialStore.hasApiCredentialsFlow,
+        _integrationTransient,
+        playbackController.uiState
+    ) { hasDiscord, hasLfmSession, hasLfmCreds, tr, pb ->
+        IntegrationsUiState(
+            hasDiscordToken = hasDiscord,
+            discordVerifying = tr.discordVerifying,
+            discordError = tr.discordError,
+            lastfmHasSession = hasLfmSession,
+            lastfmHasApiCreds = hasLfmCreds,
+            lastfmIsBuildCreds = lastFmCredentialStore.isBuildConfigProvided(),
+            lastfmAwaitingApproval = tr.lastfmAwaitingApproval,
+            lastfmAuthUrl = tr.lastfmAuthUrl,
+            lastfmError = tr.lastfmError,
+            pendingScrobbleCount = scrobbleRetryManager.pendingCount(),
+            previewSong = pb.currentSong,
+            previewPositionMs = pb.positionMs,
+            previewDurationMs = pb.durationMs,
+            previewTelemetry = pb.audioPipeline
+        )
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        IntegrationsUiState(
+            hasDiscordToken = discordCredentialStore.hasToken(),
+            lastfmHasSession = lastFmCredentialStore.hasSession(),
+            lastfmHasApiCreds = lastFmCredentialStore.hasApiCredentials(),
+            lastfmIsBuildCreds = lastFmCredentialStore.isBuildConfigProvided()
+        )
+    )
 
     val audioPipelineTelemetry: StateFlow<AudioPipelineTelemetry> = audioPipelineStateHolder.telemetry
     val activeRouteLabel: StateFlow<String> = audioPipelineStateHolder.activeRouteLabel
@@ -773,6 +849,318 @@ class SettingsViewModel @Inject constructor(
 
     fun setSquareVideoThumbnails(enabled: Boolean) {
         viewModelScope.launch { settingsDataStore.setSquareVideoThumbnails(enabled) }
+    }
+
+    fun setPodcastsEnabled(enabled: Boolean) {
+        viewModelScope.launch { settingsDataStore.setPodcastsEnabled(enabled) }
+    }
+
+    // ---- Discord Rich Presence ----
+    fun setDiscordRpcEnabled(enabled: Boolean) {
+        viewModelScope.launch { settingsDataStore.setDiscordRpcEnabled(enabled) }
+    }
+
+    fun clearDiscordError() {
+        _integrationTransient.value = _integrationTransient.value.copy(discordError = null)
+    }
+
+    fun verifyDiscordToken(rawToken: String, onSuccess: () -> Unit) {
+        if (_integrationTransient.value.discordVerifying) return
+        _integrationTransient.value = _integrationTransient.value.copy(discordVerifying = true, discordError = null)
+        viewModelScope.launch {
+            val res = discordRpcManager.verifyAndSaveToken(rawToken)
+            res.onSuccess { info ->
+                _integrationTransient.value = _integrationTransient.value.copy(discordVerifying = false, discordError = null)
+                playbackController.showStatusMessage("Discord connected as @${info.username}")
+                onSuccess()
+            }.onFailure { err ->
+                _integrationTransient.value = _integrationTransient.value.copy(
+                    discordVerifying = false,
+                    discordError = err.message ?: "Could not verify Discord token"
+                )
+            }
+        }
+    }
+
+    fun disconnectDiscord() {
+        viewModelScope.launch {
+            discordRpcManager.clearAndDisconnect()
+            discordCredentialStore.clearToken()
+            settingsDataStore.setDiscordRpcEnabled(false)
+            settingsDataStore.setDiscordAccountInfo("", "", "")
+            playbackController.showStatusMessage("Discord disconnected")
+        }
+    }
+
+    fun setDiscordUseDetails(enabled: Boolean) {
+        viewModelScope.launch { settingsDataStore.setDiscordUseDetails(enabled) }
+    }
+
+    fun setDiscordShowAudioQuality(enabled: Boolean) {
+        viewModelScope.launch { settingsDataStore.setDiscordShowAudioQuality(enabled) }
+    }
+
+    fun setDiscordAdvancedMode(enabled: Boolean) {
+        viewModelScope.launch { settingsDataStore.setDiscordAdvancedMode(enabled) }
+    }
+
+    fun setDiscordStatus(status: String) {
+        viewModelScope.launch { settingsDataStore.setDiscordStatus(status) }
+    }
+
+    fun setDiscordActivityType(type: Int) {
+        viewModelScope.launch { settingsDataStore.setDiscordActivityType(type) }
+    }
+
+    fun setDiscordActivityName(name: String) {
+        viewModelScope.launch { settingsDataStore.setDiscordActivityName(name) }
+    }
+
+    fun setDiscordButton1Text(text: String) {
+        viewModelScope.launch { settingsDataStore.setDiscordButton1Text(text) }
+    }
+
+    fun setDiscordButton1Visible(visible: Boolean) {
+        viewModelScope.launch { settingsDataStore.setDiscordButton1Visible(visible) }
+    }
+
+    fun setDiscordButton2Text(text: String) {
+        viewModelScope.launch { settingsDataStore.setDiscordButton2Text(text) }
+    }
+
+    fun setDiscordButton2Visible(visible: Boolean) {
+        viewModelScope.launch { settingsDataStore.setDiscordButton2Visible(visible) }
+    }
+
+    // ---- Last.fm Scrobbling ----
+    fun saveLastfmApiCredentials(apiKey: String, apiSecret: String, endpoint: String) {
+        viewModelScope.launch {
+            lastFmClient.setEndpoint(endpoint)
+            settingsDataStore.setLastfmEndpoint(endpoint)
+            val saved = lastFmCredentialStore.saveCustomApiCredentials(apiKey, apiSecret)
+            if (saved) {
+                playbackController.showStatusMessage("Last.fm credentials saved")
+                startLastfmBrowserAuth()
+            } else {
+                playbackController.showStatusMessage("Invalid Last.fm API credentials")
+            }
+        }
+    }
+
+    fun startLastfmBrowserAuth() {
+        val creds = lastFmCredentialStore.readApiCredentials()
+        if (creds == null) {
+            _integrationTransient.value = _integrationTransient.value.copy(
+                lastfmAwaitingApproval = false,
+                lastfmError = "Please configure your Last.fm API key & shared secret first."
+            )
+            return
+        }
+        lastfmAuthJob?.cancel()
+        _integrationTransient.value = _integrationTransient.value.copy(
+            lastfmAwaitingApproval = true,
+            lastfmError = null
+        )
+        lastfmAuthJob = viewModelScope.launch {
+            val tokenRes = lastFmClient.getToken()
+            val token = tokenRes.getOrElse { err ->
+                _integrationTransient.value = _integrationTransient.value.copy(
+                    lastfmAwaitingApproval = false,
+                    lastfmError = err.message ?: "Failed to start Last.fm sign-in"
+                )
+                return@launch
+            }
+            val authUrl = lastFmClient.getAuthUrl(token, creds.first)
+            _integrationTransient.value = _integrationTransient.value.copy(lastfmAuthUrl = authUrl)
+            runCatching {
+                appContext.startActivity(
+                    Intent(Intent.ACTION_VIEW, Uri.parse(authUrl))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            }
+            val sessRes = lastFmClient.awaitSession(token)
+            sessRes.onSuccess { session ->
+                lastFmCredentialStore.saveSessionKey(session.sessionKey)
+                settingsDataStore.setLastfmUsername(session.username)
+                settingsDataStore.setLastfmEnabled(true)
+                settingsDataStore.setLastfmScrobbleEnabled(true)
+                settingsDataStore.setLastfmNowPlayingEnabled(true)
+                _integrationTransient.value = _integrationTransient.value.copy(
+                    lastfmAwaitingApproval = false,
+                    lastfmAuthUrl = null,
+                    lastfmError = null
+                )
+                playbackController.showStatusMessage("Last.fm signed in as ${session.username}")
+            }.onFailure { err ->
+                _integrationTransient.value = _integrationTransient.value.copy(
+                    lastfmAwaitingApproval = false,
+                    lastfmError = err.message ?: "Last.fm approval did not complete"
+                )
+            }
+        }
+    }
+
+    fun cancelLastfmAuth() {
+        lastfmAuthJob?.cancel()
+        _integrationTransient.value = _integrationTransient.value.copy(
+            lastfmAwaitingApproval = false,
+            lastfmAuthUrl = null,
+            lastfmError = null
+        )
+    }
+
+    fun setLastfmEnabled(enabled: Boolean) {
+        viewModelScope.launch { settingsDataStore.setLastfmEnabled(enabled) }
+    }
+
+    fun setLastfmScrobbleEnabled(enabled: Boolean) {
+        viewModelScope.launch { settingsDataStore.setLastfmScrobbleEnabled(enabled) }
+    }
+
+    fun setLastfmNowPlayingEnabled(enabled: Boolean) {
+        viewModelScope.launch { settingsDataStore.setLastfmNowPlayingEnabled(enabled) }
+    }
+
+    fun setLastfmPrimaryArtistOnly(enabled: Boolean) {
+        viewModelScope.launch { settingsDataStore.setLastfmPrimaryArtistOnly(enabled) }
+    }
+
+    fun setScrobbleMinDurationSec(seconds: Int) {
+        viewModelScope.launch { settingsDataStore.setScrobbleMinDurationSec(seconds) }
+    }
+
+    fun setScrobbleDelayPercent(percent: Float) {
+        viewModelScope.launch { settingsDataStore.setScrobbleDelayPercent(percent) }
+    }
+
+    fun setScrobbleDelaySeconds(seconds: Int) {
+        viewModelScope.launch { settingsDataStore.setScrobbleDelaySeconds(seconds) }
+    }
+
+    fun flushPendingScrobbles() {
+        viewModelScope.launch {
+            val res = scrobbleRetryManager.flush()
+            _integrationTransient.value = _integrationTransient.value.copy(
+                pendingCountRefresh = _integrationTransient.value.pendingCountRefresh + 1
+            )
+            playbackController.showStatusMessage(
+                if (res.sent > 0) "Submitted ${res.sent} scrobble(s)" else "Pending scrobbles: ${res.remaining}"
+            )
+        }
+    }
+
+    private val _backupRestoreState = MutableStateFlow(BackupRestoreUiState())
+    val backupRestoreState: StateFlow<BackupRestoreUiState> = _backupRestoreState.asStateFlow()
+
+    fun createCsvBackup(uri: Uri, selectedCategories: Set<BackupCategory>) {
+        if (selectedCategories.isEmpty()) {
+            _backupRestoreState.value = BackupRestoreUiState(
+                isError = true,
+                statusMessage = "Select at least one category to back up."
+            )
+            return
+        }
+        viewModelScope.launch {
+            _backupRestoreState.value = BackupRestoreUiState(isBusy = true, statusMessage = "Writing CSV backup…")
+            backupAndRestoreRepository.createBackupToUri(
+                uri = uri,
+                selectedCategories = selectedCategories,
+                appVersionName = BuildConfig.VERSION_NAME
+            ).fold(
+                onSuccess = { lines ->
+                    _backupRestoreState.value = BackupRestoreUiState(
+                        isBusy = false,
+                        isError = false,
+                        statusMessage = "Backup saved ($lines rows) covering ${selectedCategories.size} categories."
+                    )
+                    playbackController.showStatusMessage("CSV backup saved")
+                },
+                onFailure = { err ->
+                    _backupRestoreState.value = BackupRestoreUiState(
+                        isBusy = false,
+                        isError = true,
+                        statusMessage = err.message ?: "Failed to write CSV backup."
+                    )
+                }
+            )
+        }
+    }
+
+    fun inspectRestoreCsvUri(uri: Uri) {
+        viewModelScope.launch {
+            _backupRestoreState.value = BackupRestoreUiState(isBusy = true, statusMessage = "Inspecting CSV backup…")
+            val inspection = backupAndRestoreRepository.inspectBackupUri(uri)
+            if (!inspection.isValid) {
+                _backupRestoreState.value = BackupRestoreUiState(
+                    isBusy = false,
+                    isError = true,
+                    statusMessage = inspection.errorMessage ?: "Invalid CSV backup file."
+                )
+            } else {
+                _backupRestoreState.value = BackupRestoreUiState(
+                    isBusy = false,
+                    pendingRestoreUri = uri,
+                    pendingInspection = inspection
+                )
+            }
+        }
+    }
+
+    fun confirmRestoreCsv(selectedCategories: Set<BackupCategory>) {
+        val uri = _backupRestoreState.value.pendingRestoreUri ?: return
+        if (selectedCategories.isEmpty()) {
+            _backupRestoreState.value = _backupRestoreState.value.copy(
+                isError = true,
+                statusMessage = "Select at least one section to restore."
+            )
+            return
+        }
+        viewModelScope.launch {
+            _backupRestoreState.value = BackupRestoreUiState(isBusy = true, statusMessage = "Restoring selected data…")
+            backupAndRestoreRepository.restoreFromUri(uri, selectedCategories).fold(
+                onSuccess = { sum ->
+                    val summaryMsg = "Restored ${sum.restoredPlaylistsCount} playlists, " +
+                        "${sum.restoredLikedCount} liked songs, " +
+                        "${sum.restoredSettingsCount} settings & " +
+                        "${sum.restoredAddonsCount} addons."
+                    _backupRestoreState.value = BackupRestoreUiState(
+                        isBusy = false,
+                        isError = false,
+                        statusMessage = summaryMsg
+                    )
+                    playbackController.showStatusMessage("Backup restored")
+                },
+                onFailure = { err ->
+                    _backupRestoreState.value = BackupRestoreUiState(
+                        isBusy = false,
+                        isError = true,
+                        statusMessage = err.message ?: "Failed to restore backup."
+                    )
+                }
+            )
+        }
+    }
+
+    fun dismissPendingRestore() {
+        _backupRestoreState.value = _backupRestoreState.value.copy(
+            pendingRestoreUri = null,
+            pendingInspection = null
+        )
+    }
+
+    fun dismissBackupStatus() {
+        _backupRestoreState.value = _backupRestoreState.value.copy(statusMessage = null, isError = false)
+    }
+
+    fun disconnectLastfm() {
+        lastfmAuthJob?.cancel()
+        viewModelScope.launch {
+            lastFmCredentialStore.clearSessionKey()
+            scrobbleRetryManager.clearLastFm()
+            settingsDataStore.setLastfmEnabled(false)
+            settingsDataStore.setLastfmUsername("")
+            playbackController.showStatusMessage("Signed out of Last.fm")
+        }
     }
 }
 

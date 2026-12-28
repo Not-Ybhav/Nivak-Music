@@ -74,7 +74,9 @@ class PlaybackController @Inject constructor(
     private val sourceManager: com.nivak.player.data.sources.SourceManager,
     private val ytMusicClient: com.nivak.player.data.ytmusic.YtMusicClient,
     private val onlineLibraryStore: com.nivak.player.data.repository.OnlineLibraryStore,
-    private val widgetUpdater: com.nivak.player.widget.NivakWidgetUpdater
+    private val widgetUpdater: com.nivak.player.widget.NivakWidgetUpdater,
+    private val scrobbleManager: com.nivak.player.data.scrobbling.ScrobbleManager,
+    private val discordRpcManager: com.nivak.player.data.discord.DiscordRpcManager
 ) {
     private enum class QueueOrigin {
         PRIMARY,
@@ -165,10 +167,22 @@ class PlaybackController @Inject constructor(
         scope.launch {
             onlineStreamPrefetcher.resolvedUpdates.collect { (id, resolvedSong) ->
                 songCache[id] = resolvedSong
+                var activeUpdated: Song? = null
                 _uiState.update { state ->
+                    val isCurrent = state.currentSong?.id == id
+                    if (isCurrent) activeUpdated = resolvedSong
                     state.copy(
                         queue = state.queue.map { if (it.id == id) resolvedSong else it },
-                        currentSong = if (state.currentSong?.id == id) resolvedSong else state.currentSong
+                        currentSong = if (isCurrent) resolvedSong else state.currentSong
+                    )
+                }
+                activeUpdated?.let { cur ->
+                    val st = _uiState.value
+                    discordRpcManager.onPlaybackUpdated(
+                        song = cur,
+                        isPlaying = st.isPlaying,
+                        positionMs = _positionState.value.positionMs,
+                        durationMs = st.durationMs
                     )
                 }
             }
@@ -295,6 +309,20 @@ class PlaybackController @Inject constructor(
                     recordPlayedTrackForHistory(current)
                     maybeTriggerQualityUpgrade(current)
                     resolveBestPartForSong(current)
+                    scrobbleManager.onPlayerStateChanged(
+                        isPlaying = isPlaying,
+                        song = current,
+                        durationMs = _positionState.value.durationMs.takeIf { it > 0L } ?: current.durationMs
+                    )
+                    discordRpcManager.onPlaybackUpdated(
+                        song = current,
+                        isPlaying = isPlaying,
+                        positionMs = mc.currentPosition.coerceAtLeast(0L),
+                        durationMs = mc.duration.takeIf { it > 0L } ?: current.durationMs
+                    )
+                } ?: run {
+                    scrobbleManager.onSongStop()
+                    discordRpcManager.onPlaybackUpdated(null, false, 0L, 0L)
                 }
                 maybeLoadMoreRadioIfNeeded(mc)
             }
@@ -344,6 +372,17 @@ class PlaybackController @Inject constructor(
                     recordPlayedTrackForHistory(current)
                     maybeTriggerQualityUpgrade(current)
                     resolveBestPartForSong(current)
+                    scrobbleManager.onSongStart(
+                        song = current,
+                        isPlaying = mc.isPlaying || mc.playWhenReady,
+                        durationMs = mc.duration.takeIf { it > 0L } ?: current.durationMs
+                    )
+                    discordRpcManager.onPlaybackUpdated(
+                        song = current,
+                        isPlaying = mc.isPlaying || mc.playWhenReady,
+                        positionMs = mc.currentPosition.coerceAtLeast(0L),
+                        durationMs = mc.duration.takeIf { it > 0L } ?: current.durationMs
+                    )
                 }
                 maybeLoadMoreRadioIfNeeded(mc)
             }
@@ -985,6 +1024,17 @@ class PlaybackController @Inject constructor(
         warmAndPrefetchBuiltInStreams(activeSong, targetSongs, startIndex)
         maybeTriggerQualityUpgrade(activeSong, resetKey = true)
         maybeLoadMoreRadioIfNeeded(mc)
+        scrobbleManager.onSongStart(
+            song = activeSong,
+            isPlaying = true,
+            durationMs = activeSong.durationMs
+        )
+        discordRpcManager.onPlaybackUpdated(
+            song = activeSong,
+            isPlaying = true,
+            positionMs = 0L,
+            durationMs = activeSong.durationMs
+        )
     }
 
     /**
@@ -1013,6 +1063,53 @@ class PlaybackController @Inject constructor(
                 expectedGen = gen,
                 currentSeedVid = seedVid,
                 autoContinueDepth = 0
+            )
+        }
+    }
+
+    /**
+     * Builds and replaces the upcoming queue with a fresh YouTube Music radio mix (`RDAMVM<videoId>`)
+     * seeded from [song] while keeping the currently playing track uninterrupted.
+     */
+    fun startRadioForSong(song: Song) {
+        if (controller == null) return
+        val gen = queueGeneration
+        activeCollectionMode = false
+        initialRadioJob?.cancel()
+        radioContinuationJob?.cancel()
+        showStatusMessage("Starting radio for ${song.title}…")
+        initialRadioJob = scope.launch {
+            val seedVid = resolveYtVideoIdAny(song)
+                ?: runCatching { ytMusicClient.findVideoId(song.title, song.artist) }.getOrNull()
+            if (seedVid.isNullOrBlank()) {
+                showStatusMessage("Could not start radio for ${song.title}")
+                return@launch
+            }
+            val res = runCatching {
+                sourceManager.resolveUpNext(trackId = seedVid, playlistId = "RDAMVM$seedVid")
+            }.getOrNull()
+            if (gen != queueGeneration) return@launch
+            if (res == null || res.tracks.isEmpty()) {
+                showStatusMessage("No radio tracks found for ${song.title}")
+                return@launch
+            }
+            val safeMc = controller ?: return@launch
+            val nowIdx = safeMc.currentMediaItemIndex.coerceAtLeast(0)
+            if (safeMc.mediaItemCount > nowIdx + 1) {
+                safeMc.removeMediaItems(nowIdx + 1, safeMc.mediaItemCount)
+            }
+            activeRadioSeedVideoId = seedVid
+            activeRadioContinuationToken = res.continuationToken
+            appendWatchQueueTracks(
+                rawTracks = res.tracks,
+                expectedGen = gen,
+                currentSeedVid = seedVid,
+                autoContinueDepth = 0
+            )
+            val queued = (safeMc.mediaItemCount - nowIdx - 1).coerceAtLeast(0)
+            showStatusMessage(
+                if (queued > 0) "Radio started • $queued tracks queued"
+                else "Radio ready"
             )
         }
     }
@@ -1713,6 +1810,14 @@ class PlaybackController @Inject constructor(
             it.copy(
                 positionMs = clamped,
                 positionUpdatedAtMs = nowElapsed
+            )
+        }
+        _uiState.value.currentSong?.let { current ->
+            discordRpcManager.onPlaybackUpdated(
+                song = current,
+                isPlaying = mc.isPlaying || mc.playWhenReady,
+                positionMs = clamped,
+                durationMs = dur
             )
         }
     }

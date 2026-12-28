@@ -89,6 +89,7 @@ import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Restore
@@ -407,10 +408,14 @@ fun FullPlayerScreen(
                                         reducedEffects = settings.reducedEffects,
                                         animatedArtworkEnabled = settings.anyMotionArtworkEnabled && !isOriginalThumbnailForced,
                                         useAppleMusicCovers = settings.animatedArtworkEnabled,
+                                        spotifyCanvasEnabled = settings.spotifyCanvasEnabled,
+                                        allowMobileData = settings.animatedArtworkOnMobileData,
+                                        showShareLogo = settings.lyricsShareShowLogo,
                                         accentColor = accent,
                                         secondaryAccent = tokens.accentSoft,
                                         onSelectStyle = actions.onSelectLyricsStyle,
                                         onSelectBackgroundMode = actions.onSelectLyricsBackgroundMode,
+                                        onSetShowShareLogo = actions.onSetLyricsShareShowLogo,
                                         onAdjustOffsetMs = actions.onAdjustLyricsOffsetMs,
                                         onBack = { state.showLyrics = false },
                                         onPlayPause = { haptics.click(); actions.onPlayPause() },
@@ -420,6 +425,7 @@ fun FullPlayerScreen(
                                         onImportLrc = actions.onImportLrc,
                                         onRefreshSources = actions.onRefreshLyricsFromLrcLib,
                                         onSelectSource = actions.onSelectLyricsSource,
+                                        onShowMessage = actions.onShowMessage,
                                         outputDeviceLabel = lyricsOutputDeviceLabel,
                                         onShowAudioOutput = { haptics.tick(); state.showAudioOutput = true },
                                         onShowQueue = { haptics.tick(); state.showQueueSheet = true },
@@ -677,6 +683,7 @@ private fun rememberPlayerMenuActions(
             }
             add(ContextMenuAction("Play next", Icons.AutoMirrored.Rounded.PlaylistPlay) { actions.onPlayNext(song) })
             add(ContextMenuAction("Add to queue", com.nivak.player.ui.components.NivakModernIcons.Queue) { actions.onAddToQueue(song) })
+            add(ContextMenuAction("Start radio", Icons.Rounded.Radio) { actions.onStartRadio(song) })
             add(ContextMenuAction("Add to playlist", Icons.AutoMirrored.Rounded.PlaylistAdd) { actions.onAddToPlaylist(song) })
             if (isDownloadableOnline) {
                 add(
@@ -859,7 +866,11 @@ private fun FullPlayerContent(
                 onAdjustLyricsOffsetMs = actions.onAdjustLyricsOffsetMs,
                 onImportLrc = actions.onImportLrc,
                 onRefreshLyrics = actions.onRefreshLyricsFromLrcLib,
-                onSelectLyricsSource = actions.onSelectLyricsSource
+                onSelectLyricsSource = actions.onSelectLyricsSource,
+                allowMobileData = settings.animatedArtworkOnMobileData,
+                showShareLogo = settings.lyricsShareShowLogo,
+                onSetShowShareLogo = actions.onSetLyricsShareShowLogo,
+                onShowMessage = actions.onShowMessage
             )
         }
     }
@@ -1723,7 +1734,11 @@ private fun ImmersivePlayerLayout(
     onAdjustLyricsOffsetMs: (Int) -> Unit = {},
     onImportLrc: (Uri) -> Unit = {},
     onRefreshLyrics: () -> Unit = {},
-    onSelectLyricsSource: (LyricsProvider?) -> Unit = {}
+    onSelectLyricsSource: (LyricsProvider?) -> Unit = {},
+    allowMobileData: Boolean = false,
+    showShareLogo: Boolean = true,
+    onSetShowShareLogo: (Boolean) -> Unit = {},
+    onShowMessage: (String) -> Unit = {}
 ) {
     val tokens = NivakThemeTokens.colors
     val haptics = rememberNivakHaptics()
@@ -1769,6 +1784,19 @@ private fun ImmersivePlayerLayout(
     var styleAnchorInRoot by remember { mutableStateOf<Offset?>(null) }
     var bgAnchorInRoot by remember { mutableStateOf<Offset?>(null) }
     var sourceAnchorInRoot by remember { mutableStateOf<Offset?>(null) }
+    var pickedLyricIndices by remember(song.id) { mutableStateOf(emptySet<Int>()) }
+    var showLyricsShareSheet by remember(song.id) { mutableStateOf(false) }
+    val isPickingLyrics = pickedLyricIndices.isNotEmpty()
+    val plainLines = remember(lyrics.plainText) {
+        lyrics.plainText.orEmpty().lines().map { it.trimEnd() }.filter { it.isNotBlank() }
+    }
+
+    BackHandler(enabled = isLyricsOpen && (isPickingLyrics || showLyricsShareSheet)) {
+        when {
+            showLyricsShareSheet -> showLyricsShareSheet = false
+            isPickingLyrics -> pickedLyricIndices = emptySet()
+        }
+    }
 
     LaunchedEffect(isLyricsOpen) {
         if (isLyricsOpen) {
@@ -1776,6 +1804,8 @@ private fun ImmersivePlayerLayout(
             lyricsTouchNonce++
         } else {
             showLyricsOffsetBar = false
+            pickedLyricIndices = emptySet()
+            showLyricsShareSheet = false
         }
     }
 
@@ -1787,7 +1817,9 @@ private fun ImmersivePlayerLayout(
         showLyricsBgDialog,
         showLyricsSourceDialog,
         showLyricsOffsetBar,
-        isSeeking
+        isSeeking,
+        isPickingLyrics,
+        showLyricsShareSheet
     ) {
         if (
             isLyricsOpen &&
@@ -1796,7 +1828,9 @@ private fun ImmersivePlayerLayout(
             !showLyricsBgDialog &&
             !showLyricsSourceDialog &&
             !showLyricsOffsetBar &&
-            !isSeeking
+            !isSeeking &&
+            !isPickingLyrics &&
+            !showLyricsShareSheet
         ) {
             delay(5_000L)
             lyricsControlsVisible = false
@@ -2288,6 +2322,27 @@ private fun ImmersivePlayerLayout(
                                 lyricsTouchNonce++
                                 onRefreshLyrics()
                             },
+                            picking = isPickingLyrics,
+                            pickedIndices = pickedLyricIndices,
+                            onLongPressLine = { lineIdx ->
+                                haptics.click()
+                                lyricsControlsVisible = true
+                                lyricsTouchNonce++
+                                pickedLyricIndices = if (lineIdx in pickedLyricIndices) {
+                                    pickedLyricIndices
+                                } else {
+                                    pickedLyricIndices + lineIdx
+                                }
+                            },
+                            onTogglePickLine = { lineIdx ->
+                                haptics.tick()
+                                lyricsTouchNonce++
+                                pickedLyricIndices = if (lineIdx in pickedLyricIndices) {
+                                    pickedLyricIndices - lineIdx
+                                } else {
+                                    pickedLyricIndices + lineIdx
+                                }
+                            },
                             onUserInteract = {
                                 lyricsControlsVisible = true
                                 lyricsTouchNonce++
@@ -2313,7 +2368,8 @@ private fun ImmersivePlayerLayout(
                 }
 
                 AnimatedVisibility(
-                    visible = !isLyricsOpen || lyricsControlsVisible,
+                    visible = (!isLyricsOpen && (canvasControlsVisible || isCardMode)) ||
+                        (isLyricsOpen && lyricsControlsVisible),
                     enter = expandVertically(spring(dampingRatio = 0.88f, stiffness = 360f)) + fadeIn(tween(180)),
                     exit = shrinkVertically(spring(dampingRatio = 0.92f, stiffness = 380f)) + fadeOut(tween(160))
                 ) {
@@ -2325,60 +2381,80 @@ private fun ImmersivePlayerLayout(
                                 translationY = 22.dp.toPx() * fs * (1f - lt)
                             }
                     ) {
-                        ImmersiveControlsDeck(
-                            song = song,
-                            playbackState = playbackState,
-                            smoothPositionMs = smoothPositionMs,
-                            hasLyrics = lyrics.hasLyrics,
-                            lyricsProviderName = lyrics.providerName,
-                            lyricsSourceName = lyrics.source.takeIf { it != com.nivak.player.domain.model.LyricsSource.NONE }?.name,
-                            lyricsTransitionProgress = lt,
-                            isLyricsOpen = isLyricsOpen,
-                            progressBarStyle = progressBarStyle,
-                            autoMixWindowFraction = autoMixWindowFraction,
-                            isSeeking = isSeeking,
-                            seekSliderValue = seekSliderValue,
-                            showRemainingTime = showRemainingTime,
-                            isDarkSurface = isDarkSurface,
-                            morphSourceAlpha = morphSourceAlpha,
-                            secondaryUiAlpha = secondaryUiAlpha,
-                            onTitleBounds = { rect ->
-                                if (lt < 0.05f && morphAnchors != null && (expandProgress > 0.94f || morphAnchors.titleRect.isEmpty)) {
-                                    morphAnchors.titleRect = rect
-                                }
+                        AnimatedContent(
+                            targetState = isLyricsOpen && isPickingLyrics,
+                            transitionSpec = {
+                                fadeIn(tween(180)) + slideInVertically(tween(220)) { it / 4 } togetherWith
+                                    fadeOut(tween(140)) + slideOutVertically(tween(180)) { it / 4 }
                             },
-                            onPlayBounds = { rect ->
-                                if (morphAnchors != null && (expandProgress > 0.94f || morphAnchors.playBtnRect.isEmpty)) {
-                                    morphAnchors.playBtnRect = rect
-                                }
-                            },
-                            onNextBounds = { rect ->
-                                if (morphAnchors != null && (expandProgress > 0.94f || morphAnchors.nextBtnRect.isEmpty)) {
-                                    morphAnchors.nextBtnRect = rect
-                                }
-                            },
-                            onToggleRemaining = { canvasTouchNonce++; lyricsTouchNonce++; onToggleRemaining() },
-                            onSeekChange = { canvasTouchNonce++; lyricsTouchNonce++; onSeekChange(it) },
-                            onSeekFinish = { canvasTouchNonce++; lyricsTouchNonce++; onSeekFinish(it) },
-                            onPlayPause = { canvasTouchNonce++; lyricsTouchNonce++; onPlayPause() },
-                            onNext = { canvasTouchNonce++; lyricsTouchNonce++; onNext() },
-                            onPrevious = { canvasTouchNonce++; lyricsTouchNonce++; onPrevious() },
-                            onToggleLike = { canvasTouchNonce++; lyricsTouchNonce++; onToggleLike() },
-                            onAddToPlaylist = { canvasTouchNonce++; lyricsTouchNonce++; onAddToPlaylist() },
-                            onShowLyrics = {
-                                lyricsTouchNonce++
-                                onShowLyrics()
-                            },
-                            onShowLyricsSource = { anchor ->
-                                lyricsTouchNonce++
-                                sourceAnchorInRoot = anchor
-                                showLyricsSourceDialog = true
-                            },
-                            onShowQueue = { canvasTouchNonce++; lyricsTouchNonce++; onShowQueue() },
-                            onShowAudioOutput = { canvasTouchNonce++; lyricsTouchNonce++; onShowAudioOutput() },
-                            onShowSongInfo = onShowSongInfo,
-                            onGoToArtist = onGoToArtist
-                        )
+                            label = "immersive_lyrics_bottom_mode"
+                        ) { pickingNow ->
+                            if (pickingNow) {
+                                LyricsSelectionActionBar(
+                                    selectedCount = pickedLyricIndices.size,
+                                    inkColor = lyricsInk,
+                                    chipGlassBg = lyricsChipBg,
+                                    chipGlassBorder = lyricsChipBorder,
+                                    onCancel = { pickedLyricIndices = emptySet() },
+                                    onShare = { showLyricsShareSheet = true }
+                                )
+                            } else {
+                                ImmersiveControlsDeck(
+                                    song = song,
+                                    playbackState = playbackState,
+                                    smoothPositionMs = smoothPositionMs,
+                                    hasLyrics = lyrics.hasLyrics,
+                                    lyricsProviderName = lyrics.providerName,
+                                    lyricsSourceName = lyrics.source.takeIf { it != com.nivak.player.domain.model.LyricsSource.NONE }?.name,
+                                    lyricsTransitionProgress = lt,
+                                    isLyricsOpen = isLyricsOpen,
+                                    progressBarStyle = progressBarStyle,
+                                    autoMixWindowFraction = autoMixWindowFraction,
+                                    isSeeking = isSeeking,
+                                    seekSliderValue = seekSliderValue,
+                                    showRemainingTime = showRemainingTime,
+                                    isDarkSurface = isDarkSurface,
+                                    morphSourceAlpha = morphSourceAlpha,
+                                    secondaryUiAlpha = secondaryUiAlpha,
+                                    onTitleBounds = { rect ->
+                                        if (lt < 0.05f && morphAnchors != null && (expandProgress > 0.94f || morphAnchors.titleRect.isEmpty)) {
+                                            morphAnchors.titleRect = rect
+                                        }
+                                    },
+                                    onPlayBounds = { rect ->
+                                        if (morphAnchors != null && (expandProgress > 0.94f || morphAnchors.playBtnRect.isEmpty)) {
+                                            morphAnchors.playBtnRect = rect
+                                        }
+                                    },
+                                    onNextBounds = { rect ->
+                                        if (morphAnchors != null && (expandProgress > 0.94f || morphAnchors.nextBtnRect.isEmpty)) {
+                                            morphAnchors.nextBtnRect = rect
+                                        }
+                                    },
+                                    onToggleRemaining = { canvasTouchNonce++; lyricsTouchNonce++; onToggleRemaining() },
+                                    onSeekChange = { canvasTouchNonce++; lyricsTouchNonce++; onSeekChange(it) },
+                                    onSeekFinish = { canvasTouchNonce++; lyricsTouchNonce++; onSeekFinish(it) },
+                                    onPlayPause = { canvasTouchNonce++; lyricsTouchNonce++; onPlayPause() },
+                                    onNext = { canvasTouchNonce++; lyricsTouchNonce++; onNext() },
+                                    onPrevious = { canvasTouchNonce++; lyricsTouchNonce++; onPrevious() },
+                                    onToggleLike = { canvasTouchNonce++; lyricsTouchNonce++; onToggleLike() },
+                                    onAddToPlaylist = { canvasTouchNonce++; lyricsTouchNonce++; onAddToPlaylist() },
+                                    onShowLyrics = {
+                                        lyricsTouchNonce++
+                                        onShowLyrics()
+                                    },
+                                    onShowLyricsSource = { anchor ->
+                                        lyricsTouchNonce++
+                                        sourceAnchorInRoot = anchor
+                                        showLyricsSourceDialog = true
+                                    },
+                                    onShowQueue = { canvasTouchNonce++; lyricsTouchNonce++; onShowQueue() },
+                                    onShowAudioOutput = { canvasTouchNonce++; lyricsTouchNonce++; onShowAudioOutput() },
+                                    onShowSongInfo = onShowSongInfo,
+                                    onGoToArtist = onGoToArtist
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -2429,6 +2505,28 @@ private fun ImmersivePlayerLayout(
             onDismiss = { showLyricsBgDialog = false }
         )
     }
+
+    val shareLines = remember(lyrics.syncedLines, plainLines, pickedLyricIndices, playbackState.durationMs, song.durationMs) {
+        buildLyricsShareLines(
+            syncedLines = lyrics.syncedLines,
+            selectedIndices = pickedLyricIndices,
+            plainLines = plainLines,
+            songDurationMs = playbackState.durationMs.takeIf { it > 0L } ?: song.durationMs
+        )
+    }
+    LyricsShareBottomSheet(
+        visible = isLyricsOpen && showLyricsShareSheet && shareLines.isNotEmpty(),
+        song = song,
+        selectedLines = shareLines,
+        paletteColors = artworkColors,
+        animatedArtworkEnabled = useAppleMusicCovers,
+        spotifyCanvasEnabled = spotifyCanvasEnabled,
+        allowMobileData = allowMobileData,
+        showLogo = showShareLogo,
+        onSetShowLogo = onSetShowShareLogo,
+        onDismiss = { showLyricsShareSheet = false },
+        onShowMessage = onShowMessage
+    )
 }
 
 @Composable

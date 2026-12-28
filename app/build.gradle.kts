@@ -17,6 +17,13 @@ val keystoreProps = Properties().apply {
 val propVersionCode = (project.findProperty("NIVAK_VERSION_CODE") as? String)?.toIntOrNull() ?: 2
 val propVersionName = (project.findProperty("NIVAK_VERSION_NAME") as? String)?.takeIf { it.isNotBlank() } ?: "1.0.1"
 
+val localProps = Properties().apply {
+    val f = rootProject.file("local.properties")
+    if (f.exists()) f.inputStream().use { load(it) }
+}
+val lastfmApiKey = (localProps.getProperty("LASTFM_API_KEY") ?: System.getenv("LASTFM_API_KEY") ?: "").trim()
+val lastfmSecret = (localProps.getProperty("LASTFM_SECRET") ?: System.getenv("LASTFM_SECRET") ?: "").trim()
+
 android {
     namespace = "com.nivak.player"
     compileSdk = 35
@@ -29,6 +36,8 @@ android {
         versionName = propVersionName
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        buildConfigField("String", "LASTFM_API_KEY", "\"${lastfmApiKey.replace("\\", "\\\\").replace("\"", "\\\"")}\"")
+        buildConfigField("String", "LASTFM_SECRET", "\"${lastfmSecret.replace("\\", "\\\\").replace("\"", "\\\"")}\"")
         vectorDrawables {
             useSupportLibrary = true
         }
@@ -165,6 +174,8 @@ dependencies {
     implementation(libs.androidx.media3.session)
     implementation(libs.androidx.media3.common)
     implementation(libs.androidx.media3.ui)
+    implementation(libs.androidx.media3.transformer)
+    implementation(libs.androidx.media3.effect)
 
     // Room
     implementation(libs.androidx.room.runtime)

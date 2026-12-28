@@ -218,6 +218,7 @@ data class AppSettings(
     val spotifyCanvasDisabled: Boolean = true,
     val spotifyCanvasPrioritize: Boolean = false,
     val spotifyCanvasAutoHideControls: Boolean = true,
+    val lyricsShareShowLogo: Boolean = true,
     val dynamicColor: Boolean = false,
     val reducedEffects: Boolean = false,
     val linearProgressBar: Boolean = false,
@@ -292,7 +293,33 @@ data class AppSettings(
     val hideTopPicks: Boolean = false,
     val hideFindYourMood: Boolean = false,
     val hideCategoryChips: Boolean = false,
-    val squareVideoThumbnails: Boolean = false
+    val squareVideoThumbnails: Boolean = false,
+    val podcastsEnabled: Boolean = false,
+    // Last.fm Scrobbling
+    val lastfmEnabled: Boolean = false,
+    val lastfmUsername: String = "",
+    val lastfmScrobbleEnabled: Boolean = true,
+    val lastfmNowPlayingEnabled: Boolean = true,
+    val lastfmPrimaryArtistOnly: Boolean = false,
+    val scrobbleMinDurationSec: Int = 30,
+    val scrobbleDelayPercent: Float = 0.5f,
+    val scrobbleDelaySeconds: Int = 180,
+    val lastfmEndpoint: String = "https://ws.audioscrobbler.com/2.0/",
+    // Discord Rich Presence
+    val discordRpcEnabled: Boolean = false,
+    val discordUsername: String = "",
+    val discordDisplayName: String = "",
+    val discordAvatarUrl: String = "",
+    val discordUseDetails: Boolean = true,
+    val discordShowAudioQuality: Boolean = true,
+    val discordAdvancedMode: Boolean = false,
+    val discordStatus: String = "online",
+    val discordActivityType: Int = 2,
+    val discordActivityName: String = "Music",
+    val discordButton1Text: String = "Listen on YouTube Music",
+    val discordButton1Visible: Boolean = true,
+    val discordButton2Text: String = "Visit Nivak",
+    val discordButton2Visible: Boolean = true
 )
 
 data class SleepTimerState(

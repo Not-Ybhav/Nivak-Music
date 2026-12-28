@@ -22,6 +22,7 @@ import com.nivak.player.data.spotify.SpotifyTrackItem
 import com.nivak.player.data.spotify.YtPlaylistPrivacy
 import com.nivak.player.data.streaming.TelegramPlaylistStore
 import com.nivak.player.data.ytmusic.OnlineSearchFilter
+import com.nivak.player.data.ytmusic.YouTubePlaylistImporter
 import com.nivak.player.data.ytmusic.YtMusicAuthStore
 import com.nivak.player.data.ytmusic.YtMusicClient
 import com.nivak.player.data.ytmusic.YtMusicFeedCache
@@ -57,6 +58,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import java.util.concurrent.atomic.AtomicInteger
@@ -149,6 +151,7 @@ class LibraryViewModel @Inject constructor(
     private val telegramPlaylistStore: TelegramPlaylistStore,
     private val importedPlaylistStore: ImportedPlaylistStore,
     private val spotifyPlaylistImporter: SpotifyPlaylistImporter,
+    private val youTubePlaylistImporter: YouTubePlaylistImporter,
     private val ytMusicClient: YtMusicClient,
     private val ytMusicAuthStore: YtMusicAuthStore,
     private val ytMusicFeedCache: YtMusicFeedCache,
@@ -182,6 +185,10 @@ class LibraryViewModel @Inject constructor(
     private var spotifyImportJob: Job? = null
     private val _spotifyImportState = MutableStateFlow(SpotifyImportUiState())
     val spotifyImportState: StateFlow<SpotifyImportUiState> = _spotifyImportState.asStateFlow()
+
+    private var youtubeImportJob: Job? = null
+    private val _youtubeImportState = MutableStateFlow(YouTubeImportUiState())
+    val youtubeImportState: StateFlow<YouTubeImportUiState> = _youtubeImportState.asStateFlow()
 
     init {
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
@@ -585,6 +592,46 @@ class LibraryViewModel @Inject constructor(
             }
         }
         if (!isLocalOnly && online.ytSignedIn) {
+            // Show YouTube Music's "Liked Music" playlist inside Albums when signed in with Google
+            val ytLikedPl = online.ytPlaylists.firstOrNull { pl ->
+                val bid = (pl.browseId ?: pl.id).uppercase()
+                bid == "VLLM" || bid == "LM" || pl.title.trim().equals("Liked Music", ignoreCase = true)
+            }
+            val likedArtwork = ytLikedPl?.artworkUrl
+                ?: online.ytLiked.firstOrNull { !it.artworkUrl.isNullOrBlank() }?.artworkUrl
+            val likedItem = ytLikedPl ?: com.nivak.player.data.ytmusic.YtMusicItem(
+                id = "VLLM",
+                browseId = "VLLM",
+                title = "Liked Music",
+                subtitle = if (online.ytLiked.isNotEmpty()) {
+                    "YouTube Music • ${online.ytLiked.size} songs"
+                } else {
+                    "YouTube Music • Liked playlist"
+                },
+                artworkUrl = likedArtwork,
+                kind = com.nivak.player.data.ytmusic.YtMusicItemKind.PLAYLIST
+            )
+            val likedHidden = "yt_alb_vllm" in hiddenAlbums ||
+                "yt_alb_lm" in hiddenAlbums ||
+                albumOnlineKey("Liked Music", "") in hiddenAlbums
+            if (!likedHidden && (ytLikedPl != null || online.ytLiked.isNotEmpty())) {
+                val stat = playlistStats["yt:VLLM"] ?: playlistStats["yt:LM"]
+                albumMap["yt_liked_music_playlist"] = LibraryAlbumCard(
+                    stableKey = "yt_alb_VLLM",
+                    title = likedItem.title.ifBlank { "Liked Music" },
+                    subtitle = if (online.ytLiked.isNotEmpty()) {
+                        "Liked playlist • ${online.ytLiked.size} songs"
+                    } else {
+                        likedItem.subtitle.ifBlank { "YouTube Music • Liked playlist" }
+                    },
+                    artworkUrl = likedArtwork,
+                    songCount = online.ytLiked.size,
+                    totalPlays = (stat?.playCount ?: 0) + 10_000,
+                    latestAddedSec = stat?.lastPlayedAtMs?.div(1000L) ?: (System.currentTimeMillis() / 1000L),
+                    ytItem = likedItem
+                )
+            }
+
             store.ytLibraryAlbums.forEach { ytAlb ->
                 val key = albumOnlineKey(ytAlb.title, ytAlb.artist)
                 val titleOnlyKey = albumOnlineKey(ytAlb.title, "")
@@ -1008,6 +1055,165 @@ class LibraryViewModel @Inject constructor(
         }
     }
 
+    /**
+     * Loads up to 15 relevant track suggestions for a user-created playlist (from YT Music
+     * playlist suggestions if synced, YT Music Up Next radio seeded by playlist tracks,
+     * playlist-title song search, or local library fallback when offline).
+     */
+    suspend fun loadPlaylistSuggestions(
+        playlistId: Long,
+        playlistTitle: String,
+        currentSongs: List<Song>,
+        excludedKeys: Set<String> = emptySet()
+    ): List<YtMusicItem> = withContext(kotlinx.coroutines.Dispatchers.IO) {
+        val existingVids = currentSongs.mapNotNullTo(HashSet()) { s ->
+            when {
+                s.filePath.startsWith("ytmusic://") -> s.filePath.removePrefix("ytmusic://").takeIf { it.isNotBlank() }
+                s.contentUri.startsWith("nivak-stream://ytmusic/") -> s.contentUri.removePrefix("nivak-stream://ytmusic/").takeIf { it.isNotBlank() }
+                else -> null
+            }
+        }
+        val existingSigs = currentSongs.mapTo(HashSet()) { s ->
+            "${FuzzySearchEngine.normalize(s.title)}::${FuzzySearchEngine.normalize(s.artist)}"
+        }
+
+        fun isExcluded(item: YtMusicItem): Boolean {
+            if (item.kind != YtMusicItemKind.SONG || item.id.isBlank()) return true
+            if (item.id in existingVids) return true
+            val sig = "${FuzzySearchEngine.normalize(item.title)}::${FuzzySearchEngine.normalize(item.artist)}"
+            if (sig in existingSigs) return true
+            if (item.id in excludedKeys || sig in excludedKeys) return true
+            return false
+        }
+
+        val hideVideos = settingsDataStore.settings.first().hideVideoSongs
+        val pool = mutableListOf<YtMusicItem>()
+
+        // 1. If synced with YT Music, fetch YT Music's own playlist suggestions first
+        val linkedYtId = playlistSyncManager.linkedYtPlaylistId(playlistId)
+        if (!linkedYtId.isNullOrBlank()) {
+            val ytPage = runCatching {
+                ytMusicClient.fetchCollectionPage(
+                    browseId = linkedYtId,
+                    requireAuth = ytMusicAuthStore.currentSession().isSignedIn,
+                    followContinuations = false
+                )
+            }.getOrNull()
+            ytPage?.suggestedTracks?.let(pool::addAll)
+        }
+
+        // 2. Seed YT Music Up Next radio from up to 2 tracks currently in the playlist
+        if (pool.size < 10 && currentSongs.isNotEmpty()) {
+            for (seedSong in currentSongs.take(2)) {
+                val vid = when {
+                    seedSong.filePath.startsWith("ytmusic://") -> seedSong.filePath.removePrefix("ytmusic://")
+                    seedSong.contentUri.startsWith("nivak-stream://ytmusic/") -> seedSong.contentUri.removePrefix("nivak-stream://ytmusic/")
+                    else -> runCatching { ytMusicClient.findVideoId(seedSong.title, seedSong.artist) }.getOrNull()
+                }?.takeIf { it.length == 11 } ?: continue
+
+                val upNext = runCatching {
+                    ytMusicClient.fetchWatchQueue(videoId = vid, playlistId = "RDAMVM$vid").tracks
+                }.getOrDefault(emptyList())
+                pool.addAll(upNext)
+                if (pool.size >= 16) break
+            }
+        }
+
+        // 3. If playlist is new/empty or needs more suggestions, query Songs by playlist title
+        if (pool.size < 8) {
+            val cleanTitle = playlistTitle.trim()
+            val query = if (cleanTitle.isNotBlank() &&
+                !cleanTitle.equals("New playlist", true) &&
+                !cleanTitle.equals("My Playlist", true) &&
+                !cleanTitle.equals("Playlist", true)
+            ) {
+                cleanTitle
+            } else {
+                "top hits"
+            }
+            val searched = runCatching {
+                ytMusicClient.search(query, OnlineSearchFilter.SONGS, hideVideoSongs = hideVideos).songs
+            }.getOrDefault(emptyList())
+            pool.addAll(searched)
+        }
+
+        val resolvedOnline = pool
+            .mapNotNull { it.resolveAudioOnly(hideVideos) }
+            .filterNot(::isExcluded)
+            .distinctBy { "${FuzzySearchEngine.normalize(it.title)}::${FuzzySearchEngine.normalize(it.artist)}" }
+            .take(15)
+
+        if (resolvedOnline.isNotEmpty()) return@withContext resolvedOnline
+
+        // 4. Offline fallback using local tracks not already inside this playlist
+        val localAll = musicRepository.allSongs.first()
+        localAll
+            .filter { s ->
+                val sig = "${FuzzySearchEngine.normalize(s.title)}::${FuzzySearchEngine.normalize(s.artist)}"
+                sig !in existingSigs && sig !in excludedKeys && s.id.toString() !in excludedKeys
+            }
+            .take(12)
+            .map { s ->
+                YtMusicItem(
+                    id = s.id.toString(),
+                    title = s.title,
+                    subtitle = s.artist,
+                    artist = s.artist,
+                    album = s.album,
+                    artworkUrl = s.artworkUri,
+                    durationSec = (s.durationMs / 1000L).toInt(),
+                    kind = YtMusicItemKind.SONG,
+                    browseId = "local_song:${s.id}"
+                )
+            }
+    }
+
+    fun addSuggestedItemToPlaylist(playlistId: Long, suggestion: YtMusicItem) {
+        viewModelScope.launch {
+            val localId = suggestion.browseId?.takeIf { it.startsWith("local_song:") }
+                ?.removePrefix("local_song:")?.toLongOrNull()
+            val song = if (localId != null) {
+                musicRepository.getSongById(localId)
+            } else {
+                val stableId = -((abs("ytmusic:${suggestion.id}".hashCode().toLong()) % 900_000_000L) + 20_000_000L)
+                Song(
+                    id = stableId,
+                    title = suggestion.title,
+                    artist = suggestion.artist.ifBlank { "Unknown Artist" },
+                    album = suggestion.album.ifBlank { "YouTube Music" },
+                    albumArtist = suggestion.artist.ifBlank { "Unknown Artist" },
+                    albumId = stableId,
+                    genre = "",
+                    year = 0,
+                    trackNumber = 0,
+                    durationMs = suggestion.durationSec * 1000L,
+                    contentUri = SourceManager.lazyStreamUri(suggestion.id),
+                    artworkUri = BitChordParser.upgradeArtworkUrl(suggestion.artworkUrl) ?: suggestion.artworkUrl,
+                    filePath = "ytmusic://${suggestion.id}",
+                    folderPath = "ytmusic://${suggestion.id}",
+                    folderName = "YouTube Music",
+                    fileSizeBytes = 0L,
+                    dateAddedSec = System.currentTimeMillis() / 1000L,
+                    codec = "OPUS",
+                    bitrateKbps = 128,
+                    sampleRateHz = 48000,
+                    bitDepth = 16,
+                    isLossless = false
+                ).also { musicRepository.upsertOnlineSong(it) }
+            } ?: return@launch
+
+            playlistRepository.addSongToPlaylist(playlistId, song.id)
+            onlineLibraryStore.recordPlaylistUpdated("local:$playlistId")
+            playlistSyncManager.linkedYtPlaylistId(playlistId)?.let { ytId ->
+                val clean = ytId.removePrefix("VL")
+                onlineLibraryStore.recordPlaylistUpdated("yt:VL$clean")
+                onlineLibraryStore.recordPlaylistUpdated("yt:$clean")
+            }
+            playlistSyncManager.enqueueAddSong(playlistId, song)
+            playbackController.showStatusMessage("Added ${suggestion.title} to playlist")
+        }
+    }
+
     fun isImportedPlaylist(playlistId: Long): Boolean =
         importedPlaylistStore.isImportedPlaylist(playlistId)
 
@@ -1266,6 +1472,113 @@ class LibraryViewModel @Inject constructor(
     fun resetSpotifyImport() {
         if (!_spotifyImportState.value.isRunning) {
             _spotifyImportState.value = SpotifyImportUiState()
+        }
+    }
+
+    fun startYouTubeImport(
+        link: String,
+        privacy: YtPlaylistPrivacy,
+        joinIfCollaborative: Boolean = true,
+        onYtPlaylistUpdated: () -> Unit = {}
+    ) {
+        if (_youtubeImportState.value.isRunning) return
+        youtubeImportJob?.cancel()
+        youtubeImportJob = viewModelScope.launch {
+            _youtubeImportState.value = YouTubeImportUiState(
+                phase = YouTubeImportPhase.FETCHING,
+                selectedPrivacy = privacy
+            )
+            try {
+                val parsed = YouTubePlaylistImporter.extractPlaylistLink(link)
+                    ?: throw IllegalArgumentException("Paste a valid YouTube or YouTube Music playlist link.")
+                val signedIn = ytMusicAuthStore.currentSession().isSignedIn
+
+                if (joinIfCollaborative && !parsed.joinToken.isNullOrBlank() && signedIn) {
+                    _youtubeImportState.update { it.copy(phase = YouTubeImportPhase.SAVING) }
+                    val joined = ytMusicClient.joinCollaborativePlaylist(parsed.playlistId, parsed.joinToken)
+                    if (!joined) {
+                        throw IllegalStateException("Could not join collaborative playlist. The invite link may have expired or collaboration is closed.")
+                    }
+                    val page = runCatching {
+                        ytMusicClient.fetchCollectionPage(parsed.browseId, requireAuth = true, followContinuations = false)
+                    }.getOrNull()
+                    onlineLibraryStore.recordPlaylistUpdated("yt:VL${parsed.playlistId}")
+                    onlineLibraryStore.recordPlaylistUpdated("yt:${parsed.playlistId}")
+                    onYtPlaylistUpdated()
+                    _youtubeImportState.value = YouTubeImportUiState(
+                        phase = YouTubeImportPhase.COMPLETED,
+                        playlistTitle = page?.title?.ifBlank { "Collaborative Playlist" } ?: "Collaborative Playlist",
+                        trackCount = page?.tracks?.size ?: 0,
+                        joinedCollaboration = true,
+                        savedToYtMusic = true,
+                        selectedPrivacy = privacy
+                    )
+                    return@launch
+                }
+
+                val fetched = youTubePlaylistImporter.fetchPlaylistForImport(link)
+                _youtubeImportState.update {
+                    it.copy(
+                        phase = YouTubeImportPhase.SAVING,
+                        playlistTitle = fetched.title,
+                        trackCount = fetched.tracks.size
+                    )
+                }
+
+                val savedYt = if (signedIn) {
+                    val createdId = ytMusicClient.createPlaylist(title = fetched.title, privacyStatus = privacy.apiValue)
+                        ?: throw IllegalStateException("Failed to create playlist on YouTube Music.")
+                    val videoIds = fetched.tracks.map { it.id }.filter { it.isNotBlank() }
+                    val ok = if (videoIds.isEmpty()) true else ytMusicClient.addVideosToPlaylist(createdId, videoIds)
+                    if (!ok) {
+                        throw IllegalStateException("Created \"${fetched.title}\", but failed to add some tracks.")
+                    }
+                    val clean = createdId.removePrefix("VL")
+                    onlineLibraryStore.recordPlaylistUpdated("yt:VL$clean")
+                    onlineLibraryStore.recordPlaylistUpdated("yt:$clean")
+                    onYtPlaylistUpdated()
+                    true
+                } else {
+                    val localPid = importedPlaylistStore.saveImportedPlaylist(
+                        name = fetched.title,
+                        coverUri = fetched.coverUrl,
+                        matchedTracks = fetched.tracks
+                    )
+                    onlineLibraryStore.recordPlaylistUpdated("local:$localPid")
+                    false
+                }
+
+                _youtubeImportState.value = YouTubeImportUiState(
+                    phase = YouTubeImportPhase.COMPLETED,
+                    playlistTitle = fetched.title,
+                    trackCount = fetched.tracks.size,
+                    joinedCollaboration = false,
+                    savedToYtMusic = savedYt,
+                    selectedPrivacy = privacy
+                )
+            } catch (_: CancellationException) {
+                if (_youtubeImportState.value.isRunning) {
+                    _youtubeImportState.value = YouTubeImportUiState()
+                }
+            } catch (e: Exception) {
+                _youtubeImportState.value = YouTubeImportUiState(
+                    phase = YouTubeImportPhase.ERROR,
+                    selectedPrivacy = privacy,
+                    errorMessage = e.message?.takeIf { it.isNotBlank() } ?: "Could not import YouTube playlist."
+                )
+            }
+        }
+    }
+
+    fun cancelYouTubeImport() {
+        youtubeImportJob?.cancel()
+        youtubeImportJob = null
+        _youtubeImportState.value = YouTubeImportUiState()
+    }
+
+    fun resetYouTubeImport() {
+        if (!_youtubeImportState.value.isRunning) {
+            _youtubeImportState.value = YouTubeImportUiState()
         }
     }
 

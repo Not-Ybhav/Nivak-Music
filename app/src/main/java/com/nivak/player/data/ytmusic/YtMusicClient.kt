@@ -28,7 +28,13 @@ enum class OnlineSearchFilter(val label: String, val ytParams: String?) {
     SONGS("Songs", "EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D"),
     ARTISTS("Artists", "EgWKAQIgAWoKEAkQBRAKEAMQBA%3D%3D"),
     ALBUMS("Albums", "EgWKAQIYAWoKEAkQBRAKEAMQBA%3D%3D"),
-    PLAYLISTS("Playlists", "EgWKAQIoAWoKEAkQBRAKEAMQBA%3D%3D")
+    PLAYLISTS("Playlists", "EgWKAQIoAWoKEAkQBRAKEAMQBA%3D%3D"),
+    PODCASTS("Podcasts", "EgWKAQJYAWoKEAkQBRAKEAMQBA%3D%3D");
+
+    companion object {
+        fun availableFilters(podcastsEnabled: Boolean): List<OnlineSearchFilter> =
+            if (podcastsEnabled) entries else entries.filterNot { it == PODCASTS }
+    }
 }
 
 data class YtMusicSuggestionsResult(
@@ -59,8 +65,15 @@ data class YtMusicItem(
     val isAudioTrack: Boolean
         get() = musicVideoType == YtMusicClient.MUSIC_VIDEO_TYPE_ATV
 
-    fun resolveAudioOnly(hideVideoSongs: Boolean): YtMusicItem? {
-        if (!hideVideoSongs || kind != YtMusicItemKind.SONG) return this
+    val isPodcastEpisode: Boolean
+        get() = musicVideoType == YtMusicClient.MUSIC_VIDEO_TYPE_PODCAST_EPISODE
+
+    val isPodcastOrEpisode: Boolean
+        get() = kind == YtMusicItemKind.PODCAST || isPodcastEpisode
+
+    fun resolveAudioOnly(hideVideoSongs: Boolean, podcastsEnabled: Boolean = true): YtMusicItem? {
+        if (!podcastsEnabled && isPodcastOrEpisode) return null
+        if (!hideVideoSongs || kind != YtMusicItemKind.SONG || isPodcastEpisode) return this
         if (isAudioTrack) return this
         val cp = counterpart?.takeIf { it.isAudioTrack } ?: return null
         return cp.copy(
@@ -77,7 +90,7 @@ data class YtMusicWatchQueueResult(
 )
 
 enum class YtMusicItemKind {
-    SONG, ARTIST, ALBUM, PLAYLIST
+    SONG, ARTIST, ALBUM, PLAYLIST, PODCAST
 }
 
 data class YtMusicHomeShelf(
@@ -101,10 +114,11 @@ data class YtMusicSearchResponse(
     val songs: List<YtMusicItem> = emptyList(),
     val artists: List<YtMusicItem> = emptyList(),
     val albums: List<YtMusicItem> = emptyList(),
-    val playlists: List<YtMusicItem> = emptyList()
+    val playlists: List<YtMusicItem> = emptyList(),
+    val podcasts: List<YtMusicItem> = emptyList()
 ) {
     val isEmpty: Boolean
-        get() = topResult == null && songs.isEmpty() && artists.isEmpty() && albums.isEmpty() && playlists.isEmpty()
+        get() = topResult == null && songs.isEmpty() && artists.isEmpty() && albums.isEmpty() && playlists.isEmpty() && podcasts.isEmpty()
 }
 
 data class YtMusicAccountInfo(
@@ -130,8 +144,19 @@ data class YtMusicCollectionPage(
     val year: Int = 0,
     val artworkUrl: String? = null,
     val tracks: List<YtMusicItem> = emptyList(),
+    val suggestedTracks: List<YtMusicItem> = emptyList(),
     val isAlbum: Boolean = false,
-    val isEditable: Boolean = false
+    val isEditable: Boolean = false,
+    val isCollaborative: Boolean = false,
+    val collaboratorsText: String? = null,
+    val collaboratorAvatars: List<String> = emptyList()
+)
+
+data class YtCollaborationResult(
+    val success: Boolean,
+    val inviteUrl: String? = null,
+    val joinToken: String? = null,
+    val errorMessage: String? = null
 )
 
 data class YtMusicArtistShelf(
@@ -275,35 +300,63 @@ class YtMusicClient @Inject constructor(
             t.contains("recommended video")
     }
 
-    fun filterShelves(shelves: List<YtMusicHomeShelf>, hideVideoSongs: Boolean): List<YtMusicHomeShelf> {
-        if (!hideVideoSongs) return shelves
+    fun isPodcastShelfTitle(title: String): Boolean {
+        val t = title.trim().lowercase()
+        return t == "podcasts" ||
+            t == "podcast" ||
+            t.contains("podcast") ||
+            t.contains("episodes for you") ||
+            t.contains("popular episodes") ||
+            t.contains("shows for you")
+    }
+
+    fun filterShelves(
+        shelves: List<YtMusicHomeShelf>,
+        hideVideoSongs: Boolean,
+        podcastsEnabled: Boolean = false
+    ): List<YtMusicHomeShelf> {
         return shelves.mapNotNull { shelf ->
-            if (isVideoOnlyShelfTitle(shelf.title)) return@mapNotNull null
-            val filtered = shelf.items.mapNotNull { it.resolveAudioOnly(hideVideoSongs = true) }
-                .distinctBy { "${it.kind}_${it.id}_${it.browseId}" }
+            if (hideVideoSongs && isVideoOnlyShelfTitle(shelf.title)) return@mapNotNull null
+            if (!podcastsEnabled && isPodcastShelfTitle(shelf.title)) return@mapNotNull null
+            val filtered = shelf.items.mapNotNull {
+                it.resolveAudioOnly(hideVideoSongs = hideVideoSongs, podcastsEnabled = podcastsEnabled)
+            }.distinctBy { "${it.kind}_${it.id}_${it.browseId}" }
             if (filtered.isEmpty() && shelf.items.isNotEmpty()) null
             else shelf.copy(items = filtered)
         }
     }
 
-    fun filterArtistPage(page: YtMusicArtistPage, hideVideoSongs: Boolean): YtMusicArtistPage {
-        if (!hideVideoSongs) return page
-        val filteredTop = page.topSongs.mapNotNull { it.resolveAudioOnly(hideVideoSongs = true) }
-            .distinctBy { it.id }
+    fun filterArtistPage(
+        page: YtMusicArtistPage,
+        hideVideoSongs: Boolean,
+        podcastsEnabled: Boolean = false
+    ): YtMusicArtistPage {
+        val filteredTop = page.topSongs.mapNotNull {
+            it.resolveAudioOnly(hideVideoSongs = hideVideoSongs, podcastsEnabled = podcastsEnabled)
+        }.distinctBy { it.id }
         val filteredShelves = page.shelves.mapNotNull { shelf ->
-            if (isVideoOnlyShelfTitle(shelf.title)) return@mapNotNull null
-            val filtered = shelf.items.mapNotNull { it.resolveAudioOnly(hideVideoSongs = true) }
-                .distinctBy { "${it.kind}_${it.id}_${it.browseId}" }
+            if (hideVideoSongs && isVideoOnlyShelfTitle(shelf.title)) return@mapNotNull null
+            if (!podcastsEnabled && isPodcastShelfTitle(shelf.title)) return@mapNotNull null
+            val filtered = shelf.items.mapNotNull {
+                it.resolveAudioOnly(hideVideoSongs = hideVideoSongs, podcastsEnabled = podcastsEnabled)
+            }.distinctBy { "${it.kind}_${it.id}_${it.browseId}" }
             if (filtered.isEmpty() && shelf.items.isNotEmpty()) null
             else shelf.copy(items = filtered)
         }
         return page.copy(topSongs = filteredTop, shelves = filteredShelves)
     }
 
-    fun filterCollectionPage(page: YtMusicCollectionPage, hideVideoSongs: Boolean): YtMusicCollectionPage {
-        if (!hideVideoSongs) return page
+    fun filterCollectionPage(
+        page: YtMusicCollectionPage,
+        hideVideoSongs: Boolean,
+        podcastsEnabled: Boolean = false
+    ): YtMusicCollectionPage {
+        val isPodcastPage = page.browseId.startsWith("MPSP", ignoreCase = true)
         val filteredTracks = page.tracks.mapNotNull { track ->
-            val resolved = track.resolveAudioOnly(hideVideoSongs = true)
+            val resolved = track.resolveAudioOnly(
+                hideVideoSongs = hideVideoSongs,
+                podcastsEnabled = podcastsEnabled || isPodcastPage
+            )
             if (resolved != null) resolved
             else if (page.isAlbum && track.musicVideoType == null) track
             else null
@@ -439,9 +492,15 @@ class YtMusicClient @Inject constructor(
                 hops++
             }
         }
-        found.filter {
-            val b = it.browseId.orEmpty()
-            it.kind == YtMusicItemKind.ALBUM || b.startsWith("MPRE")
+        found.filter { item ->
+            val b = item.browseId.orEmpty()
+            item.kind == YtMusicItemKind.ALBUM ||
+                b.startsWith("MPRE") ||
+                b.startsWith("OLAK") ||
+                b.startsWith("VLOLAK") ||
+                item.subtitle.contains("Album", ignoreCase = true) ||
+                item.subtitle.contains("Single", ignoreCase = true) ||
+                item.subtitle.contains("EP", ignoreCase = true)
         }.distinctBy { it.browseId ?: it.id }
     }
 
@@ -612,6 +671,123 @@ class YtMusicClient @Inject constructor(
         !resp.has("error")
     }
 
+    internal fun buildCollaborationEditBody(
+        playlistId: String,
+        enable: Boolean,
+        setPrivacyUnlisted: Boolean = false
+    ): JSONObject {
+        val cleanId = playlistId.trim().removePrefix("VL")
+        val actions = JSONArray()
+        if (enable) {
+            if (setPrivacyUnlisted) {
+                actions.put(
+                    JSONObject()
+                        .put("action", "ACTION_SET_PLAYLIST_PRIVACY")
+                        .put("playlistPrivacy", "UNLISTED")
+                )
+            }
+            actions.put(JSONObject().put("action", "ACTION_CREATE_COLLABORATION_INVITE_LINK"))
+        } else {
+            actions.put(
+                JSONObject()
+                    .put("action", "ACTION_SET_CLOSED_TO_CONTRIBUTIONS")
+                    .put("closedToContributions", true)
+            )
+        }
+        return JSONObject()
+            .put("playlistId", cleanId)
+            .put("actions", actions)
+    }
+
+    internal fun buildJoinCollaborationBody(playlistId: String, joinToken: String): JSONObject {
+        val cleanId = playlistId.trim().removePrefix("VL")
+        val action = JSONObject()
+            .put("action", "ACTION_JOIN_COLLABORATION")
+            .put("joinCollaborationToken", joinToken.trim())
+        return JSONObject()
+            .put("playlistId", cleanId)
+            .put("actions", JSONArray().put(action))
+    }
+
+    /**
+     * Enables collaboration on an owned YouTube Music playlist and returns the shareable invite URL
+     * (`?list=...&jct=...`). If YouTube rejects creating a link because the playlist is Private,
+     * automatically switches it to Unlisted and retries so collaboration works cleanly.
+     */
+    suspend fun enablePlaylistCollaboration(playlistId: String): YtCollaborationResult =
+        withContext(Dispatchers.IO) {
+            if (!authStore.currentSession().isSignedIn) {
+                return@withContext YtCollaborationResult(false, errorMessage = "Sign in with Google to collaborate on playlists.")
+            }
+            val cleanId = playlistId.trim().removePrefix("VL")
+            if (cleanId.isBlank()) {
+                return@withContext YtCollaborationResult(false, errorMessage = "Invalid playlist ID.")
+            }
+
+            fun parseInvite(resp: JSONObject?): YtCollaborationResult? {
+                if (resp == null || resp.has("error")) return null
+                val inviteRaw = resp.optString("collaborationInviteLink").trim()
+                val statusOk = resp.optString("status").contains("SUCCEEDED", ignoreCase = true) || inviteRaw.isNotBlank()
+                if (!statusOk || inviteRaw.isBlank()) return null
+                val inviteUrl = when {
+                    inviteRaw.startsWith("http", ignoreCase = true) -> inviteRaw
+                    inviteRaw.startsWith("/") -> "$MUSIC_ORIGIN$inviteRaw"
+                    else -> "$MUSIC_ORIGIN/playlist?list=$cleanId&jct=$inviteRaw"
+                }
+                val jct = runCatching {
+                    android.net.Uri.parse(inviteUrl).getQueryParameter("jct")
+                }.getOrNull()?.takeIf { it.isNotBlank() }
+                    ?: Regex("""(?:[?&]|^)jct=([^&\s]+)""").find(inviteUrl)?.groupValues?.getOrNull(1)
+                return YtCollaborationResult(success = true, inviteUrl = inviteUrl, joinToken = jct)
+            }
+
+            val directResp = postMusic(
+                "browse/edit_playlist",
+                buildCollaborationEditBody(cleanId, enable = true, setPrivacyUnlisted = false),
+                requireAuth = true
+            )
+            parseInvite(directResp)?.let { return@withContext it }
+
+            val unlistedResp = postMusic(
+                "browse/edit_playlist",
+                buildCollaborationEditBody(cleanId, enable = true, setPrivacyUnlisted = true),
+                requireAuth = true
+            )
+            parseInvite(unlistedResp)?.let { return@withContext it }
+
+            YtCollaborationResult(
+                success = false,
+                errorMessage = "Could not create a collaboration invite link on YouTube Music."
+            )
+        }
+
+    suspend fun disablePlaylistCollaboration(playlistId: String): Boolean =
+        withContext(Dispatchers.IO) {
+            if (!authStore.currentSession().isSignedIn) return@withContext false
+            val cleanId = playlistId.trim().removePrefix("VL")
+            if (cleanId.isBlank()) return@withContext false
+            val resp = postMusic(
+                "browse/edit_playlist",
+                buildCollaborationEditBody(cleanId, enable = false),
+                requireAuth = true
+            ) ?: return@withContext false
+            !resp.has("error") && resp.optString("status").contains("SUCCEEDED", ignoreCase = true)
+        }
+
+    suspend fun joinCollaborativePlaylist(playlistId: String, joinToken: String): Boolean =
+        withContext(Dispatchers.IO) {
+            if (!authStore.currentSession().isSignedIn) return@withContext false
+            val cleanId = playlistId.trim().removePrefix("VL")
+            val cleanToken = joinToken.trim()
+            if (cleanId.isBlank() || cleanToken.isBlank()) return@withContext false
+            val resp = postMusic(
+                "browse/edit_playlist",
+                buildJoinCollaborationBody(cleanId, cleanToken),
+                requireAuth = true
+            ) ?: return@withContext false
+            !resp.has("error")
+        }
+
     suspend fun fetchCollectionTracks(browseId: String, requireAuth: Boolean = false): List<YtMusicItem> =
         withContext(Dispatchers.IO) {
             fetchCollectionPage(browseId, requireAuth = requireAuth).tracks
@@ -622,7 +798,8 @@ class YtMusicClient @Inject constructor(
         fallbackTitle: String = "",
         fallbackSubtitle: String = "",
         fallbackArtwork: String? = null,
-        requireAuth: Boolean = false
+        requireAuth: Boolean = false,
+        followContinuations: Boolean = true
     ): YtMusicCollectionPage = withContext(Dispatchers.IO) {
         val normalizedId = when {
             browseId.startsWith("PL") || browseId.startsWith("OLAK") || browseId.startsWith("RD") || browseId == "LM" -> "VL$browseId"
@@ -640,9 +817,10 @@ class YtMusicClient @Inject constructor(
             artworkUrl = fallbackArtwork
         )
 
+        val editableHeaderWrapper = findFirstObjectByKey(resp, "musicEditablePlaylistDetailHeaderRenderer")
         val header = findFirstObjectByKey(resp, "musicResponsiveHeaderRenderer")
             ?: findFirstObjectByKey(resp, "musicDetailHeaderRenderer")
-            ?: findFirstObjectByKey(resp, "musicEditablePlaylistDetailHeaderRenderer")
+            ?: editableHeaderWrapper
                 ?.optJSONObject("header")
                 ?.let { h ->
                     h.optJSONObject("musicResponsiveHeaderRenderer") ?: h.optJSONObject("musicDetailHeaderRenderer")
@@ -651,7 +829,7 @@ class YtMusicClient @Inject constructor(
         val subtitle = extractRunsText(header?.optJSONObject("subtitle")).trim().ifBlank { fallbackSubtitle }
         val secondSubtitle = extractRunsText(header?.optJSONObject("secondSubtitle")).trim()
         val artist = extractRunsText(header?.optJSONObject("straplineTextOne")).trim()
-            .ifBlank { subtitle.split(" • ").firstOrNull { !it.equals("Album", true) && !it.equals("Single", true) && !it.equals("EP", true) && !it.equals("Playlist", true) }.orEmpty() }
+            .ifBlank { subtitle.split(" • ").firstOrNull { !it.equals("Album", true) && !it.equals("Single", true) && !it.equals("EP", true) && !it.equals("Playlist", true) && !it.equals("Podcast", true) }.orEmpty() }
         val year = Regex("""\b(19|20)\d{2}\b""").find(subtitle)?.value?.toIntOrNull() ?: 0
         val art = upgradeThumb(
             bestThumbUrl(header?.optJSONObject("thumbnail")?.optJSONObject("musicThumbnailRenderer")?.optJSONObject("thumbnail"))
@@ -659,8 +837,78 @@ class YtMusicClient @Inject constructor(
                 ?: bestThumbUrl(findFirstObjectByKey(header?.optJSONObject("thumbnail"), "thumbnail"))
         ) ?: fallbackArtwork
 
+        // Collaborator metadata (returned by YT Music when a playlist is collaborative)
+        val collabText = extractRunsText(findFirstObjectByKey(header, "collaborators")?.optJSONObject("text"))
+            .ifBlank {
+                val strapRuns = extractRunsText(header?.optJSONObject("straplineTextOne"))
+                if (strapRuns.contains(" and ", ignoreCase = true) && strapRuns.contains("other", ignoreCase = true)) strapRuns else ""
+            }
+            .trim()
+            .takeIf { it.isNotBlank() }
+        val collabAvatars = buildList {
+            val arr = findFirstObjectByKey(header, "collaborators")?.optJSONArray("avatars")
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    bestThumbUrl(arr.optJSONObject(i))?.let(::add)
+                }
+            }
+        }
+        val isCollaborativeFlag = collabText != null ||
+            findFirstStringByKey(resp, "collaborationInviteLink") != null ||
+            findFirstStringByKey(editableHeaderWrapper, "collaboratorSettingsEndpoint") != null ||
+            resp.toString().contains("ACTION_SET_CLOSED_TO_CONTRIBUTIONS", ignoreCase = true)
+
         val items = mutableListOf<YtMusicItem>()
-        collectResponsiveListItems(resp, items)
+        val rawSuggestions = mutableListOf<YtMusicItem>()
+
+        // Strictly collect ONLY from the primary playlist/album/podcast track container
+        // so YT Music's trailing "Suggestions" / "Related" sections & sectionList continuations
+        // NEVER leak random recommended songs into playlist tracks or imports.
+        val playlistShelf = findFirstObjectByKey(resp, "musicPlaylistShelfRenderer")
+        val fallbackShelf = if (playlistShelf == null) {
+            findFirstObjectByKey(resp, "musicShelfRenderer")?.takeUnless { shelf ->
+                val st = extractRunsText(shelf.optJSONObject("title")).trim()
+                st.contains("suggest", ignoreCase = true) ||
+                    st.contains("recommend", ignoreCase = true) ||
+                    st.contains("related", ignoreCase = true)
+            }
+        } else null
+        val hasAnyMusicShelf = findFirstObjectByKey(resp, "musicShelfRenderer") != null
+        val primaryTrackShelf = playlistShelf ?: fallbackShelf
+
+        if (primaryTrackShelf != null) {
+            collectResponsiveListItems(primaryTrackShelf, items)
+            collectMultiRowListItems(primaryTrackShelf, items, fallbackShowName = title, fallbackShowArt = art)
+            if (followContinuations) {
+                var token = extractContinuationFromNode(primaryTrackShelf)
+                var hops = 0
+                while (!token.isNullOrBlank() && hops < 12) {
+                    val cont = postMusic("browse", JSONObject().put("continuation", token), requireAuth = requireAuth) ?: break
+                    val contShelf = cont.optJSONObject("continuationContents")
+                        ?.let { cc ->
+                            cc.optJSONObject("musicPlaylistShelfContinuation")
+                                ?: cc.optJSONObject("musicShelfContinuation")
+                        }
+                        ?: findFirstObjectByKey(cont, "musicPlaylistShelfContinuation")
+                        ?: findFirstObjectByKey(cont, "musicShelfContinuation")
+                    if (contShelf != null) {
+                        collectResponsiveListItems(contShelf, items)
+                        collectMultiRowListItems(contShelf, items, fallbackShowName = title, fallbackShowArt = art)
+                        token = extractContinuationFromNode(contShelf)
+                    } else {
+                        break
+                    }
+                    hops++
+                }
+            }
+        } else if (!hasAnyMusicShelf) {
+            collectResponsiveListItems(resp, items)
+            collectMultiRowListItems(resp, items, fallbackShowName = title, fallbackShowArt = art)
+        }
+
+        // Separately inspect any explicit Suggestions shelf / sectionListRenderer continuation (for playlist suggestions UI)
+        collectCollectionSuggestions(resp, primaryTrackShelf, rawSuggestions, requireAuth = requireAuth)
+
         val rawSongs = items.filter { it.id.isNotBlank() && it.kind == YtMusicItemKind.SONG }
             .distinctBy { it.id }
         val effectiveArt = art ?: rawSongs.firstOrNull { !it.artworkUrl.isNullOrBlank() }?.artworkUrl
@@ -672,7 +920,12 @@ class YtMusicClient @Inject constructor(
                     artist = if (s.artist == "Unknown Artist" && artist.isNotBlank()) artist else s.artist
                 )
             }
-        val combinedSubtitle = listOf(subtitle, secondSubtitle).filter { it.isNotBlank() }.joinToString(" • ")
+        val trackIdsSet = songs.mapTo(HashSet()) { it.id }
+        val cleanSuggestions = rawSuggestions
+            .filter { it.id.isNotBlank() && it.kind == YtMusicItemKind.SONG && it.id !in trackIdsSet }
+            .distinctBy { it.id }
+            .take(20)
+        val combinedSubtitle = listOf(collabText, subtitle, secondSubtitle).filterNotNull().filter { it.isNotBlank() }.distinct().joinToString(" • ")
         val headerEditable = findFirstStringByKey(resp, "deletePlaylistEndpoint") != null ||
             findFirstStringByKey(resp, "playlistEditorEndpoint") != null ||
             songs.any { !it.setVideoId.isNullOrBlank() }
@@ -684,9 +937,71 @@ class YtMusicClient @Inject constructor(
             year = year,
             artworkUrl = effectiveArt,
             tracks = songs,
-            isAlbum = normalizedId.startsWith("MPRE") || subtitle.contains("Album", true) || subtitle.contains("Single", true),
-            isEditable = !normalizedId.startsWith("MPRE") && headerEditable
+            suggestedTracks = cleanSuggestions,
+            isAlbum = !normalizedId.startsWith("MPSP", ignoreCase = true) &&
+                (normalizedId.startsWith("MPRE") || subtitle.contains("Album", true) || subtitle.contains("Single", true)),
+            isEditable = !normalizedId.startsWith("MPRE") && !normalizedId.startsWith("MPSP", ignoreCase = true) && headerEditable,
+            isCollaborative = isCollaborativeFlag,
+            collaboratorsText = collabText,
+            collaboratorAvatars = collabAvatars
         )
+    }
+
+    private fun extractContinuationFromNode(node: JSONObject?): String? {
+        node ?: return null
+        val directConts = node.optJSONArray("continuations")
+        if (directConts != null) {
+            for (i in 0 until directConts.length()) {
+                val c = directConts.optJSONObject(i) ?: continue
+                c.optJSONObject("nextContinuationData")?.optString("continuation")?.takeIf { it.isNotBlank() }?.let { return it }
+                c.optJSONObject("nextRadioContinuationData")?.optString("continuation")?.takeIf { it.isNotBlank() }?.let { return it }
+                c.optJSONObject("reloadContinuationData")?.optString("continuation")?.takeIf { it.isNotBlank() }?.let { return it }
+            }
+        }
+        return findContinuationToken(node.optJSONObject("contents"))
+            ?: findContinuationToken(node.optJSONArray("contents"))
+    }
+
+    private suspend fun collectCollectionSuggestions(
+        resp: JSONObject,
+        primaryTrackShelf: JSONObject?,
+        out: MutableList<YtMusicItem>,
+        requireAuth: Boolean
+    ) {
+        val secondarySection = resp.optJSONObject("contents")
+            ?.optJSONObject("twoColumnBrowseResultsRenderer")
+            ?.optJSONObject("secondaryContents")
+            ?.optJSONObject("sectionListRenderer")
+            ?: findFirstObjectByKey(resp, "sectionListRenderer")
+
+        val secContents = secondarySection?.optJSONArray("contents")
+        if (secContents != null) {
+            for (i in 0 until secContents.length()) {
+                val entry = secContents.optJSONObject(i) ?: continue
+                val shelf = entry.optJSONObject("musicShelfRenderer") ?: continue
+                if (shelf === primaryTrackShelf) continue
+                val shelfTitle = extractRunsText(shelf.optJSONObject("title")).trim()
+                if (shelfTitle.contains("suggest", ignoreCase = true) ||
+                    shelfTitle.contains("recommend", ignoreCase = true) ||
+                    i > 0
+                ) {
+                    collectResponsiveListItems(shelf, out)
+                }
+            }
+        }
+
+        if (out.isEmpty()) {
+            val secToken = extractContinuationFromNode(secondarySection)
+            if (!secToken.isNullOrBlank()) {
+                val contResp = postMusic("browse", JSONObject().put("continuation", secToken), requireAuth = requireAuth)
+                if (contResp != null) {
+                    val shelf = findFirstObjectByKey(contResp, "musicShelfRenderer")
+                    if (shelf != null) {
+                        collectResponsiveListItems(shelf, out)
+                    }
+                }
+            }
+        }
     }
 
     private fun findFirstStringByKey(node: Any?, key: String): String? {
@@ -1228,21 +1543,23 @@ class YtMusicClient @Inject constructor(
 
     suspend fun fetchSearchSuggestionsWithEntities(
         query: String,
-        hideVideoSongs: Boolean = false
+        hideVideoSongs: Boolean = false,
+        podcastsEnabled: Boolean = false
     ): YtMusicSuggestionsResult = withContext(Dispatchers.IO) {
         val clean = query.trim()
         if (clean.isBlank()) return@withContext YtMusicSuggestionsResult()
         val resp = postMusicWithFallback(
             endpoint = "music/get_search_suggestions",
             body = JSONObject().put("input", clean),
-            isEmpty = { json -> parseSearchSuggestions(json, hideVideoSongs).let { it.queries.isEmpty() && it.entities.isEmpty() } }
+            isEmpty = { json -> parseSearchSuggestions(json, hideVideoSongs, podcastsEnabled).let { it.queries.isEmpty() && it.entities.isEmpty() } }
         ) ?: return@withContext YtMusicSuggestionsResult()
-        parseSearchSuggestions(resp, hideVideoSongs)
+        parseSearchSuggestions(resp, hideVideoSongs, podcastsEnabled)
     }
 
     private fun parseSearchSuggestions(
         resp: JSONObject,
-        hideVideoSongs: Boolean
+        hideVideoSongs: Boolean,
+        podcastsEnabled: Boolean = false
     ): YtMusicSuggestionsResult {
         val queriesOut = mutableListOf<String>()
         val entitiesOut = mutableListOf<YtMusicItem>()
@@ -1261,11 +1578,7 @@ class YtMusicClient @Inject constructor(
                     val rowRenderer = node.optJSONObject("musicResponsiveListItemRenderer")
                     if (rowRenderer != null) {
                         val item = parseResponsiveItem(rowRenderer)
-                        val resolved = if (hideVideoSongs && item?.kind == YtMusicItemKind.SONG) {
-                            item.resolveAudioOnly(true)
-                        } else {
-                            item
-                        }
+                        val resolved = item?.resolveAudioOnly(hideVideoSongs, podcastsEnabled)
                         if (resolved != null && resolved.title.isNotBlank()) {
                             entitiesOut.add(resolved)
                         }
@@ -1284,18 +1597,26 @@ class YtMusicClient @Inject constructor(
         )
     }
 
-    suspend fun fetchSearchSuggestions(query: String, hideVideoSongs: Boolean = false): List<String> {
-        val res = fetchSearchSuggestionsWithEntities(query, hideVideoSongs)
+    suspend fun fetchSearchSuggestions(
+        query: String,
+        hideVideoSongs: Boolean = false,
+        podcastsEnabled: Boolean = false
+    ): List<String> {
+        val res = fetchSearchSuggestionsWithEntities(query, hideVideoSongs, podcastsEnabled)
         return (res.queries + res.entities.map { it.title }).distinctBy { it.lowercase(Locale.ROOT) }.take(8)
     }
 
     suspend fun search(
         query: String,
         filter: OnlineSearchFilter = OnlineSearchFilter.ALL,
-        hideVideoSongs: Boolean = false
+        hideVideoSongs: Boolean = false,
+        podcastsEnabled: Boolean = false
     ): YtMusicSearchResponse = withContext(Dispatchers.IO) {
         val clean = query.trim()
         if (clean.isBlank()) return@withContext YtMusicSearchResponse()
+        if (filter == OnlineSearchFilter.PODCASTS && !podcastsEnabled) {
+            return@withContext YtMusicSearchResponse()
+        }
 
         fun executeSearch(fParams: String?, q: String = clean): JSONObject? {
             val body = JSONObject().put("query", q)
@@ -1320,7 +1641,13 @@ class YtMusicClient @Inject constructor(
                 val allDef = async(Dispatchers.IO) { executeSearch(null) }
                 val songsDef = async(Dispatchers.IO) { executeSearch(OnlineSearchFilter.SONGS.ytParams) }
                 val suggDef = async(Dispatchers.IO) {
-                    runCatching { fetchSearchSuggestionsWithEntities(clean, hideVideoSongs = false) }.getOrNull()
+                    runCatching {
+                        fetchSearchSuggestionsWithEntities(
+                            clean,
+                            hideVideoSongs = false,
+                            podcastsEnabled = podcastsEnabled
+                        )
+                    }.getOrNull()
                 }
 
                 val resp = allDef.await()
@@ -1328,14 +1655,21 @@ class YtMusicClient @Inject constructor(
                 val suggestions = suggDef.await()
 
                 val rawAllItems = mutableListOf<YtMusicItem>()
-                if (resp != null) collectSearchItemsPreservingShelves(resp, rawAllItems, hideVideoSongs = hideVideoSongs)
+                if (resp != null) {
+                    collectSearchItemsPreservingShelves(
+                        resp,
+                        rawAllItems,
+                        hideVideoSongs = hideVideoSongs,
+                        podcastsEnabled = podcastsEnabled
+                    )
+                }
 
                 suspend fun ensureCategoryShelf(kind: YtMusicItemKind, category: OnlineSearchFilter): List<YtMusicItem> {
                     val existing = rawAllItems.filter { it.kind == kind }
                     if (existing.isNotEmpty() || (resp == null && songsResp == null)) return existing
                     val catResp = executeSearch(category.ytParams) ?: return emptyList()
                     val parsed = mutableListOf<YtMusicItem>()
-                    collectSearchItemsPreservingShelves(catResp, parsed, hideVideoSongs = false)
+                    collectSearchItemsPreservingShelves(catResp, parsed, hideVideoSongs = false, podcastsEnabled = podcastsEnabled)
                     return parsed.filter { it.kind == kind }
                 }
 
@@ -1345,13 +1679,18 @@ class YtMusicClient @Inject constructor(
 
                 val rawSongsItems = mutableListOf<YtMusicItem>()
                 if (songsResp != null) {
-                    collectSearchItemsPreservingShelves(songsResp, rawSongsItems, hideVideoSongs = hideVideoSongs)
+                    collectSearchItemsPreservingShelves(
+                        songsResp,
+                        rawSongsItems,
+                        hideVideoSongs = hideVideoSongs,
+                        podcastsEnabled = podcastsEnabled
+                    )
                 }
 
                 val suggestionEntities = suggestions?.entities.orEmpty()
                 val suggestedPlayables = suggestionEntities
-                    .filter { it.kind == YtMusicItemKind.SONG }
-                    .mapNotNull { it.resolveAudioOnly(hideVideoSongs) }
+                    .filter { it.kind == YtMusicItemKind.SONG && !it.isPodcastEpisode }
+                    .mapNotNull { it.resolveAudioOnly(hideVideoSongs, podcastsEnabled) }
                 val suggestedIds = suggestedPlayables.mapTo(HashSet()) { it.id }
                 val topSuggestionQuery = suggestions?.queries.orEmpty()
                     .firstOrNull { !it.equals(clean, ignoreCase = true) }
@@ -1362,11 +1701,18 @@ class YtMusicClient @Inject constructor(
                     .distinctBy { it.browseId ?: it.id }
                 val playlists = (suggestionEntities.filter { it.kind == YtMusicItemKind.PLAYLIST } + plDef.await())
                     .distinctBy { it.browseId ?: it.id }
+                val podcasts = if (podcastsEnabled) {
+                    (suggestionEntities.filter { it.isPodcastOrEpisode } +
+                        rawAllItems.filter { it.isPodcastOrEpisode })
+                        .distinctBy { it.browseId ?: it.id }
+                } else {
+                    emptyList()
+                }
 
                 val songPool = (suggestedPlayables +
-                    rawSongsItems.filter { it.kind == YtMusicItemKind.SONG } +
-                    rawAllItems.filter { it.kind == YtMusicItemKind.SONG })
-                    .mapNotNull { it.resolveAudioOnly(hideVideoSongs) }
+                    rawSongsItems.filter { it.kind == YtMusicItemKind.SONG && !it.isPodcastEpisode } +
+                    rawAllItems.filter { it.kind == YtMusicItemKind.SONG && !it.isPodcastEpisode })
+                    .mapNotNull { it.resolveAudioOnly(hideVideoSongs, podcastsEnabled) }
                     .distinctBy { it.id }
 
                 val supplementSongs = if (!SearchRankingEngine.hasStrongMatches(songPool, clean) ||
@@ -1393,7 +1739,7 @@ class YtMusicClient @Inject constructor(
                 )
 
                 val explicitTop = resp?.let(::parseTopCardResult)?.let { top ->
-                    val resolved = if (top.kind == YtMusicItemKind.SONG) top.resolveAudioOnly(hideVideoSongs) else top
+                    val resolved = top.resolveAudioOnly(hideVideoSongs, podcastsEnabled)
                     resolved?.takeIf { card ->
                         val topAltered = SearchRankingEngine.extractAlteredVersions(card.title)
                         val queryAltered = SearchRankingEngine.extractAlteredVersions(clean)
@@ -1412,7 +1758,8 @@ class YtMusicClient @Inject constructor(
                     artists = artists,
                     albums = albums,
                     playlists = playlists,
-                    suggestionEntities = suggestionEntities
+                    suggestionEntities = suggestionEntities,
+                    podcasts = podcasts
                 )
 
                 YtMusicSearchResponse(
@@ -1420,7 +1767,8 @@ class YtMusicClient @Inject constructor(
                     songs = rankedSongs,
                     artists = artists,
                     albums = albums,
-                    playlists = playlists
+                    playlists = playlists,
+                    podcasts = podcasts
                 )
             }
         } else if (filter == OnlineSearchFilter.SONGS) {
@@ -1479,7 +1827,13 @@ class YtMusicClient @Inject constructor(
         } else {
             val resp = executeSearch(filter.ytParams)
             if (resp == null) return@withContext YtMusicSearchResponse()
-            parseSearchResponse(filter = filter, resp = resp, songsFilterResp = null, hideVideoSongs = hideVideoSongs)
+            parseSearchResponse(
+                filter = filter,
+                resp = resp,
+                songsFilterResp = null,
+                hideVideoSongs = hideVideoSongs,
+                podcastsEnabled = podcastsEnabled
+            )
         }
     }
 
@@ -1568,7 +1922,8 @@ class YtMusicClient @Inject constructor(
         artists: List<YtMusicItem>,
         albums: List<YtMusicItem>,
         playlists: List<YtMusicItem>,
-        suggestionEntities: List<YtMusicItem> = emptyList()
+        suggestionEntities: List<YtMusicItem> = emptyList(),
+        podcasts: List<YtMusicItem> = emptyList()
     ): YtMusicItem? {
         val exactArtist = artists.firstOrNull {
             it.title.equals(query, ignoreCase = true) ||
@@ -1605,6 +1960,7 @@ class YtMusicClient @Inject constructor(
             artists.isNotEmpty() -> artists.first()
             albums.isNotEmpty() -> albums.first()
             playlists.isNotEmpty() -> playlists.first()
+            podcasts.isNotEmpty() -> podcasts.first()
             else -> rankedSongs.firstOrNull()
         }
     }
@@ -1613,37 +1969,38 @@ class YtMusicClient @Inject constructor(
         filter: OnlineSearchFilter,
         resp: JSONObject?,
         songsFilterResp: JSONObject?,
-        hideVideoSongs: Boolean
+        hideVideoSongs: Boolean,
+        podcastsEnabled: Boolean = false
     ): YtMusicSearchResponse {
         val intent = SearchRankingEngine.analyzeQuery("")
         val rawTopCard = if (filter == OnlineSearchFilter.ALL && resp != null) parseTopCardResult(resp) else null
         val all = mutableListOf<YtMusicItem>()
         if (resp != null) {
-            collectSearchItemsPreservingShelves(resp, all, hideVideoSongs = hideVideoSongs)
+            collectSearchItemsPreservingShelves(resp, all, hideVideoSongs = hideVideoSongs, podcastsEnabled = podcastsEnabled)
         }
         val songItemsFromFilter = mutableListOf<YtMusicItem>()
         if (songsFilterResp != null) {
-            collectSearchItemsPreservingShelves(songsFilterResp, songItemsFromFilter, hideVideoSongs = hideVideoSongs)
+            collectSearchItemsPreservingShelves(songsFilterResp, songItemsFromFilter, hideVideoSongs = hideVideoSongs, podcastsEnabled = podcastsEnabled)
         }
 
         val distinctAll = all.distinctBy { "${it.kind}_${it.id}_${it.browseId}" }
-        val songPool = (songItemsFromFilter.filter { it.kind == YtMusicItemKind.SONG } +
-            distinctAll.filter { it.kind == YtMusicItemKind.SONG })
-            .mapNotNull { it.resolveAudioOnly(hideVideoSongs) }
+        val songPool = (songItemsFromFilter.filter { it.kind == YtMusicItemKind.SONG && !it.isPodcastEpisode } +
+            distinctAll.filter { it.kind == YtMusicItemKind.SONG && !it.isPodcastEpisode })
+            .mapNotNull { it.resolveAudioOnly(hideVideoSongs, podcastsEnabled) }
             .distinctBy { it.id }
 
         val artists = distinctAll.filter { it.kind == YtMusicItemKind.ARTIST }
         val albums = distinctAll.filter { it.kind == YtMusicItemKind.ALBUM }
         val playlists = distinctAll.filter { it.kind == YtMusicItemKind.PLAYLIST }
+        val podcasts = if (podcastsEnabled) distinctAll.filter { it.isPodcastOrEpisode } else emptyList()
 
         val resolvedTop = when (filter) {
             OnlineSearchFilter.ALL -> {
-                val topFiltered = rawTopCard?.let { card ->
-                    if (card.kind == YtMusicItemKind.SONG) card.resolveAudioOnly(hideVideoSongs) else card
-                }
-                selectObsidianTopMatch("", intent, topFiltered, songPool, artists, albums, playlists)
+                val topFiltered = rawTopCard?.resolveAudioOnly(hideVideoSongs, podcastsEnabled)
+                selectObsidianTopMatch("", intent, topFiltered, songPool, artists, albums, playlists, podcasts = podcasts)
             }
             OnlineSearchFilter.SONGS -> songPool.firstOrNull()
+            OnlineSearchFilter.PODCASTS -> podcasts.firstOrNull()
             else -> null
         }
 
@@ -1652,7 +2009,8 @@ class YtMusicClient @Inject constructor(
             songs = songPool,
             artists = artists,
             albums = albums,
-            playlists = playlists
+            playlists = playlists,
+            podcasts = podcasts
         )
     }
 
@@ -1660,7 +2018,8 @@ class YtMusicClient @Inject constructor(
         root: JSONObject,
         out: MutableList<YtMusicItem>,
         hideVideoSongs: Boolean,
-        outSongShelfIds: MutableSet<String>? = null
+        outSongShelfIds: MutableSet<String>? = null,
+        podcastsEnabled: Boolean = false
     ) {
         fun walk(node: Any?) {
             when (node) {
@@ -1679,6 +2038,7 @@ class YtMusicClient @Inject constructor(
                     if (shelf != null) {
                         val title = extractRunsText(shelf.optJSONObject("title")).trim()
                         if (hideVideoSongs && isVideoOnlyShelfTitle(title)) return
+                        if (!podcastsEnabled && isPodcastShelfTitle(title)) return
                         val isSongShelf = title.contains("song", ignoreCase = true) || title.contains("top", ignoreCase = true)
                         val contents = shelf.optJSONArray("contents")
                         if (contents != null) {
@@ -1686,16 +2046,20 @@ class YtMusicClient @Inject constructor(
                                 val el = contents.optJSONObject(i) ?: continue
                                 el.optJSONObject("musicResponsiveListItemRenderer")
                                     ?.let(::parseResponsiveItem)
-                                    ?.resolveAudioOnly(hideVideoSongs)
+                                    ?.resolveAudioOnly(hideVideoSongs, podcastsEnabled)
                                     ?.let { item ->
                                         out.add(item)
-                                        if (isSongShelf && item.kind == YtMusicItemKind.SONG) {
+                                        if (isSongShelf && item.kind == YtMusicItemKind.SONG && !item.isPodcastEpisode) {
                                             outSongShelfIds?.add(item.id)
                                         }
                                     }
                                 el.optJSONObject("musicTwoRowItemRenderer")
                                     ?.let(::parseTwoRow)
-                                    ?.resolveAudioOnly(hideVideoSongs)
+                                    ?.resolveAudioOnly(hideVideoSongs, podcastsEnabled)
+                                    ?.let(out::add)
+                                el.optJSONObject("musicMultiRowListItemRenderer")
+                                    ?.let { parseMultiRowItem(it) }
+                                    ?.resolveAudioOnly(hideVideoSongs, podcastsEnabled)
                                     ?.let(out::add)
                             }
                         }
@@ -1709,17 +2073,22 @@ class YtMusicClient @Inject constructor(
                                 ?.optJSONObject("title")
                         ).trim()
                         if (hideVideoSongs && isVideoOnlyShelfTitle(title)) return
+                        if (!podcastsEnabled && isPodcastShelfTitle(title)) return
                         val contents = carousel.optJSONArray("contents")
                         if (contents != null) {
                             for (i in 0 until contents.length()) {
                                 val el = contents.optJSONObject(i) ?: continue
                                 el.optJSONObject("musicTwoRowItemRenderer")
                                     ?.let(::parseTwoRow)
-                                    ?.resolveAudioOnly(hideVideoSongs)
+                                    ?.resolveAudioOnly(hideVideoSongs, podcastsEnabled)
                                     ?.let(out::add)
                                 el.optJSONObject("musicResponsiveListItemRenderer")
                                     ?.let(::parseResponsiveItem)
-                                    ?.resolveAudioOnly(hideVideoSongs)
+                                    ?.resolveAudioOnly(hideVideoSongs, podcastsEnabled)
+                                    ?.let(out::add)
+                                el.optJSONObject("musicMultiRowListItemRenderer")
+                                    ?.let { parseMultiRowItem(it) }
+                                    ?.resolveAudioOnly(hideVideoSongs, podcastsEnabled)
                                     ?.let(out::add)
                             }
                         }
@@ -1727,11 +2096,15 @@ class YtMusicClient @Inject constructor(
                     }
                     node.optJSONObject("musicResponsiveListItemRenderer")
                         ?.let(::parseResponsiveItem)
-                        ?.resolveAudioOnly(hideVideoSongs)
+                        ?.resolveAudioOnly(hideVideoSongs, podcastsEnabled)
                         ?.let(out::add)
                     node.optJSONObject("musicTwoRowItemRenderer")
                         ?.let(::parseTwoRow)
-                        ?.resolveAudioOnly(hideVideoSongs)
+                        ?.resolveAudioOnly(hideVideoSongs, podcastsEnabled)
+                        ?.let(out::add)
+                    node.optJSONObject("musicMultiRowListItemRenderer")
+                        ?.let { parseMultiRowItem(it) }
+                        ?.resolveAudioOnly(hideVideoSongs, podcastsEnabled)
                         ?.let(out::add)
                     val keys = node.keys()
                     while (keys.hasNext()) walk(node.opt(keys.next()))
@@ -1782,10 +2155,12 @@ class YtMusicClient @Inject constructor(
         val watchId = watch?.optString("videoId").orEmpty()
         val browseId = browse?.optString("browseId").orEmpty()
         val kind = when {
+            browseId.startsWith("MPSP", ignoreCase = true) -> YtMusicItemKind.PODCAST
             browseId.startsWith("UC") -> YtMusicItemKind.ARTIST
             browseId.startsWith("MPRE") -> YtMusicItemKind.ALBUM
             browseId.startsWith("VL") || browseId.startsWith("PL") -> YtMusicItemKind.PLAYLIST
             watchId.isNotBlank() -> YtMusicItemKind.SONG
+            subtitle.contains("Podcast", true) -> YtMusicItemKind.PODCAST
             subtitle.contains("Artist", true) -> YtMusicItemKind.ARTIST
             subtitle.contains("Album", true) || subtitle.contains("Single", true) || subtitle.contains("EP", true) -> YtMusicItemKind.ALBUM
             subtitle.contains("Playlist", true) -> YtMusicItemKind.PLAYLIST
@@ -2081,6 +2456,73 @@ class YtMusicClient @Inject constructor(
         }
     }
 
+    private fun collectMultiRowListItems(
+        node: Any?,
+        out: MutableList<YtMusicItem>,
+        fallbackShowName: String = "",
+        fallbackShowArt: String? = null
+    ) {
+        when (node) {
+            is JSONObject -> {
+                node.optJSONObject("musicMultiRowListItemRenderer")
+                    ?.let { parseMultiRowItem(it, fallbackShowName, fallbackShowArt) }
+                    ?.let(out::add)
+                val keys = node.keys()
+                while (keys.hasNext()) {
+                    collectMultiRowListItems(node.opt(keys.next()), out, fallbackShowName, fallbackShowArt)
+                }
+            }
+            is JSONArray -> for (i in 0 until node.length()) {
+                collectMultiRowListItems(node.opt(i), out, fallbackShowName, fallbackShowArt)
+            }
+        }
+    }
+
+    private fun parseMultiRowItem(
+        r: JSONObject,
+        fallbackShowName: String = "",
+        fallbackShowArt: String? = null
+    ): YtMusicItem? {
+        val title = extractRunsText(r.optJSONObject("title")).trim()
+        if (title.isBlank()) return null
+        val onTap = r.optJSONObject("onTap")
+        val playWatch = r.optJSONObject("overlay")
+            ?.optJSONObject("musicItemThumbnailOverlayRenderer")
+            ?.optJSONObject("content")
+            ?.optJSONObject("musicPlayButtonRenderer")
+            ?.optJSONObject("playNavigationEndpoint")
+            ?.optJSONObject("watchEndpoint")
+        val watch = onTap?.optJSONObject("watchEndpoint") ?: playWatch
+        val videoId = watch?.optString("videoId").orEmpty()
+        if (videoId.isBlank()) return null
+        val thumb = upgradeThumb(
+            bestThumbUrl(r.optJSONObject("thumbnail")?.optJSONObject("musicThumbnailRenderer")?.optJSONObject("thumbnail"))
+                ?: bestThumbUrl(findFirstObjectByKey(r.optJSONObject("thumbnail"), "thumbnail"))
+        ) ?: fallbackShowArt
+        val subtitle = extractRunsText(r.optJSONObject("subtitle")).trim()
+        val durationText = extractRunsText(
+            r.optJSONObject("playbackProgress")
+                ?.optJSONObject("musicPlaybackProgressRenderer")
+                ?.optJSONObject("durationText")
+        ).trim().ifBlank { subtitle }
+        val durSec = parseHumanDurationSec(durationText)
+        val showTitle = extractRunsText(r.optJSONObject("secondTitle")).trim()
+            .ifBlank { fallbackShowName }
+            .ifBlank { "Podcast" }
+        return YtMusicItem(
+            id = videoId,
+            title = title,
+            subtitle = listOf(showTitle, subtitle).filter { it.isNotBlank() }.distinct().joinToString(" • "),
+            artist = showTitle,
+            album = showTitle,
+            artworkUrl = thumb,
+            durationSec = durSec,
+            kind = YtMusicItemKind.SONG,
+            playlistId = watch?.optString("playlistId")?.takeIf { it.isNotBlank() },
+            musicVideoType = MUSIC_VIDEO_TYPE_PODCAST_EPISODE
+        )
+    }
+
     private fun parseTwoRow(r: JSONObject): YtMusicItem? {
         val title = extractRunsText(r.optJSONObject("title")).trim()
         if (title.isBlank()) return null
@@ -2099,10 +2541,12 @@ class YtMusicClient @Inject constructor(
         val browseId = browse?.optString("browseId").orEmpty()
 
         val kind = when {
+            browseId.startsWith("MPSP", ignoreCase = true) -> YtMusicItemKind.PODCAST
             videoId.isNotBlank() -> YtMusicItemKind.SONG
             browseId.startsWith("UC") -> YtMusicItemKind.ARTIST
             browseId.startsWith("MPRE") -> YtMusicItemKind.ALBUM
             browseId.startsWith("VL") || browseId.startsWith("PL") || browseId.startsWith("RD") -> YtMusicItemKind.PLAYLIST
+            subtitle.contains("Podcast", true) -> YtMusicItemKind.PODCAST
             else -> if (subtitle.contains("Artist", true)) YtMusicItemKind.ARTIST
             else if (subtitle.contains("Album", true) || subtitle.contains("Single", true) || subtitle.contains("EP", true)) YtMusicItemKind.ALBUM
             else YtMusicItemKind.PLAYLIST
@@ -2161,7 +2605,8 @@ class YtMusicClient @Inject constructor(
 
         val parts = col1.split(" • ").map { it.trim() }.filter { it.isNotBlank() }
         val kind = when {
-            watchId.isNotBlank() && !browseId.startsWith("MPRE") && !browseId.startsWith("VL") && !browseId.startsWith("UC") -> YtMusicItemKind.SONG
+            browseId.startsWith("MPSP", ignoreCase = true) -> YtMusicItemKind.PODCAST
+            watchId.isNotBlank() && !browseId.startsWith("MPRE") && !browseId.startsWith("VL") && !browseId.startsWith("UC") && !browseId.startsWith("MPSP", ignoreCase = true) -> YtMusicItemKind.SONG
             browseId.startsWith("UC") -> YtMusicItemKind.ARTIST
             browseId.startsWith("MPRE") -> YtMusicItemKind.ALBUM
             browseId.startsWith("VL") || browseId.startsWith("PL") -> YtMusicItemKind.PLAYLIST
@@ -2169,11 +2614,12 @@ class YtMusicClient @Inject constructor(
             else -> return null
         }
 
-        val durSec = parts.lastOrNull()?.takeIf { it.contains(":") }?.let(::parseDurationSec) ?: 0
+        val durSec = parts.lastOrNull()?.let(::parseHumanDurationSec)?.takeIf { it > 0 } ?: 0
         val artist = parts.firstOrNull {
             !it.equals("Song", true) && !it.equals("Video", true) && !it.equals("Album", true) &&
                 !it.equals("Single", true) && !it.equals("EP", true) && !it.equals("Artist", true) &&
-                !it.equals("Playlist", true) && !it.contains(":")
+                !it.equals("Playlist", true) && !it.equals("Podcast", true) && !it.equals("Episode", true) &&
+                !it.contains(":")
         }.orEmpty()
         val album = parts.firstOrNull {
             it != artist && !it.contains(":") && !it.contains("views", true) && !it.contains("plays", true) &&
@@ -2187,7 +2633,6 @@ class YtMusicClient @Inject constructor(
             ?: col0Watch
             ?: r.optJSONObject("navigationEndpoint")?.optJSONObject("watchEndpoint")
         val mvType = if (kind == YtMusicItemKind.SONG) extractMusicVideoType(r) else null
-        if (mvType == "MUSIC_VIDEO_TYPE_PODCAST_EPISODE") return null
         val setVid = r.optJSONObject("playlistItemData")?.optString("playlistSetVideoId")
             ?.trim()?.takeIf { it.isNotBlank() }
         val explicitBadge = r.optJSONArray("badges")?.toString()?.contains("EXPLICIT", ignoreCase = true) == true
@@ -2382,6 +2827,23 @@ class YtMusicClient @Inject constructor(
         return chroma >= 48 && maxC >= 110 && minC <= 200
     }
 
+    internal fun parseHumanDurationSec(text: String): Int {
+        val trimmed = text.trim()
+        if (trimmed.isBlank()) return 0
+        if (trimmed.contains(":")) {
+            val clock = parseDurationSec(trimmed)
+            if (clock > 0) return clock
+        }
+        var total = 0
+        val hr = Regex("""(\d+)\s*(?:hr|hrs|hour|hours|h)\b""", RegexOption.IGNORE_CASE).find(trimmed)?.groupValues?.get(1)?.toIntOrNull()
+        val min = Regex("""(\d+)\s*(?:min|mins|minute|minutes|m)\b""", RegexOption.IGNORE_CASE).find(trimmed)?.groupValues?.get(1)?.toIntOrNull()
+        val sec = Regex("""(\d+)\s*(?:sec|secs|second|seconds|s)\b""", RegexOption.IGNORE_CASE).find(trimmed)?.groupValues?.get(1)?.toIntOrNull()
+        if (hr != null) total += hr * 3600
+        if (min != null) total += min * 60
+        if (sec != null) total += sec
+        return total
+    }
+
     private fun parseDurationSec(text: String): Int {
         val parts = text.trim().split(":").mapNotNull { it.toIntOrNull() }
         return when (parts.size) {
@@ -2519,6 +2981,7 @@ class YtMusicClient @Inject constructor(
 
     companion object {
         const val MUSIC_VIDEO_TYPE_ATV = "MUSIC_VIDEO_TYPE_ATV"
+        const val MUSIC_VIDEO_TYPE_PODCAST_EPISODE = "MUSIC_VIDEO_TYPE_PODCAST_EPISODE"
         private const val VIDEOS_FILTER_PARAMS = "EgWKAQIQAWoKEAkQBRAKEAMQBA%3D%3D"
         private const val DEFAULT_WEB_REMIX_VERSION = "1.20260707.12.00"
         private const val WEB_CLIENT_VERSION = "2.20250101.00.00"
@@ -2542,6 +3005,131 @@ class YtMusicClient @Inject constructor(
                 else -> 1.0
             }
             return (value * mult).toLong().coerceAtLeast(0L)
+        }
+
+        internal fun parseHumanDurationSec(text: String): Int {
+            val trimmed = text.trim()
+            if (trimmed.isBlank()) return 0
+            if (trimmed.contains(":")) {
+                val parts = trimmed.split(":").mapNotNull { it.toIntOrNull() }
+                val clock = when (parts.size) {
+                    2 -> parts[0] * 60 + parts[1]
+                    3 -> parts[0] * 3600 + parts[1] * 60 + parts[2]
+                    else -> 0
+                }
+                if (clock > 0) return clock
+            }
+            var total = 0
+            val hr = Regex("""(\d+)\s*(?:hr|hrs|hour|hours|h)\b""", RegexOption.IGNORE_CASE).find(trimmed)?.groupValues?.get(1)?.toIntOrNull()
+            val min = Regex("""(\d+)\s*(?:min|mins|minute|minutes|m)\b""", RegexOption.IGNORE_CASE).find(trimmed)?.groupValues?.get(1)?.toIntOrNull()
+            val sec = Regex("""(\d+)\s*(?:sec|secs|second|seconds|s)\b""", RegexOption.IGNORE_CASE).find(trimmed)?.groupValues?.get(1)?.toIntOrNull()
+            if (hr != null) total += hr * 3600
+            if (min != null) total += min * 60
+            if (sec != null) total += sec
+            return total
+        }
+
+        internal fun isVideoOnlyShelfTitle(title: String): Boolean {
+            val t = title.trim().lowercase()
+            return t == "videos" ||
+                t == "music videos" ||
+                t.contains("music video") ||
+                t.contains("related video") ||
+                t.contains("recommended video")
+        }
+
+        internal fun isPodcastShelfTitle(title: String): Boolean {
+            val t = title.trim().lowercase()
+            return t == "podcasts" ||
+                t == "podcast" ||
+                t.contains("podcast") ||
+                t.contains("episodes for you") ||
+                t.contains("popular episodes") ||
+                t.contains("shows for you")
+        }
+
+        internal fun filterShelvesStatic(
+            shelves: List<YtMusicHomeShelf>,
+            hideVideoSongs: Boolean,
+            podcastsEnabled: Boolean = false
+        ): List<YtMusicHomeShelf> {
+            return shelves.mapNotNull { shelf ->
+                if (hideVideoSongs && isVideoOnlyShelfTitle(shelf.title)) return@mapNotNull null
+                if (!podcastsEnabled && isPodcastShelfTitle(shelf.title)) return@mapNotNull null
+                val filtered = shelf.items.mapNotNull {
+                    it.resolveAudioOnly(hideVideoSongs = hideVideoSongs, podcastsEnabled = podcastsEnabled)
+                }.distinctBy { "${it.kind}_${it.id}_${it.browseId}" }
+                if (filtered.isEmpty() && shelf.items.isNotEmpty()) null
+                else shelf.copy(items = filtered)
+            }
+        }
+
+        internal fun buildCollaborationEditBody(
+            playlistId: String,
+            enable: Boolean,
+            setPrivacyUnlisted: Boolean = false
+        ): JSONObject {
+            val cleanId = playlistId.trim().removePrefix("VL")
+            val actions = JSONArray()
+            if (enable) {
+                if (setPrivacyUnlisted) {
+                    actions.put(
+                        JSONObject()
+                            .put("action", "ACTION_SET_PLAYLIST_PRIVACY")
+                            .put("playlistPrivacy", "UNLISTED")
+                    )
+                }
+                actions.put(JSONObject().put("action", "ACTION_CREATE_COLLABORATION_INVITE_LINK"))
+            } else {
+                actions.put(
+                    JSONObject()
+                        .put("action", "ACTION_SET_CLOSED_TO_CONTRIBUTIONS")
+                        .put("closedToContributions", true)
+                )
+            }
+            return JSONObject()
+                .put("playlistId", cleanId)
+                .put("actions", actions)
+        }
+
+        internal fun findPrimaryPlaylistShelf(resp: JSONObject): JSONObject? {
+            fun findObj(node: Any?, key: String): JSONObject? {
+                when (node) {
+                    is JSONObject -> {
+                        if (node.has(key)) node.optJSONObject(key)?.let { return it }
+                        val keys = node.keys()
+                        while (keys.hasNext()) findObj(node.opt(keys.next()), key)?.let { return it }
+                    }
+                    is JSONArray -> {
+                        for (i in 0 until node.length()) findObj(node.opt(i), key)?.let { return it }
+                    }
+                }
+                return null
+            }
+            findObj(resp, "musicPlaylistShelfRenderer")?.let { return it }
+            return findObj(resp, "musicShelfRenderer")?.takeUnless { shelf ->
+                val titleRuns = shelf.optJSONObject("title")?.optJSONArray("runs")
+                val st = buildString {
+                    if (titleRuns != null) {
+                        for (i in 0 until titleRuns.length()) {
+                            append(titleRuns.optJSONObject(i)?.optString("text").orEmpty())
+                        }
+                    }
+                }.trim()
+                st.contains("suggest", ignoreCase = true) ||
+                    st.contains("recommend", ignoreCase = true) ||
+                    st.contains("related", ignoreCase = true)
+            }
+        }
+
+        internal fun buildJoinCollaborationBody(playlistId: String, joinToken: String): JSONObject {
+            val cleanId = playlistId.trim().removePrefix("VL")
+            val action = JSONObject()
+                .put("action", "ACTION_JOIN_COLLABORATION")
+                .put("joinCollaborationToken", joinToken.trim())
+            return JSONObject()
+                .put("playlistId", cleanId)
+                .put("actions", JSONArray().put(action))
         }
     }
 }

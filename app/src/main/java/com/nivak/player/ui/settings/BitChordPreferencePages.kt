@@ -1,5 +1,7 @@
 package com.nivak.player.ui.settings
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -14,17 +16,21 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.BluetoothAudio
 import androidx.compose.material.icons.rounded.Call
@@ -44,8 +50,10 @@ import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.LinearScale
 import androidx.compose.material.icons.rounded.PhoneAndroid
+import androidx.compose.material.icons.rounded.Podcasts
 import androidx.compose.material.icons.rounded.RadioButtonChecked
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
+import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.SpeakerGroup
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Star
@@ -84,6 +92,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import com.nivak.player.data.backup.BackupCategory
 import com.nivak.player.domain.model.AppSettings
 import com.nivak.player.domain.model.AudioPipelineTelemetry
 import com.nivak.player.domain.model.AutoMixPerformanceMode
@@ -131,7 +140,8 @@ data class SettingsPreferenceActions(
     val onHideTopPicksChange: (Boolean) -> Unit = {},
     val onHideFindYourMoodChange: (Boolean) -> Unit = {},
     val onHideCategoryChipsChange: (Boolean) -> Unit = {},
-    val onSquareVideoThumbnailsChange: (Boolean) -> Unit = {}
+    val onSquareVideoThumbnailsChange: (Boolean) -> Unit = {},
+    val onPodcastsEnabledChange: (Boolean) -> Unit = {}
 )
 
 @Composable
@@ -677,6 +687,14 @@ internal fun ContentPreferencesSettingsPage(
                     checked = settings.squareVideoThumbnails,
                     onCheckedChange = actions.onSquareVideoThumbnailsChange
                 )
+                HorizontalDivider(color = tokens.divider)
+                PreferenceToggleRow(
+                    icon = Icons.Rounded.Podcasts,
+                    title = "Podcasts",
+                    subtitle = "Enable podcast shows and episodes across home, search, and collections",
+                    checked = settings.podcastsEnabled,
+                    onCheckedChange = actions.onPodcastsEnabledChange
+                )
             }
         }
         item { Spacer(modifier = Modifier.height(140.dp)) }
@@ -996,4 +1014,227 @@ private fun PreferenceNavRow(
         }
         Icon(Icons.Rounded.ChevronRight, null, tint = tokens.textMuted, modifier = Modifier.size(18.dp))
     }
+}
+
+@Composable
+internal fun BackupRestoreSettingsPage(
+    state: BackupRestoreUiState,
+    onCreateBackup: (android.net.Uri, Set<BackupCategory>) -> Unit,
+    onInspectRestoreUri: (android.net.Uri) -> Unit,
+    onConfirmRestore: (Set<BackupCategory>) -> Unit,
+    onDismissPendingRestore: () -> Unit,
+    onDismissStatus: () -> Unit,
+    onBack: () -> Unit
+) {
+    val tokens = NivakThemeTokens.colors
+    var showBackupOptionsDialog by remember { mutableStateOf(false) }
+    var selectedBackupCategories by remember {
+        mutableStateOf(BackupCategory.entries.filter { it.defaultSelected }.toSet())
+    }
+    var selectedRestoreCategories by remember(state.pendingInspection) {
+        mutableStateOf(state.pendingInspection?.availableCategories ?: emptySet())
+    }
+
+    val createCsvLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/csv")
+    ) { uri ->
+        if (uri != null) {
+            onCreateBackup(uri, selectedBackupCategories)
+        }
+    }
+
+    val openCsvLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            onInspectRestoreUri(uri)
+        }
+    }
+
+    PreferenceSubShell(title = "Backup & Restore", onBack = onBack) {
+        if (!state.statusMessage.isNullOrBlank()) {
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(
+                            if (state.isError) Color(0xFFEF4444).copy(alpha = 0.14f)
+                            else tokens.accent.copy(alpha = 0.14f)
+                        )
+                        .border(
+                            0.75.dp,
+                            if (state.isError) Color(0xFFEF4444).copy(alpha = 0.4f) else tokens.accent.copy(alpha = 0.35f),
+                            RoundedCornerShape(16.dp)
+                        )
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = state.statusMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = tokens.textPrimary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (!state.isBusy) {
+                        TextButton(onClick = onDismissStatus) {
+                            Text("OK", color = tokens.accent)
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            PreferenceCardGroup {
+                PreferenceNavRow(
+                    icon = Icons.Rounded.Backup,
+                    title = "Back up to CSV",
+                    subtitle = "Export settings, playlists, liked songs, online library & addons with category toggles",
+                    onClick = { if (!state.isBusy) showBackupOptionsDialog = true }
+                )
+                HorizontalDivider(color = tokens.divider)
+                PreferenceNavRow(
+                    icon = Icons.Rounded.Restore,
+                    title = "Restore from CSV",
+                    subtitle = "Import a Nivak CSV backup or standalone CSV playlist",
+                    onClick = {
+                        if (!state.isBusy) {
+                            openCsvLauncher.launch(arrayOf("text/csv", "text/comma-separated-values", "text/plain", "*/*"))
+                        }
+                    }
+                )
+            }
+        }
+
+        item {
+            Text(
+                text = "For security, private login tokens and cookies (Google, Spotify sp_dc, Discord, Last.fm, and Telegram keys) are never written into backup CSV files.",
+                style = MaterialTheme.typography.bodySmall,
+                color = tokens.textMuted,
+                modifier = Modifier.padding(horizontal = 4.dp)
+            )
+        }
+        item { Spacer(modifier = Modifier.height(140.dp)) }
+    }
+
+    if (showBackupOptionsDialog) {
+        BackupCategorySelectionDialog(
+            title = "Back up data to CSV",
+            subtitle = "Choose which app data to include in the CSV file:",
+            confirmLabel = "Create CSV",
+            categories = BackupCategory.entries,
+            selected = selectedBackupCategories,
+            counts = emptyMap(),
+            onToggle = { cat, checked ->
+                selectedBackupCategories = if (checked) selectedBackupCategories + cat else selectedBackupCategories - cat
+            },
+            onConfirm = {
+                showBackupOptionsDialog = false
+                val stamp = java.text.SimpleDateFormat("yyyyMMdd_HHmm", java.util.Locale.US).format(java.util.Date())
+                createCsvLauncher.launch("Nivak_Backup_$stamp.csv")
+            },
+            onDismiss = { showBackupOptionsDialog = false }
+        )
+    }
+
+    val pending = state.pendingInspection
+    if (pending != null && state.pendingRestoreUri != null) {
+        val availList = BackupCategory.entries.filter { it in pending.availableCategories }
+        BackupCategorySelectionDialog(
+            title = if (pending.isStandalonePlaylistCsv) "Import CSV Playlist" else "Restore from CSV",
+            subtitle = if (pending.isStandalonePlaylistCsv) {
+                "Found playlist rows in CSV file:"
+            } else {
+                "Choose which sections from this backup to restore:"
+            },
+            confirmLabel = "Restore",
+            categories = availList,
+            selected = selectedRestoreCategories,
+            counts = pending.categoryCounts,
+            onToggle = { cat, checked ->
+                selectedRestoreCategories = if (checked) selectedRestoreCategories + cat else selectedRestoreCategories - cat
+            },
+            onConfirm = {
+                onConfirmRestore(selectedRestoreCategories)
+            },
+            onDismiss = onDismissPendingRestore
+        )
+    }
+}
+
+@Composable
+private fun BackupCategorySelectionDialog(
+    title: String,
+    subtitle: String,
+    confirmLabel: String,
+    categories: List<BackupCategory>,
+    selected: Set<BackupCategory>,
+    counts: Map<BackupCategory, Int>,
+    onToggle: (BackupCategory, Boolean) -> Unit,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val tokens = NivakThemeTokens.colors
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = tokens.dialogBg,
+        title = { Text(title, color = tokens.textPrimary) },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = tokens.textMuted)
+                categories.forEach { cat ->
+                    val checked = cat in selected
+                    val count = counts[cat]
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(if (checked) tokens.selectedRowBg else tokens.surfaceElevated)
+                            .clickable { onToggle(cat, !checked) }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (count != null) "${cat.title} ($count)" else cat.title,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = tokens.textPrimary
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = cat.subtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = tokens.textMuted
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        NivakSwitch(
+                            checked = checked,
+                            onCheckedChange = { onToggle(cat, it) }
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onConfirm,
+                enabled = selected.isNotEmpty()
+            ) {
+                Text(confirmLabel)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = tokens.textSecondary)
+            }
+        }
+    )
 }

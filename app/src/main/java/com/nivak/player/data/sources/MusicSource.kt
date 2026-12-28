@@ -16,7 +16,8 @@ interface MusicSource {
     suspend fun search(
         query: String,
         filter: OnlineSearchFilter = OnlineSearchFilter.ALL,
-        hideVideoSongs: Boolean = false
+        hideVideoSongs: Boolean = false,
+        podcastsEnabled: Boolean = false
     ): Result<MusicSearchResult>
 
     suspend fun getTrackDetails(trackId: String): Result<MusicTrackDetails>
@@ -42,7 +43,8 @@ data class MusicSearchResult(
     val songs: List<YtMusicItem> = emptyList(),
     val artists: List<YtMusicItem> = emptyList(),
     val albums: List<YtMusicItem> = emptyList(),
-    val playlists: List<YtMusicItem> = emptyList()
+    val playlists: List<YtMusicItem> = emptyList(),
+    val podcasts: List<YtMusicItem> = emptyList()
 )
 
 data class ResolvedAudioStream(

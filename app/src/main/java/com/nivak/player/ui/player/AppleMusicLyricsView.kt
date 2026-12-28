@@ -30,7 +30,8 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -48,14 +49,18 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -108,7 +113,7 @@ internal fun AppleMusicLyricsStage(
     lines: List<LyricLine>,
     listState: LazyListState,
     activeSourceIndex: Int,
-    positionMs: Long,
+    positionMsProvider: () -> Long,
     isUserBrowsing: Boolean,
     blurUnfocused: Boolean,
     reducedEffects: Boolean,
@@ -118,9 +123,14 @@ internal fun AppleMusicLyricsStage(
     isDark: Boolean,
     viewportHeightPx: Float,
     isCompactHeight: Boolean,
+    picking: Boolean = false,
+    pickedIndices: Set<Int> = emptySet(),
+    onLongPressLine: (Int) -> Unit = {},
+    onTogglePickLine: (Int) -> Unit = {},
     onSeekTo: (Long) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val latestPosProvider by rememberUpdatedState(positionMsProvider)
     val displayItems = remember(lines) {
         val gaps = TtmlParser.findInstrumentalGaps(lines)
         val gapsByBefore = gaps.groupBy { it.insertBeforeIndex }
@@ -137,8 +147,13 @@ internal fun AppleMusicLyricsStage(
         built
     }
 
-    val activeGapIdx = displayItems.indexOfFirst { item ->
-        item is AmDisplayItem.Gap && positionMs >= item.startMs && positionMs < (item.endMs - 250L)
+    val activeGapIdx by remember(displayItems) {
+        derivedStateOf {
+            val pos = latestPosProvider()
+            displayItems.indexOfFirst { item ->
+                item is AmDisplayItem.Gap && pos >= item.startMs && pos < (item.endMs - 250L)
+            }
+        }
     }
     val activeLineDisplayIdx = if (activeSourceIndex >= 0) {
         displayItems.indexOfFirst { it is AmDisplayItem.Line && it.sourceIndex == activeSourceIndex }
@@ -151,8 +166,8 @@ internal fun AppleMusicLyricsStage(
 
     // Spring-focused auto-scroll: anchors active line at ~20% from viewport top (matches am-lyrics)
     val focusOffsetPx = -(viewportHeightPx * 0.20f).toInt()
-    LaunchedEffect(activeDisplayIdx, isUserBrowsing) {
-        if (activeDisplayIdx >= 0 && !isUserBrowsing) {
+    LaunchedEffect(activeDisplayIdx, isUserBrowsing, picking) {
+        if (activeDisplayIdx >= 0 && !isUserBrowsing && !picking) {
             listState.animateScrollToItem(
                 index = activeDisplayIdx,
                 scrollOffset = focusOffsetPx
@@ -188,7 +203,7 @@ internal fun AppleMusicLyricsStage(
         ) { dIdx, item ->
             when (item) {
                 is AmDisplayItem.Gap -> {
-                    val isGapActive = positionMs >= item.startMs && positionMs < (item.endMs - 250L)
+                    val isGapActive = dIdx == activeGapIdx
                     AnimatedVisibility(
                         visible = isGapActive,
                         enter = expandVertically(tween(520)) + fadeIn(tween(650)),
@@ -206,6 +221,7 @@ internal fun AppleMusicLyricsStage(
 
                 is AmDisplayItem.Line -> {
                     val line = item.line
+                    val isPicked = item.sourceIndex in pickedIndices
                     val isActive = dIdx == activeDisplayIdx
                     val isPast = activeDisplayIdx >= 0 && dIdx < activeDisplayIdx
                     val distance = if (activeDisplayIdx >= 0) abs(dIdx - activeDisplayIdx) else dIdx.coerceAtMost(4)
@@ -226,7 +242,7 @@ internal fun AppleMusicLyricsStage(
                     // Distance blur curve matching am-lyrics (--am-lyrics-blur-past / future-1..3)
                     val blurDp by animateDpAsState(
                         targetValue = when {
-                            reducedEffects || !blurUnfocused || isActive || isUserBrowsing -> 0.dp
+                            reducedEffects || !blurUnfocused || isActive || isUserBrowsing || picking -> 0.dp
                             isPast -> 2.4.dp
                             distance == 1 -> 1.6.dp
                             distance == 2 -> 2.6.dp
@@ -246,6 +262,8 @@ internal fun AppleMusicLyricsStage(
                     )
                     val lineAlpha by animateFloatAsState(
                         targetValue = when {
+                            isPicked -> 1f
+                            picking -> 0.56f
                             isActive -> 1f
                             isUserBrowsing -> 0.78f
                             isPast -> 0.35f
@@ -269,9 +287,11 @@ internal fun AppleMusicLyricsStage(
                         leadTokens = effectiveLeadTokens,
                         isActive = isActive,
                         isPast = isPast,
+                        picking = picking,
+                        isPicked = isPicked,
                         lineScale = lineScale,
                         lineAlpha = lineAlpha,
-                        positionMs = positionMs,
+                        positionMsProvider = latestPosProvider,
                         lineEndMs = nextStartMs,
                         inkColor = inkColor,
                         glowColor = glowColor,
@@ -280,7 +300,10 @@ internal fun AppleMusicLyricsStage(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(sideStaggerPad),
-                        onClick = { onSeekTo(line.timestampMs) }
+                        onClick = {
+                            if (picking) onTogglePickLine(item.sourceIndex) else onSeekTo(line.timestampMs)
+                        },
+                        onLongClick = { onLongPressLine(item.sourceIndex) }
                     )
                 }
             }
@@ -294,15 +317,18 @@ private fun AppleMusicLyricRow(
     leadTokens: List<LyricWord>,
     isActive: Boolean,
     isPast: Boolean,
+    picking: Boolean = false,
+    isPicked: Boolean = false,
     lineScale: Float,
     lineAlpha: Float,
-    positionMs: Long,
+    positionMsProvider: () -> Long,
     lineEndMs: Long,
     inkColor: Color,
     glowColor: Color,
     isDark: Boolean,
     blurModifier: Modifier,
     onClick: () -> Unit,
+    onLongClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val horizAlign = when (line.alignment) {
@@ -326,6 +352,12 @@ private fun AppleMusicLyricRow(
         LyricAlignment.RIGHT -> TransformOrigin(1f, 0.5f)
     }
 
+    val rowBg = when {
+        isPicked -> inkColor.copy(alpha = 0.17f)
+        picking -> inkColor.copy(alpha = 0.05f)
+        else -> Color.Transparent
+    }
+
     Column(
         modifier = modifier
             .then(blurModifier)
@@ -335,17 +367,21 @@ private fun AppleMusicLyricRow(
                 alpha = lineAlpha
                 this.transformOrigin = transformOrigin
             }
-            .clickable(
+            .clip(RoundedCornerShape(14.dp))
+            .background(rowBg)
+            .combinedClickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
+                onLongClick = onLongClick,
                 onClick = onClick
-            ),
+            )
+            .then(if (picking) Modifier.padding(horizontal = 10.dp, vertical = 6.dp) else Modifier),
         horizontalAlignment = horizAlign
     ) {
-        if (isActive && leadTokens.isNotEmpty()) {
+        if (isActive && leadTokens.isNotEmpty() && !picking) {
             AmWordOrSyllableWipeLine(
                 tokens = leadTokens,
-                positionMs = positionMs,
+                positionMsProvider = positionMsProvider,
                 lineEndMs = lineEndMs,
                 inkColor = inkColor,
                 glowColor = glowColor,
@@ -354,7 +390,8 @@ private fun AppleMusicLyricRow(
                 lineHeight = 38.sp,
                 alignment = line.alignment,
                 flowHoriz = flowHoriz,
-                onClick = onClick
+                onClick = onClick,
+                onLongClick = onLongClick
             )
         } else {
             Text(
@@ -388,7 +425,11 @@ private fun AppleMusicLyricRow(
             val bgWords = line.backgroundWords
             val bgStart = bgWords.firstOrNull()?.startMs ?: line.timestampMs
             val bgEnd = bgWords.lastOrNull()?.endMs ?: lineEndMs
-            val isBgSinging = positionMs in (bgStart - 150L)..(bgEnd + 350L)
+            val isBgSinging by remember(isActive, bgStart, bgEnd) {
+                derivedStateOf {
+                    if (!isActive) false else positionMsProvider() in (bgStart - 150L)..(bgEnd + 350L)
+                }
+            }
             val bgScale by animateFloatAsState(
                 targetValue = if (isActive && isBgSinging) 1.0f else 0.92f,
                 animationSpec = spring(dampingRatio = 0.85f, stiffness = 260f),
@@ -421,7 +462,7 @@ private fun AppleMusicLyricRow(
                 if (bgWords.isNotEmpty() && (isActive || isBgSinging)) {
                     AmWordOrSyllableWipeLine(
                         tokens = bgWords,
-                        positionMs = positionMs,
+                        positionMsProvider = positionMsProvider,
                         lineEndMs = bgEnd,
                         inkColor = inkColor.copy(alpha = 0.92f),
                         glowColor = glowColor,
@@ -469,7 +510,7 @@ private fun AppleMusicLyricRow(
 @Composable
 private fun AmWordOrSyllableWipeLine(
     tokens: List<LyricWord>,
-    positionMs: Long,
+    positionMsProvider: () -> Long,
     lineEndMs: Long,
     inkColor: Color,
     glowColor: Color,
@@ -478,7 +519,8 @@ private fun AmWordOrSyllableWipeLine(
     lineHeight: TextUnit,
     alignment: LyricAlignment,
     flowHoriz: Arrangement.Horizontal,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null
 ) {
     val hasComplex = remember(tokens) {
         tokens.any { containsComplexScript(it.text) }
@@ -495,7 +537,7 @@ private fun AmWordOrSyllableWipeLine(
     if (hasComplex) {
         IntactLineWordWipe(
             words = tokens,
-            positionMs = positionMs,
+            positionMsProvider = positionMsProvider,
             textStyle = baseStyle.copy(letterSpacing = 0.sp),
             inkColor = inkColor,
             glowColor = glowColor,
@@ -503,10 +545,13 @@ private fun AmWordOrSyllableWipeLine(
             centered = alignment == LyricAlignment.CENTER,
             kineticPop = false,
             onClick = onClick,
+            onLongClick = onLongClick,
             modifier = Modifier.fillMaxWidth()
         )
         return
     }
+
+    val positionMs = positionMsProvider()
 
     // Group syllable tokens belonging to the same word (consecutive isPart == true) so words never break apart
     val wordGroups = remember(tokens) {
@@ -529,9 +574,10 @@ private fun AmWordOrSyllableWipeLine(
     FlowRow(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(
+            .combinedClickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
+                onLongClick = onLongClick,
                 onClick = onClick
             )
             .padding(vertical = 2.dp),

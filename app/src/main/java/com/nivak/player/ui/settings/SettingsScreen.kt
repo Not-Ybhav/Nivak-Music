@@ -46,6 +46,7 @@ import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.Animation
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.BlurCircular
 import androidx.compose.material.icons.rounded.BlurOn
 import androidx.compose.material.icons.rounded.CellTower
@@ -185,8 +186,12 @@ private enum class SettingsPage {
     LOCAL_MUSIC,
     SPOTIFY_CANVAS,
     STREAMING,
+    INTEGRATIONS,
+    DISCORD_RPC,
+    LASTFM,
     ADDONS,
     EQUALIZER,
+    BACKUP_RESTORE,
     APP_UPDATE,
     ANNOUNCEMENTS,
     ABOUT
@@ -286,6 +291,14 @@ fun SettingsScreen(
     activeRouteLabel: String = "Phone speaker",
     floatOutputConfigured: Boolean = false,
     preferenceActions: SettingsPreferenceActions = SettingsPreferenceActions(),
+    integrationsState: IntegrationsUiState = IntegrationsUiState(),
+    integrationsActions: IntegrationsActions = IntegrationsActions(),
+    backupRestoreState: BackupRestoreUiState = BackupRestoreUiState(),
+    onCreateCsvBackup: (android.net.Uri, Set<com.nivak.player.data.backup.BackupCategory>) -> Unit = { _, _ -> },
+    onInspectRestoreCsvUri: (android.net.Uri) -> Unit = {},
+    onConfirmRestoreCsv: (Set<com.nivak.player.data.backup.BackupCategory>) -> Unit = {},
+    onDismissPendingRestore: () -> Unit = {},
+    onDismissBackupStatus: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val tokens = NivakThemeTokens.colors
@@ -313,6 +326,7 @@ fun SettingsScreen(
             SettingsPage.EQUALIZER -> SettingsPage.PLAYBACK
             SettingsPage.AUTOMIX_PERFORMANCE -> SettingsPage.PLAYBACK
             SettingsPage.SPOTIFY_CANVAS -> SettingsPage.APPEARANCE
+            SettingsPage.DISCORD_RPC, SettingsPage.LASTFM -> SettingsPage.INTEGRATIONS
             else -> SettingsPage.MAIN
         }
     }
@@ -468,6 +482,8 @@ fun SettingsScreen(
                         item { FlatNavRow("Content Preferences") { page = SettingsPage.CONTENT_PREFERENCES } }
                         item { SubtleDivider() }
                         item { FlatNavRow("Streaming") { page = SettingsPage.STREAMING } }
+                        item { SubtleDivider() }
+                        item { FlatNavRow("Integrations") { page = SettingsPage.INTEGRATIONS } }
                         if (addonsPageContent != null) {
                             item { SubtleDivider() }
                             item { FlatNavRow("Sources & Addons") { page = SettingsPage.ADDONS } }
@@ -507,6 +523,15 @@ fun SettingsScreen(
                                 title = "Clear Lyrics Cache",
                                 subtitle = "Remove saved offline word-synced lyrics",
                                 onClick = onClearLyricsCache
+                            )
+                        }
+                        item { SubtleDivider() }
+                        item {
+                            IconSettingRow(
+                                icon = Icons.Rounded.Backup,
+                                title = "Backup & Restore",
+                                subtitle = "Export or restore settings, playlists, likes & addons via CSV",
+                                onClick = { page = SettingsPage.BACKUP_RESTORE }
                             )
                         }
 
@@ -971,6 +996,18 @@ fun SettingsScreen(
                     )
                 }
 
+                SettingsPage.BACKUP_RESTORE -> {
+                    BackupRestoreSettingsPage(
+                        state = backupRestoreState,
+                        onCreateBackup = onCreateCsvBackup,
+                        onInspectRestoreUri = onInspectRestoreCsvUri,
+                        onConfirmRestore = onConfirmRestoreCsv,
+                        onDismissPendingRestore = onDismissPendingRestore,
+                        onDismissStatus = onDismissBackupStatus,
+                        onBack = { page = SettingsPage.MAIN }
+                    )
+                }
+
                 SettingsPage.ABOUT -> {
                     AboutNivakSubPage(
                         versionName = updateUiState.currentVersionName,
@@ -1088,6 +1125,35 @@ fun SettingsScreen(
 
                 SettingsPage.ADDONS -> {
                     addonsPageContent?.invoke { page = SettingsPage.MAIN }
+                }
+
+                SettingsPage.INTEGRATIONS -> {
+                    IntegrationsHubPage(
+                        settings = settings,
+                        state = integrationsState,
+                        actions = integrationsActions,
+                        onOpenDiscord = { page = SettingsPage.DISCORD_RPC },
+                        onOpenLastfm = { page = SettingsPage.LASTFM },
+                        onBack = { page = SettingsPage.MAIN }
+                    )
+                }
+
+                SettingsPage.DISCORD_RPC -> {
+                    DiscordSettingsPage(
+                        settings = settings,
+                        state = integrationsState,
+                        actions = integrationsActions,
+                        onBack = { page = SettingsPage.INTEGRATIONS }
+                    )
+                }
+
+                SettingsPage.LASTFM -> {
+                    LastFmSettingsPage(
+                        settings = settings,
+                        state = integrationsState,
+                        actions = integrationsActions,
+                        onBack = { page = SettingsPage.INTEGRATIONS }
+                    )
                 }
             }
         }

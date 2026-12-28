@@ -5,6 +5,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
@@ -26,7 +27,9 @@ import com.nivak.player.domain.model.PlayerThemeStyle
 import com.nivak.player.domain.model.ProgressBarStyle
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import org.json.JSONArray
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -52,6 +55,7 @@ class SettingsDataStore @Inject constructor(
         val SPOTIFY_CANVAS_DISABLED = booleanPreferencesKey("spotify_canvas_disabled")
         val SPOTIFY_CANVAS_PRIORITIZE = booleanPreferencesKey("spotify_canvas_prioritize")
         val SPOTIFY_CANVAS_AUTO_HIDE = booleanPreferencesKey("spotify_canvas_auto_hide_controls")
+        val LYRICS_SHARE_SHOW_LOGO = booleanPreferencesKey("lyrics_share_show_logo")
         val DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color")
         val REDUCED_EFFECTS = booleanPreferencesKey("reduced_effects")
         val LINEAR_PROGRESS = booleanPreferencesKey("linear_progress")
@@ -124,9 +128,33 @@ class SettingsDataStore @Inject constructor(
         val HIDE_FIND_YOUR_MOOD = booleanPreferencesKey("hide_find_your_mood")
         val HIDE_CATEGORY_CHIPS = booleanPreferencesKey("hide_category_chips")
         val SQUARE_VIDEO_THUMBNAILS = booleanPreferencesKey("square_video_thumbnails")
+        val PODCASTS_ENABLED = booleanPreferencesKey("podcasts_enabled")
         val READ_ANNOUNCEMENT_IDS = stringSetPreferencesKey("read_announcement_ids")
         val NOTIFIED_ANNOUNCEMENT_IDS = stringSetPreferencesKey("notified_announcement_ids")
         val NOTIFIED_RELEASE_TAG = stringPreferencesKey("notified_release_tag")
+        val LASTFM_ENABLED = booleanPreferencesKey("lastfm_enabled")
+        val LASTFM_USERNAME = stringPreferencesKey("lastfm_username")
+        val LASTFM_SCROBBLE_ENABLED = booleanPreferencesKey("lastfm_scrobble_enabled")
+        val LASTFM_NOW_PLAYING_ENABLED = booleanPreferencesKey("lastfm_now_playing_enabled")
+        val LASTFM_PRIMARY_ARTIST_ONLY = booleanPreferencesKey("lastfm_primary_artist_only")
+        val SCROBBLE_MIN_DURATION_SEC = intPreferencesKey("scrobble_min_duration_sec")
+        val SCROBBLE_DELAY_PERCENT = floatPreferencesKey("scrobble_delay_percent")
+        val SCROBBLE_DELAY_SECONDS = intPreferencesKey("scrobble_delay_seconds")
+        val LASTFM_ENDPOINT = stringPreferencesKey("lastfm_endpoint")
+        val DISCORD_RPC_ENABLED = booleanPreferencesKey("discord_rpc_enabled")
+        val DISCORD_USERNAME = stringPreferencesKey("discord_username")
+        val DISCORD_DISPLAY_NAME = stringPreferencesKey("discord_display_name")
+        val DISCORD_AVATAR_URL = stringPreferencesKey("discord_avatar_url")
+        val DISCORD_USE_DETAILS = booleanPreferencesKey("discord_use_details")
+        val DISCORD_SHOW_AUDIO_QUALITY = booleanPreferencesKey("discord_show_audio_quality")
+        val DISCORD_ADVANCED_MODE = booleanPreferencesKey("discord_advanced_mode")
+        val DISCORD_STATUS = stringPreferencesKey("discord_status")
+        val DISCORD_ACTIVITY_TYPE = intPreferencesKey("discord_activity_type")
+        val DISCORD_ACTIVITY_NAME = stringPreferencesKey("discord_activity_name")
+        val DISCORD_BUTTON_1_TEXT = stringPreferencesKey("discord_button_1_text")
+        val DISCORD_BUTTON_1_VISIBLE = booleanPreferencesKey("discord_button_1_visible")
+        val DISCORD_BUTTON_2_TEXT = stringPreferencesKey("discord_button_2_text")
+        val DISCORD_BUTTON_2_VISIBLE = booleanPreferencesKey("discord_button_2_visible")
     }
 
     val settings: Flow<AppSettings> = context.settingsDataStore.data.map { prefs ->
@@ -196,6 +224,7 @@ class SettingsDataStore @Inject constructor(
             spotifyCanvasDisabled = prefs[Keys.SPOTIFY_CANVAS_DISABLED] ?: true,
             spotifyCanvasPrioritize = prefs[Keys.SPOTIFY_CANVAS_PRIORITIZE] ?: false,
             spotifyCanvasAutoHideControls = prefs[Keys.SPOTIFY_CANVAS_AUTO_HIDE] ?: true,
+            lyricsShareShowLogo = prefs[Keys.LYRICS_SHARE_SHOW_LOGO] ?: true,
             dynamicColor = prefs[Keys.DYNAMIC_COLOR] ?: false,
             reducedEffects = prefs[Keys.REDUCED_EFFECTS] ?: false,
             linearProgressBar = progressBarStyle == ProgressBarStyle.LINEAR,
@@ -277,7 +306,31 @@ class SettingsDataStore @Inject constructor(
             hideTopPicks = prefs[Keys.HIDE_TOP_PICKS] ?: false,
             hideFindYourMood = prefs[Keys.HIDE_FIND_YOUR_MOOD] ?: false,
             hideCategoryChips = prefs[Keys.HIDE_CATEGORY_CHIPS] ?: false,
-            squareVideoThumbnails = prefs[Keys.SQUARE_VIDEO_THUMBNAILS] ?: false
+            squareVideoThumbnails = prefs[Keys.SQUARE_VIDEO_THUMBNAILS] ?: false,
+            podcastsEnabled = prefs[Keys.PODCASTS_ENABLED] ?: false,
+            lastfmEnabled = prefs[Keys.LASTFM_ENABLED] ?: false,
+            lastfmUsername = prefs[Keys.LASTFM_USERNAME] ?: "",
+            lastfmScrobbleEnabled = prefs[Keys.LASTFM_SCROBBLE_ENABLED] ?: true,
+            lastfmNowPlayingEnabled = prefs[Keys.LASTFM_NOW_PLAYING_ENABLED] ?: true,
+            lastfmPrimaryArtistOnly = prefs[Keys.LASTFM_PRIMARY_ARTIST_ONLY] ?: false,
+            scrobbleMinDurationSec = (prefs[Keys.SCROBBLE_MIN_DURATION_SEC] ?: 30).coerceIn(15, 120),
+            scrobbleDelayPercent = (prefs[Keys.SCROBBLE_DELAY_PERCENT] ?: 0.5f).coerceIn(0.1f, 1.0f),
+            scrobbleDelaySeconds = (prefs[Keys.SCROBBLE_DELAY_SECONDS] ?: 180).coerceIn(30, 300),
+            lastfmEndpoint = prefs[Keys.LASTFM_ENDPOINT] ?: "https://ws.audioscrobbler.com/2.0/",
+            discordRpcEnabled = prefs[Keys.DISCORD_RPC_ENABLED] ?: false,
+            discordUsername = prefs[Keys.DISCORD_USERNAME] ?: "",
+            discordDisplayName = prefs[Keys.DISCORD_DISPLAY_NAME] ?: "",
+            discordAvatarUrl = prefs[Keys.DISCORD_AVATAR_URL] ?: "",
+            discordUseDetails = prefs[Keys.DISCORD_USE_DETAILS] ?: true,
+            discordShowAudioQuality = prefs[Keys.DISCORD_SHOW_AUDIO_QUALITY] ?: true,
+            discordAdvancedMode = prefs[Keys.DISCORD_ADVANCED_MODE] ?: false,
+            discordStatus = prefs[Keys.DISCORD_STATUS] ?: "online",
+            discordActivityType = prefs[Keys.DISCORD_ACTIVITY_TYPE] ?: 2,
+            discordActivityName = prefs[Keys.DISCORD_ACTIVITY_NAME] ?: "Music",
+            discordButton1Text = prefs[Keys.DISCORD_BUTTON_1_TEXT] ?: "Listen on YouTube Music",
+            discordButton1Visible = prefs[Keys.DISCORD_BUTTON_1_VISIBLE] ?: true,
+            discordButton2Text = prefs[Keys.DISCORD_BUTTON_2_TEXT] ?: "Visit Nivak",
+            discordButton2Visible = prefs[Keys.DISCORD_BUTTON_2_VISIBLE] ?: true
         )
     }
 
@@ -343,6 +396,10 @@ class SettingsDataStore @Inject constructor(
 
     suspend fun setSpotifyCanvasAutoHideControls(enabled: Boolean) {
         context.settingsDataStore.edit { prefs -> prefs[Keys.SPOTIFY_CANVAS_AUTO_HIDE] = enabled }
+    }
+
+    suspend fun setLyricsShareShowLogo(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs -> prefs[Keys.LYRICS_SHARE_SHOW_LOGO] = enabled }
     }
 
     suspend fun setMusicChangeTransition(transition: MusicChangeTransition) {
@@ -683,6 +740,10 @@ class SettingsDataStore @Inject constructor(
         context.settingsDataStore.edit { prefs -> prefs[Keys.SQUARE_VIDEO_THUMBNAILS] = enabled }
     }
 
+    suspend fun setPodcastsEnabled(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs -> prefs[Keys.PODCASTS_ENABLED] = enabled }
+    }
+
     val readAnnouncementIds: Flow<Set<String>> = context.settingsDataStore.data.map { prefs ->
         prefs[Keys.READ_ANNOUNCEMENT_IDS] ?: emptySet()
     }
@@ -724,5 +785,190 @@ class SettingsDataStore @Inject constructor(
         context.settingsDataStore.edit { prefs ->
             prefs[Keys.NOTIFIED_RELEASE_TAG] = tag
         }
+    }
+
+    suspend fun setLastfmEnabled(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.LASTFM_ENABLED] = enabled }
+    }
+
+    suspend fun setLastfmUsername(username: String) {
+        context.settingsDataStore.edit { it[Keys.LASTFM_USERNAME] = username.trim() }
+    }
+
+    suspend fun setLastfmScrobbleEnabled(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.LASTFM_SCROBBLE_ENABLED] = enabled }
+    }
+
+    suspend fun setLastfmNowPlayingEnabled(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.LASTFM_NOW_PLAYING_ENABLED] = enabled }
+    }
+
+    suspend fun setLastfmPrimaryArtistOnly(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.LASTFM_PRIMARY_ARTIST_ONLY] = enabled }
+    }
+
+    suspend fun setScrobbleMinDurationSec(seconds: Int) {
+        context.settingsDataStore.edit { it[Keys.SCROBBLE_MIN_DURATION_SEC] = seconds.coerceIn(15, 120) }
+    }
+
+    suspend fun setScrobbleDelayPercent(percent: Float) {
+        context.settingsDataStore.edit { it[Keys.SCROBBLE_DELAY_PERCENT] = percent.coerceIn(0.1f, 1.0f) }
+    }
+
+    suspend fun setScrobbleDelaySeconds(seconds: Int) {
+        context.settingsDataStore.edit { it[Keys.SCROBBLE_DELAY_SECONDS] = seconds.coerceIn(30, 300) }
+    }
+
+    suspend fun setLastfmEndpoint(endpoint: String) {
+        context.settingsDataStore.edit { it[Keys.LASTFM_ENDPOINT] = endpoint.trim() }
+    }
+
+    suspend fun setDiscordRpcEnabled(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.DISCORD_RPC_ENABLED] = enabled }
+    }
+
+    suspend fun setDiscordAccountInfo(username: String, displayName: String, avatarUrl: String) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.DISCORD_USERNAME] = username.trim()
+            prefs[Keys.DISCORD_DISPLAY_NAME] = displayName.trim()
+            prefs[Keys.DISCORD_AVATAR_URL] = avatarUrl.trim()
+        }
+    }
+
+    suspend fun setDiscordUseDetails(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.DISCORD_USE_DETAILS] = enabled }
+    }
+
+    suspend fun setDiscordShowAudioQuality(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.DISCORD_SHOW_AUDIO_QUALITY] = enabled }
+    }
+
+    suspend fun setDiscordAdvancedMode(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.DISCORD_ADVANCED_MODE] = enabled }
+    }
+
+    suspend fun setDiscordStatus(status: String) {
+        context.settingsDataStore.edit { it[Keys.DISCORD_STATUS] = status.trim().ifBlank { "online" } }
+    }
+
+    suspend fun setDiscordActivityType(type: Int) {
+        context.settingsDataStore.edit { it[Keys.DISCORD_ACTIVITY_TYPE] = type }
+    }
+
+    suspend fun setDiscordActivityName(name: String) {
+        context.settingsDataStore.edit { it[Keys.DISCORD_ACTIVITY_NAME] = name.trim() }
+    }
+
+    suspend fun setDiscordButton1Text(text: String) {
+        context.settingsDataStore.edit { it[Keys.DISCORD_BUTTON_1_TEXT] = text.trim() }
+    }
+
+    suspend fun setDiscordButton1Visible(visible: Boolean) {
+        context.settingsDataStore.edit { it[Keys.DISCORD_BUTTON_1_VISIBLE] = visible }
+    }
+
+    suspend fun setDiscordButton2Text(text: String) {
+        context.settingsDataStore.edit { it[Keys.DISCORD_BUTTON_2_TEXT] = text.trim() }
+    }
+
+    suspend fun setDiscordButton2Visible(visible: Boolean) {
+        context.settingsDataStore.edit { it[Keys.DISCORD_BUTTON_2_VISIBLE] = visible }
+    }
+
+    data class ExportedPrefEntry(
+        val key: String,
+        val type: String,
+        val value: String
+    )
+
+    private val excludedSecretKeys: Set<String> = setOf(
+        Keys.TG_API_ID.name,
+        Keys.TG_API_HASH.name,
+        Keys.TG_PHONE.name,
+        Keys.TG_BOT_TOKEN.name,
+        Keys.LASTFM_USERNAME.name,
+        Keys.DISCORD_USERNAME.name,
+        Keys.DISCORD_DISPLAY_NAME.name,
+        Keys.DISCORD_AVATAR_URL.name
+    )
+
+    private val addonPreferenceKeyNames: Set<String> = setOf(
+        Keys.ADDON_DOWNLOAD_URI.name,
+        Keys.ADDON_DOWNLOAD_LABEL.name,
+        Keys.DEFAULT_TO_ADDON_SEARCH.name,
+        Keys.DIRECT_STREAM_FROM_ADDONS.name,
+        Keys.ADDON_LENGTH_TOLERANCE_SEC.name,
+        Keys.BUILTIN_YT_MUSIC_ENABLED.name,
+        Keys.HIDE_VIDEO_SONGS.name
+    )
+
+    suspend fun exportSafePreferences(includeAddonPrefs: Boolean = true): List<ExportedPrefEntry> {
+        val prefs = context.settingsDataStore.data.first()
+        return prefs.asMap().entries.mapNotNull { (prefKey, rawVal) ->
+            val name = prefKey.name
+            if (name in excludedSecretKeys) return@mapNotNull null
+            if (!includeAddonPrefs && name in addonPreferenceKeyNames) return@mapNotNull null
+            when (rawVal) {
+                is Boolean -> ExportedPrefEntry(name, "BOOL", rawVal.toString())
+                is Int -> ExportedPrefEntry(name, "INT", rawVal.toString())
+                is Float -> ExportedPrefEntry(name, "FLOAT", rawVal.toString())
+                is String -> ExportedPrefEntry(name, "STRING", rawVal)
+                is Set<*> -> {
+                    val arr = JSONArray()
+                    rawVal.filterIsInstance<String>().forEach { arr.put(it) }
+                    ExportedPrefEntry(name, "STRING_SET", arr.toString())
+                }
+                else -> null
+            }
+        }.sortedBy { it.key }
+    }
+
+    suspend fun importSafePreferences(
+        entries: List<ExportedPrefEntry>,
+        allowGeneralSettings: Boolean = true,
+        allowAddonSettings: Boolean = true
+    ): Int {
+        if (entries.isEmpty()) return 0
+        var applied = 0
+        context.settingsDataStore.edit { mutable ->
+            for (entry in entries) {
+                val keyName = entry.key.trim()
+                if (keyName.isBlank() || keyName in excludedSecretKeys) continue
+                val isAddonPref = keyName in addonPreferenceKeyNames
+                if (isAddonPref && !allowAddonSettings) continue
+                if (!isAddonPref && !allowGeneralSettings) continue
+                when (entry.type.uppercase()) {
+                    "BOOL" -> entry.value.toBooleanStrictOrNull()?.let { v ->
+                        mutable[booleanPreferencesKey(keyName)] = v
+                        applied++
+                    }
+                    "INT" -> entry.value.toIntOrNull()?.let { v ->
+                        mutable[intPreferencesKey(keyName)] = v
+                        applied++
+                    }
+                    "FLOAT" -> entry.value.toFloatOrNull()?.let { v ->
+                        mutable[floatPreferencesKey(keyName)] = v
+                        applied++
+                    }
+                    "STRING" -> {
+                        mutable[stringPreferencesKey(keyName)] = entry.value
+                        applied++
+                    }
+                    "STRING_SET" -> {
+                        val parsed = runCatching {
+                            val arr = JSONArray(entry.value)
+                            buildSet {
+                                for (i in 0 until arr.length()) add(arr.optString(i))
+                            }
+                        }.getOrNull()
+                        if (parsed != null) {
+                            mutable[stringSetPreferencesKey(keyName)] = parsed
+                            applied++
+                        }
+                    }
+                }
+            }
+        }
+        return applied
     }
 }

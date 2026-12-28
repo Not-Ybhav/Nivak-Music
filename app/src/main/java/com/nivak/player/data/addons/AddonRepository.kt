@@ -48,6 +48,33 @@ class AddonRepository @Inject constructor(
         return _addons.value
     }
 
+    suspend fun restoreAddonsMerge(restored: List<BitChordAddon>): Int = withContext(Dispatchers.IO) {
+        if (restored.isEmpty()) return@withContext 0
+        initialLoadJob.join()
+        val existingByUrl = _addons.value.associateBy { it.baseUrl.lowercase() }.toMutableMap()
+        var addedOrUpdated = 0
+        restored.forEach { entry ->
+            val key = entry.baseUrl.trim().lowercase()
+            if (key.isBlank()) return@forEach
+            val prev = existingByUrl[key]
+            existingByUrl[key] = if (prev != null) {
+                prev.copy(
+                    enabled = entry.enabled,
+                    pickedQuality = entry.pickedQuality ?: prev.pickedQuality,
+                    allowDownloads = entry.allowDownloads,
+                    checkValidLossless = entry.checkValidLossless
+                )
+            } else {
+                entry
+            }
+            addedOrUpdated++
+        }
+        val merged = existingByUrl.values.toList()
+        _addons.value = merged
+        saveToDisk(merged)
+        addedOrUpdated
+    }
+
     /**
      * Tests whether [rawUrl] responds as a valid BitChord addon server — first checking
      * `{base}/manifest.json` (or the `.json` link directly), then falling back to probing

@@ -5,6 +5,7 @@ import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
@@ -35,6 +36,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -73,6 +75,7 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.Gradient
+import androidx.compose.material.icons.rounded.IosShare
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.Refresh
@@ -96,11 +99,13 @@ import androidx.compose.ui.platform.LocalContext
 import kotlin.math.roundToInt
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
@@ -185,10 +190,14 @@ fun LyricsScreen(
     reducedEffects: Boolean,
     animatedArtworkEnabled: Boolean = false,
     useAppleMusicCovers: Boolean = true,
+    spotifyCanvasEnabled: Boolean = false,
+    allowMobileData: Boolean = false,
+    showShareLogo: Boolean = true,
     accentColor: Color,
     secondaryAccent: Color,
     onSelectStyle: (LyricsStyleMode) -> Unit,
     onSelectBackgroundMode: (LyricsBackgroundMode) -> Unit,
+    onSetShowShareLogo: (Boolean) -> Unit = {},
     onAdjustOffsetMs: (Int) -> Unit,
     onBack: () -> Unit,
     onPlayPause: () -> Unit = {},
@@ -198,6 +207,7 @@ fun LyricsScreen(
     onImportLrc: (Uri) -> Unit,
     onRefreshSources: () -> Unit,
     onSelectSource: (LyricsProvider?) -> Unit = {},
+    onShowMessage: (String) -> Unit = {},
     outputDeviceLabel: String = "Phone speaker",
     onShowAudioOutput: () -> Unit = {},
     onShowQueue: () -> Unit = {},
@@ -227,6 +237,19 @@ fun LyricsScreen(
     var interactionNonce by remember(song.id) { mutableLongStateOf(0L) }
     var isSeekingControls by remember(song.id) { mutableStateOf(false) }
     var seekFractionControls by remember(song.id) { mutableStateOf(0f) }
+    var pickedIndices by remember(song.id) { mutableStateOf(emptySet<Int>()) }
+    var showShareSheet by remember(song.id) { mutableStateOf(false) }
+    val isPicking = pickedIndices.isNotEmpty()
+    val plainLines = remember(lyrics.plainText) {
+        lyrics.plainText.orEmpty().lines().map { it.trimEnd() }.filter { it.isNotBlank() }
+    }
+
+    BackHandler(enabled = isPicking || showShareSheet) {
+        when {
+            showShareSheet -> showShareSheet = false
+            isPicking -> pickedIndices = emptySet()
+        }
+    }
 
     LaunchedEffect(
         controlsVisible,
@@ -235,7 +258,9 @@ fun LyricsScreen(
         showBgDialog,
         showSourceDialog,
         showOffsetBar,
-        isSeekingControls
+        isSeekingControls,
+        isPicking,
+        showShareSheet
     ) {
         if (
             controlsVisible &&
@@ -243,7 +268,9 @@ fun LyricsScreen(
             !showBgDialog &&
             !showSourceDialog &&
             !showOffsetBar &&
-            !isSeekingControls
+            !isSeekingControls &&
+            !isPicking &&
+            !showShareSheet
         ) {
             delay(5_000L)
             controlsVisible = false
@@ -554,6 +581,17 @@ fun LyricsScreen(
                 onSeekTo = onSeekTo,
                 onImportLrc = { lrcPicker.launch(arrayOf("*/*")) },
                 onRefreshSources = onRefreshSources,
+                picking = isPicking,
+                pickedIndices = pickedIndices,
+                onLongPressLine = { lineIdx ->
+                    controlsVisible = true
+                    interactionNonce++
+                    pickedIndices = if (lineIdx in pickedIndices) pickedIndices else pickedIndices + lineIdx
+                },
+                onTogglePickLine = { lineIdx ->
+                    interactionNonce++
+                    pickedIndices = if (lineIdx in pickedIndices) pickedIndices - lineIdx else pickedIndices + lineIdx
+                },
                 onUserInteract = {
                     controlsVisible = true
                     interactionNonce++
@@ -564,15 +602,33 @@ fun LyricsScreen(
                     .then(lyricsStageEnterExitMod)
             )
 
-            // Bottom Controls Dock + Source Switcher (auto-hides smoothly after 5s without touch)
-            AnimatedVisibility(
-                visible = controlsVisible,
-                enter = fadeIn(spring(dampingRatio = 0.90f, stiffness = 360f)) +
-                    slideInVertically(spring(dampingRatio = 0.88f, stiffness = 360f)) { it / 5 },
-                exit = fadeOut(spring(dampingRatio = 0.92f, stiffness = 380f)) +
-                    slideOutVertically(spring(dampingRatio = 0.88f, stiffness = 380f)) { it / 5 },
-                modifier = Modifier.fillMaxWidth()
-            ) {
+            // Bottom Selection Action Bar OR Controls Dock
+            AnimatedContent(
+                targetState = isPicking,
+                transitionSpec = {
+                    fadeIn(tween(180)) + slideInVertically(tween(220)) { it / 4 } togetherWith
+                        fadeOut(tween(140)) + slideOutVertically(tween(180)) { it / 4 }
+                },
+                label = "lyrics_bottom_mode"
+            ) { pickingNow ->
+                if (pickingNow) {
+                    LyricsSelectionActionBar(
+                        selectedCount = pickedIndices.size,
+                        inkColor = inkColor,
+                        chipGlassBg = chipGlassBg,
+                        chipGlassBorder = chipGlassBorder,
+                        onCancel = { pickedIndices = emptySet() },
+                        onShare = { showShareSheet = true }
+                    )
+                } else {
+                    AnimatedVisibility(
+                        visible = controlsVisible,
+                        enter = fadeIn(spring(dampingRatio = 0.90f, stiffness = 360f)) +
+                            slideInVertically(spring(dampingRatio = 0.88f, stiffness = 360f)) { it / 5 },
+                        exit = fadeOut(spring(dampingRatio = 0.92f, stiffness = 380f)) +
+                            slideOutVertically(spring(dampingRatio = 0.88f, stiffness = 380f)) { it / 5 },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
                 val safeDuration = durationMs.coerceAtLeast(1L)
                 val progress = if (isSeekingControls) {
                     seekFractionControls
@@ -823,6 +879,8 @@ fun LyricsScreen(
                     }
                 }
             }
+                }
+            }
         }
     }
 
@@ -870,6 +928,28 @@ fun LyricsScreen(
             onDismiss = { showBgDialog = false }
         )
     }
+
+    val shareLines = remember(lyrics.syncedLines, plainLines, pickedIndices, durationMs) {
+        buildLyricsShareLines(
+            syncedLines = lyrics.syncedLines,
+            selectedIndices = pickedIndices,
+            plainLines = plainLines,
+            songDurationMs = durationMs
+        )
+    }
+    LyricsShareBottomSheet(
+        visible = showShareSheet && shareLines.isNotEmpty(),
+        song = song,
+        selectedLines = shareLines,
+        paletteColors = artworkColors,
+        animatedArtworkEnabled = useAppleMusicCovers,
+        spotifyCanvasEnabled = spotifyCanvasEnabled,
+        allowMobileData = allowMobileData,
+        showLogo = showShareLogo,
+        onSetShowLogo = onSetShowShareLogo,
+        onDismiss = { showShareSheet = false },
+        onShowMessage = onShowMessage
+    )
 }
 
 @Composable
@@ -895,16 +975,23 @@ internal fun LyricsViewportStage(
     onSeekTo: (Long) -> Unit,
     onImportLrc: () -> Unit,
     onRefreshSources: () -> Unit,
+    picking: Boolean = false,
+    pickedIndices: Set<Int> = emptySet(),
+    onLongPressLine: (Int) -> Unit = {},
+    onTogglePickLine: (Int) -> Unit = {},
     onUserInteract: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val latestEffectivePosMs by rememberUpdatedState(effectivePosMs)
     val tokens = NivakThemeTokens.colors
     val isDark = tokens.isDark || (inkColor == Color.White)
     val listState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
-    val activeIndex = if (lyrics.isSynced) {
-        LrcParser.findActiveLineIndex(lyrics.syncedLines, effectivePosMs)
-    } else -1
+    val activeIndex by remember(lyrics.isSynced, lyrics.syncedLines) {
+        derivedStateOf {
+            if (lyrics.isSynced) LrcParser.findActiveLineIndex(lyrics.syncedLines, latestEffectivePosMs) else -1
+        }
+    }
 
     var isUserBrowsing by remember(song.id) { mutableStateOf(false) }
     val browseResumeMs = if (lyricsStyle == LyricsStyleMode.APPLE_MUSIC) 3_000L else 10_000L
@@ -973,9 +1060,9 @@ internal fun LyricsViewportStage(
             val viewportHeightPx = with(LocalDensity.current) { maxHeight.toPx() }
             val targetFocusOffset = -(viewportHeightPx * 0.28f).toInt()
 
-            LaunchedEffect(activeIndex, lyricsStyle, isUserBrowsing) {
+            LaunchedEffect(activeIndex, lyricsStyle, isUserBrowsing, picking) {
                 if (
-                    activeIndex >= 0 && lyrics.isSynced && !isUserBrowsing &&
+                    activeIndex >= 0 && lyrics.isSynced && !isUserBrowsing && !picking &&
                     lyricsStyle != LyricsStyleMode.APPLE_MUSIC &&
                     lyricsStyle != LyricsStyleMode.CHASE &&
                     lyricsStyle != LyricsStyleMode.BUBBLE
@@ -996,7 +1083,7 @@ internal fun LyricsViewportStage(
                         lines = lyrics.syncedLines,
                         listState = listState,
                         activeSourceIndex = activeIndex,
-                        positionMs = effectivePosMs,
+                        positionMsProvider = { latestEffectivePosMs },
                         isUserBrowsing = isUserBrowsing,
                         blurUnfocused = blurUnfocused,
                         reducedEffects = reducedEffects,
@@ -1006,6 +1093,10 @@ internal fun LyricsViewportStage(
                         isDark = isDark,
                         viewportHeightPx = viewportHeightPx,
                         isCompactHeight = isCompactH,
+                        picking = picking,
+                        pickedIndices = pickedIndices,
+                        onLongPressLine = onLongPressLine,
+                        onTogglePickLine = onTogglePickLine,
                         onSeekTo = { seekMs ->
                             isUserBrowsing = false
                             onSeekTo(seekMs)
@@ -1026,6 +1117,9 @@ internal fun LyricsViewportStage(
                             isUserBrowsing = false
                             onSeekTo(seekMs)
                         },
+                        picking = picking,
+                        onLongPressLine = onLongPressLine,
+                        onTogglePickLine = onTogglePickLine,
                         isPlaying = isPlaying,
                         modifier = Modifier.fillMaxSize()
                     )
@@ -1049,6 +1143,10 @@ internal fun LyricsViewportStage(
                         targetFocusOffset = -(viewportHeightPx * 0.34f).toInt(),
                         onSeekTo = onSeekTo,
                         onStopBrowsing = { isUserBrowsing = false },
+                        picking = picking,
+                        pickedIndices = pickedIndices,
+                        onLongPressLine = onLongPressLine,
+                        onTogglePickLine = onTogglePickLine,
                         modifier = Modifier.fillMaxSize()
                     )
                 }
@@ -1104,9 +1202,10 @@ internal fun LyricsViewportStage(
                                 }
                             }
 
+                            val isPicked = idx in pickedIndices
                             val blurDp by animateDpAsState(
                                 targetValue = when {
-                                    reducedEffects || !blurUnfocused || isActive || isUserBrowsing -> 0.dp
+                                    reducedEffects || !blurUnfocused || isActive || isUserBrowsing || picking -> 0.dp
                                     distance == 1 -> 0.9.dp
                                     distance == 2 -> 1.7.dp
                                     else -> 2.6.dp
@@ -1120,6 +1219,8 @@ internal fun LyricsViewportStage(
                             } else Modifier
 
                             val inactiveAlpha = when {
+                                isPicked -> 1f
+                                picking -> 0.56f
                                 isUserBrowsing -> 0.72f
                                 distance == 1 -> if (isPast) 0.42f else 0.56f
                                 distance == 2 -> if (isPast) 0.30f else 0.40f
@@ -1142,24 +1243,31 @@ internal fun LyricsViewportStage(
                                     LyricsStyleMode.MINIMAL -> MinimalLyricRow(
                                         line = line,
                                         words = lineWords,
-                                        isActive = isActive,
-                                        inactiveAlpha = inactiveAlpha,
-                                        positionMs = effectivePosMs,
+                                        isActive = isActive && !picking,
+                                        inactiveAlpha = if (isPicked) 1f else inactiveAlpha,
+                                        positionMsProvider = { latestEffectivePosMs },
                                         inkColor = inkColor,
                                         isDark = isDark,
                                         blurModifier = blurModifier,
+                                        picking = picking,
+                                        isPicked = isPicked,
+                                        onLongClick = { onLongPressLine(idx) },
                                         onClick = {
-                                            isUserBrowsing = false
-                                            onSeekTo(line.timestampMs)
+                                            if (picking) {
+                                                onTogglePickLine(idx)
+                                            } else {
+                                                isUserBrowsing = false
+                                                onSeekTo(line.timestampMs)
+                                            }
                                         }
                                     )
 
                                     LyricsStyleMode.CENTERED -> ObsidianLyricRow(
                                         line = line,
                                         words = lineWords,
-                                        isActive = isActive,
-                                        inactiveAlpha = inactiveAlpha,
-                                        positionMs = effectivePosMs,
+                                        isActive = isActive && !picking,
+                                        inactiveAlpha = if (isPicked) 1f else inactiveAlpha,
+                                        positionMsProvider = { latestEffectivePosMs },
                                         lineEndMs = nextLineStartMs,
                                         inkColor = inkColor,
                                         glowColor = if (isDark) secondaryAccent else accentColor,
@@ -1169,27 +1277,41 @@ internal fun LyricsViewportStage(
                                         fontSize = 30.sp,
                                         lineHeight = 40.sp,
                                         blurModifier = blurModifier,
+                                        picking = picking,
+                                        isPicked = isPicked,
+                                        onLongClick = { onLongPressLine(idx) },
                                         onClick = {
-                                            isUserBrowsing = false
-                                            onSeekTo(line.timestampMs)
+                                            if (picking) {
+                                                onTogglePickLine(idx)
+                                            } else {
+                                                isUserBrowsing = false
+                                                onSeekTo(line.timestampMs)
+                                            }
                                         }
                                     )
 
                                     LyricsStyleMode.TIMELINE -> TimelineLyricRow(
                                         line = line,
                                         words = lineWords,
-                                        isActive = isActive,
+                                        isActive = isActive && !picking,
                                         isPast = isPast,
                                         isFirst = idx == 0,
                                         isLast = idx == effectiveLines.lastIndex,
-                                        inactiveAlpha = inactiveAlpha,
-                                        positionMs = effectivePosMs,
+                                        inactiveAlpha = if (isPicked) 1f else inactiveAlpha,
+                                        positionMsProvider = { latestEffectivePosMs },
                                         inkColor = inkColor,
                                         accent = if (isDark) Color.White else accentColor,
                                         blurModifier = blurModifier,
+                                        picking = picking,
+                                        isPicked = isPicked,
+                                        onLongClick = { onLongPressLine(idx) },
                                         onClick = {
-                                            isUserBrowsing = false
-                                            onSeekTo(line.timestampMs)
+                                            if (picking) {
+                                                onTogglePickLine(idx)
+                                            } else {
+                                                isUserBrowsing = false
+                                                onSeekTo(line.timestampMs)
+                                            }
                                         }
                                     )
 
@@ -1203,6 +1325,9 @@ internal fun LyricsViewportStage(
                 }
 
                 !lyrics.plainText.isNullOrBlank() -> {
+                    val plainLines = remember(lyrics.plainText) {
+                        lyrics.plainText.orEmpty().lines().map { it.trimEnd() }.filter { it.isNotBlank() }
+                    }
                     val edgeFadeBrush = remember {
                         Brush.verticalGradient(
                             0.0f to Color.Transparent,
@@ -1216,15 +1341,43 @@ internal fun LyricsViewportStage(
                             .fillMaxSize()
                             .fadingEdge(edgeFadeBrush)
                             .verticalScroll(rememberScrollState())
-                            .padding(horizontal = 24.dp, vertical = 32.dp)
+                            .padding(horizontal = 24.dp, vertical = 32.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Text(
-                            text = lyrics.plainText,
-                            fontSize = 21.sp,
-                            lineHeight = 34.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = inkColor.copy(alpha = 0.88f)
-                        )
+                        plainLines.forEachIndexed { idx, lineText ->
+                            val isPicked = idx in pickedIndices
+                            val bg = when {
+                                isPicked -> inkColor.copy(alpha = 0.16f)
+                                picking -> inkColor.copy(alpha = 0.05f)
+                                else -> Color.Transparent
+                            }
+                            Text(
+                                text = lineText,
+                                fontSize = 21.sp,
+                                lineHeight = 32.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = inkColor.copy(
+                                    alpha = when {
+                                        isPicked -> 1f
+                                        picking -> 0.56f
+                                        else -> 0.88f
+                                    }
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(bg)
+                                    .combinedClickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null,
+                                        onLongClick = { onLongPressLine(idx) },
+                                        onClick = {
+                                            if (picking) onTogglePickLine(idx) else onUserInteract()
+                                        }
+                                    )
+                                    .padding(horizontal = if (picking) 10.dp else 0.dp, vertical = if (picking) 6.dp else 2.dp)
+                            )
+                        }
                     }
                 }
 
@@ -1284,7 +1437,7 @@ internal fun LyricsViewportStage(
             }
 
             androidx.compose.animation.AnimatedVisibility(
-                visible = isUserBrowsing && lyrics.isSynced && activeIndex >= 0,
+                visible = isUserBrowsing && !picking && lyrics.isSynced && activeIndex >= 0,
                 enter = fadeIn(tween(180)) + slideInVertically { it / 2 },
                 exit = fadeOut(tween(160)) + slideOutVertically { it / 2 },
                 modifier = Modifier
@@ -1327,7 +1480,7 @@ internal fun LyricsViewportStage(
 @Composable
 private fun FeatheredWordWipeLine(
     words: List<LyricWord>,
-    positionMs: Long,
+    positionMsProvider: () -> Long,
     inkColor: Color,
     glowColor: Color,
     isDark: Boolean,
@@ -1336,6 +1489,7 @@ private fun FeatheredWordWipeLine(
     centered: Boolean,
     kineticPop: Boolean,
     onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val textMeasurer = rememberTextMeasurer()
@@ -1354,7 +1508,7 @@ private fun FeatheredWordWipeLine(
     if (hasComplexScript) {
         IntactLineWordWipe(
             words = words,
-            positionMs = positionMs,
+            positionMsProvider = positionMsProvider,
             textStyle = baseStyle.copy(letterSpacing = 0.sp),
             inkColor = inkColor,
             glowColor = glowColor,
@@ -1362,17 +1516,21 @@ private fun FeatheredWordWipeLine(
             centered = centered,
             kineticPop = kineticPop,
             onClick = onClick,
+            onLongClick = onLongClick,
             modifier = modifier
         )
         return
     }
 
+    val positionMs = positionMsProvider()
+
     FlowRow(
         modifier = modifier
             .fillMaxWidth()
-            .clickable(
+            .combinedClickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
+                onLongClick = onLongClick,
                 onClick = onClick
             )
             .padding(vertical = 2.dp),
@@ -1472,7 +1630,7 @@ private fun ObsidianLyricRow(
     words: List<LyricWord>,
     isActive: Boolean,
     inactiveAlpha: Float,
-    positionMs: Long,
+    positionMsProvider: () -> Long,
     lineEndMs: Long,
     inkColor: Color,
     glowColor: Color,
@@ -1482,6 +1640,9 @@ private fun ObsidianLyricRow(
     fontSize: TextUnit,
     lineHeight: TextUnit,
     blurModifier: Modifier,
+    picking: Boolean = false,
+    isPicked: Boolean = false,
+    onLongClick: () -> Unit = {},
     onClick: () -> Unit
 ) {
     val rowScale by animateFloatAsState(
@@ -1490,11 +1651,16 @@ private fun ObsidianLyricRow(
         label = "obs_row_scale"
     )
     val origin = if (centered) TransformOrigin(0.5f, 0.5f) else TransformOrigin(0.0f, 0.5f)
+    val rowBg = when {
+        isPicked -> inkColor.copy(alpha = 0.16f)
+        picking -> inkColor.copy(alpha = 0.05f)
+        else -> Color.Transparent
+    }
 
-    if (isActive && words.isNotEmpty()) {
+    if (isActive && words.isNotEmpty() && !picking) {
         FeatheredWordWipeLine(
             words = words,
-            positionMs = positionMs,
+            positionMsProvider = positionMsProvider,
             inkColor = inkColor,
             glowColor = glowColor,
             isDark = isDark,
@@ -1503,6 +1669,7 @@ private fun ObsidianLyricRow(
             centered = centered,
             kineticPop = kineticPop,
             onClick = onClick,
+            onLongClick = onLongClick,
             modifier = Modifier.graphicsLayer {
                 scaleX = rowScale
                 scaleY = rowScale
@@ -1532,12 +1699,15 @@ private fun ObsidianLyricRow(
                     scaleY = rowScale
                     transformOrigin = origin
                 }
-                .clickable(
+                .clip(RoundedCornerShape(14.dp))
+                .background(rowBg)
+                .combinedClickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
+                    onLongClick = onLongClick,
                     onClick = onClick
                 )
-                .padding(vertical = 2.dp)
+                .padding(horizontal = if (picking) 10.dp else 0.dp, vertical = if (picking) 6.dp else 2.dp)
         )
     }
 }
@@ -1548,19 +1718,28 @@ private fun MinimalLyricRow(
     words: List<LyricWord>,
     isActive: Boolean,
     inactiveAlpha: Float,
-    positionMs: Long,
+    positionMsProvider: () -> Long,
     inkColor: Color,
     isDark: Boolean,
     blurModifier: Modifier,
+    picking: Boolean = false,
+    isPicked: Boolean = false,
+    onLongClick: () -> Unit = {},
     onClick: () -> Unit
 ) {
-    if (isActive && words.isNotEmpty()) {
+    val rowBg = when {
+        isPicked -> inkColor.copy(alpha = 0.16f)
+        picking -> inkColor.copy(alpha = 0.05f)
+        else -> Color.Transparent
+    }
+    if (isActive && words.isNotEmpty() && !picking) {
         MinimalWordWipeLine(
             words = words,
-            positionMs = positionMs,
+            positionMs = positionMsProvider(),
             inkColor = inkColor,
             isDark = isDark,
-            onClick = onClick
+            onClick = onClick,
+            onLongClick = onLongClick
         )
     } else {
         val alpha by animateFloatAsState(
@@ -1578,12 +1757,15 @@ private fun MinimalLyricRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .then(blurModifier)
-                .clickable(
+                .clip(RoundedCornerShape(14.dp))
+                .background(rowBg)
+                .combinedClickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
+                    onLongClick = onLongClick,
                     onClick = onClick
                 )
-                .padding(vertical = 2.dp)
+                .padding(horizontal = if (picking) 10.dp else 0.dp, vertical = if (picking) 6.dp else 2.dp)
         )
     }
 }
@@ -1597,25 +1779,37 @@ private fun TimelineLyricRow(
     isFirst: Boolean,
     isLast: Boolean,
     inactiveAlpha: Float,
-    positionMs: Long,
+    positionMsProvider: () -> Long,
     inkColor: Color,
     accent: Color,
     blurModifier: Modifier,
+    picking: Boolean = false,
+    isPicked: Boolean = false,
+    onLongClick: () -> Unit = {},
     onClick: () -> Unit
 ) {
     val tokens = NivakThemeTokens.colors
     val dotSize by animateDpAsState(if (isActive) 10.dp else 5.dp, NivakMotion.SoftSpring.let { tween(220) }, label = "tl_dot")
     val railColor = inkColor.copy(alpha = 0.14f)
+    val rowBg = when {
+        isPicked -> inkColor.copy(alpha = 0.16f)
+        picking -> inkColor.copy(alpha = 0.05f)
+        else -> Color.Transparent
+    }
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .height(IntrinsicSize.Min)
-            .clickable(
+            .clip(RoundedCornerShape(14.dp))
+            .background(rowBg)
+            .combinedClickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
+                onLongClick = onLongClick,
                 onClick = onClick
-            ),
+            )
+            .padding(horizontal = if (picking) 8.dp else 0.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
@@ -1671,10 +1865,10 @@ private fun TimelineLyricRow(
                 .padding(vertical = 13.dp)
                 .then(blurModifier)
         ) {
-            if (isActive && words.isNotEmpty()) {
+            if (isActive && words.isNotEmpty() && !picking) {
                 FeatheredWordWipeLine(
                     words = words,
-                    positionMs = positionMs,
+                    positionMsProvider = positionMsProvider,
                     inkColor = inkColor,
                     glowColor = accent,
                     isDark = tokens.isDark,
@@ -1682,7 +1876,8 @@ private fun TimelineLyricRow(
                     lineHeight = 30.sp,
                     centered = false,
                     kineticPop = false,
-                    onClick = onClick
+                    onClick = onClick,
+                    onLongClick = onLongClick
                 )
             } else {
                 Text(
@@ -2023,6 +2218,81 @@ internal fun LyricsSourcePickerDialog(
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun LyricsSelectionActionBar(
+    selectedCount: Int,
+    inkColor: Color,
+    chipGlassBg: Color,
+    chipGlassBorder: Color,
+    onCancel: () -> Unit,
+    onShare: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val tokens = NivakThemeTokens.colors
+    val isDark = tokens.isDark || (inkColor == Color.White)
+    val shareBg = if (selectedCount > 0) {
+        if (isDark) Color.White else tokens.primaryButtonBg
+    } else {
+        inkColor.copy(alpha = 0.18f)
+    }
+    val shareFg = if (selectedCount > 0) {
+        if (isDark) Color(0xFF101116) else tokens.primaryButtonFg
+    } else {
+        inkColor.copy(alpha = 0.45f)
+    }
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 24.dp, vertical = 14.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .height(48.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(chipGlassBg)
+                .border(0.75.dp, chipGlassBorder, RoundedCornerShape(16.dp))
+                .pressableScale(pressedScale = 0.95f)
+                .clickable(onClick = onCancel),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(Icons.Rounded.Close, contentDescription = null, tint = inkColor, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = "Cancel",
+                style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp),
+                fontWeight = FontWeight.SemiBold,
+                color = inkColor
+            )
+        }
+
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .height(48.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(shareBg)
+                .pressableScale(pressedScale = 0.95f)
+                .clickable(enabled = selectedCount > 0, onClick = onShare),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(Icons.Rounded.IosShare, contentDescription = null, tint = shareFg, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = "Share",
+                style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp),
+                fontWeight = FontWeight.Bold,
+                color = shareFg
+            )
+        }
+    }
+}
+
 @Composable
 private fun LyricsVolumeSlider(
     ink: Color,

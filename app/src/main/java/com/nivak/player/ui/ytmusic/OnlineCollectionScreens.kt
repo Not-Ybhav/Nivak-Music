@@ -64,11 +64,13 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.FindReplace
 import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.GroupAdd
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shuffle
@@ -77,14 +79,18 @@ import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -309,7 +315,7 @@ private fun brightenColor(color: Color, factor: Float): Color = Color(
  *  - Frosted sticky top header that fades in cleanly when scrolled
  *  - Search-in-playlist, Sort (Name / Length / Release date), More (⋮), Shuffle, White Play pill, Save (+)
  */
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun OnlinePlaylistPageScreen(
     page: YtMusicCollectionPage,
@@ -332,6 +338,11 @@ fun OnlinePlaylistPageScreen(
     isImportedSpotifyPlaylist: Boolean = false,
     onSearchFixMatch: (suspend (String) -> List<YtMusicItem>)? = null,
     onApplyFixMatch: ((oldTrack: YtMusicItem, replacement: YtMusicItem) -> Unit)? = null,
+    onEnableCollaboration: (suspend () -> com.nivak.player.data.ytmusic.YtCollaborationResult)? = null,
+    onDisableCollaboration: (suspend () -> Boolean)? = null,
+    onAddSuggestion: ((YtMusicItem) -> Unit)? = null,
+    onDismissSuggestion: ((YtMusicItem) -> Unit)? = null,
+    onRefreshSuggestions: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     sharedCoverKey: String? = null
 ) {
@@ -381,6 +392,12 @@ fun OnlinePlaylistPageScreen(
     var showRenameDialog by remember { mutableStateOf(false) }
     var renameDraft by remember(page.title) { mutableStateOf(page.title) }
     var showDeleteYtConfirm by remember { mutableStateOf(false) }
+    var showCollabDialog by remember { mutableStateOf(false) }
+    var collabBusy by remember { mutableStateOf(false) }
+    var collabInviteUrl by remember(page.browseId) { mutableStateOf<String?>(null) }
+    var collabError by remember(page.browseId) { mutableStateOf<String?>(null) }
+    val collabScope = rememberCoroutineScope()
+    val collabCtx = LocalContext.current
 
     val displayedTracks = remember(page.tracks, searchQuery, sortOrder) {
         val filtered = if (searchQuery.isBlank()) page.tracks
@@ -640,6 +657,129 @@ fun OnlinePlaylistPageScreen(
                     }
                 }
             }
+
+            if (!isLoading && page.isEditable && !page.isAlbum && page.suggestedTracks.isNotEmpty() && searchQuery.isBlank() && onAddSuggestion != null) {
+                item(key = "yt_pl_suggestions_header") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 20.dp, end = 12.dp, top = 22.dp, bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Suggestions",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                            Text(
+                                text = "Tap + to add • Swipe left or right to remove",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color.White.copy(alpha = 0.62f)
+                            )
+                        }
+                        if (onRefreshSuggestions != null) {
+                            IconButton(onClick = onRefreshSuggestions) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Refresh,
+                                    contentDescription = "Refresh suggestions",
+                                    tint = Color.White.copy(alpha = 0.85f),
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+                itemsIndexed(page.suggestedTracks, key = { _, sug -> "yt_sug_${sug.id}" }) { _, sugTrack ->
+                    val dismissState = rememberSwipeToDismissBoxState(
+                        confirmValueChange = { value ->
+                            if (value == SwipeToDismissBoxValue.StartToEnd || value == SwipeToDismissBoxValue.EndToStart) {
+                                onDismissSuggestion?.invoke(sugTrack)
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                    )
+                    SwipeToDismissBox(
+                        state = dismissState,
+                        enableDismissFromStartToEnd = true,
+                        enableDismissFromEndToStart = true,
+                        modifier = Modifier.animateItem(),
+                        backgroundContent = {
+                            val dir = dismissState.dismissDirection
+                            val align = if (dir == SwipeToDismissBoxValue.StartToEnd) Alignment.CenterStart else Alignment.CenterEnd
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = 16.dp, vertical = 2.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(Color(0xFFE53935).copy(alpha = 0.28f))
+                                    .padding(horizontal = 20.dp),
+                                contentAlignment = align
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Rounded.Close, contentDescription = "Remove", tint = Color(0xFFFF8A80), modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Remove", style = MaterialTheme.typography.labelMedium, color = Color(0xFFFF8A80))
+                                }
+                            }
+                        }
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(palette.dominantBg)
+                                .clickable { onPlayTrack(sugTrack, listOf(sugTrack)) }
+                                .padding(start = 18.dp, end = 14.dp, top = 8.dp, bottom = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            AlbumArt(
+                                artworkUri = sugTrack.artworkUrl ?: page.artworkUrl,
+                                seed = "${sugTrack.title}-${sugTrack.artist}",
+                                shape = RoundedCornerShape(9.dp),
+                                maxSizePx = 192,
+                                modifier = Modifier.size(48.dp)
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = sugTrack.title,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = buildString {
+                                        append(sugTrack.artist.ifBlank { "YouTube Music" })
+                                        if (sugTrack.durationSec > 0) append(" • ${FormatUtils.formatDuration(sugTrack.durationSec * 1000L)}")
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color.White.copy(alpha = 0.68f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.White.copy(alpha = 0.16f))
+                                    .border(0.75.dp, Color.White.copy(alpha = 0.24f), CircleShape)
+                                    .pressableScale(0.88f)
+                                    .clickable { onAddSuggestion(sugTrack) },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Rounded.Add, contentDescription = "Add to playlist", tint = Color.White, modifier = Modifier.size(19.dp))
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         // Top floating / sticky frosted bar: Back | Search | Sort | More
@@ -775,6 +915,17 @@ fun OnlinePlaylistPageScreen(
                         showRenameDialog = true
                     })
                 }
+                if (page.isEditable && !page.isAlbum && onEnableCollaboration != null) {
+                    add(
+                        ContextMenuAction(
+                            label = if (page.isCollaborative) "Collaboration active" else "Collaborate",
+                            icon = Icons.Rounded.GroupAdd
+                        ) {
+                            collabError = null
+                            showCollabDialog = true
+                        }
+                    )
+                }
                 if ((page.isEditable || page.browseId.startsWith("spotify_pl_")) && onDeletePlaylist != null) {
                     add(ContextMenuAction("Delete playlist", Icons.Rounded.DeleteOutline, isDestructive = true) {
                         showDeleteYtConfirm = true
@@ -904,6 +1055,101 @@ fun OnlinePlaylistPageScreen(
                     onDismiss = { fixMatchTarget = null }
                 )
             }
+        }
+
+        if (showCollabDialog && onEnableCollaboration != null) {
+            val tokens = NivakThemeTokens.colors
+            AlertDialog(
+                onDismissRequest = { if (!collabBusy) showCollabDialog = false },
+                containerColor = tokens.dialogBg,
+                title = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.GroupAdd, contentDescription = null, tint = tokens.accent, modifier = Modifier.size(22.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Collaborative Playlist", color = tokens.textPrimary)
+                    }
+                },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = if (page.isCollaborative) {
+                                page.collaboratorsText?.takeIf { it.isNotBlank() }
+                                    ?: "Anyone with the invite link can add songs to \"${page.title}\"."
+                            } else {
+                                "Turn on collaboration to generate a YouTube Music invite link so friends can add tracks together. Private playlists switch to Unlisted automatically."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = tokens.textSecondary
+                        )
+                        if (!collabInviteUrl.isNullOrBlank()) {
+                            Text(
+                                text = collabInviteUrl!!,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = tokens.accent
+                            )
+                        }
+                        if (!collabError.isNullOrBlank()) {
+                            Text(
+                                text = collabError!!,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color(0xFFFF6B6B)
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        enabled = !collabBusy,
+                        onClick = {
+                            collabBusy = true
+                            collabError = null
+                            collabScope.launch {
+                                val res = onEnableCollaboration()
+                                collabBusy = false
+                                if (res.success && !res.inviteUrl.isNullOrBlank()) {
+                                    collabInviteUrl = res.inviteUrl
+                                    runCatching {
+                                        val cm = collabCtx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                                        cm?.setPrimaryClip(android.content.ClipData.newPlainText("Collaborative playlist link", res.inviteUrl))
+                                    }
+                                    onShareUrl("${page.title} (Collaborate)", res.inviteUrl)
+                                } else {
+                                    collabError = res.errorMessage ?: "Could not create invite link."
+                                }
+                            }
+                        }
+                    ) {
+                        Text(if (collabBusy) "Working…" else "Share Invite Link")
+                    }
+                },
+                dismissButton = {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (page.isCollaborative && onDisableCollaboration != null) {
+                            TextButton(
+                                enabled = !collabBusy,
+                                onClick = {
+                                    collabBusy = true
+                                    collabScope.launch {
+                                        val ok = onDisableCollaboration()
+                                        collabBusy = false
+                                        if (ok) {
+                                            collabInviteUrl = null
+                                            showCollabDialog = false
+                                        } else {
+                                            collabError = "Could not turn off collaboration."
+                                        }
+                                    }
+                                }
+                            ) {
+                                Text("Close access", color = Color(0xFFFF6B6B))
+                            }
+                        }
+                        TextButton(enabled = !collabBusy, onClick = { showCollabDialog = false }) {
+                            Text("Done")
+                        }
+                    }
+                }
+            )
         }
     }
 }

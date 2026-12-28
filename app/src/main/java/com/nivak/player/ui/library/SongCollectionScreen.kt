@@ -32,6 +32,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
@@ -42,18 +43,23 @@ import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -81,6 +87,7 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.size.Precision
+import com.nivak.player.data.ytmusic.YtMusicItem
 import com.nivak.player.domain.model.Song
 import com.nivak.player.ui.components.AlbumArt
 import com.nivak.player.ui.components.AnimatedArtistHeaderVideo
@@ -104,7 +111,7 @@ import com.nivak.player.util.FormatUtils
  *  - Sticky frosted top bar + Android Back gesture handling
  *  - Optional cover image picker for user-created playlists
  */
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun SongCollectionScreen(
     title: String,
@@ -129,7 +136,10 @@ fun SongCollectionScreen(
     sharedCoverKey: String? = null,
     isArtistHeader: Boolean = false,
     animatedArtistCanvasEnabled: Boolean = true,
-    animatedArtworkOnMobileData: Boolean = false
+    animatedArtworkOnMobileData: Boolean = false,
+    onFetchPlaylistSuggestions: (suspend (excludedKeys: Set<String>) -> List<YtMusicItem>)? = null,
+    onAddSuggestedTrack: ((YtMusicItem) -> Unit)? = null,
+    onPlaySuggestedTrack: ((YtMusicItem) -> Unit)? = null
 ) {
     val resolvedArt = artworkUri ?: songs.firstOrNull { !it.artworkUri.isNullOrBlank() }?.artworkUri
     val flightCtx = androidx.compose.ui.platform.LocalContext.current
@@ -153,6 +163,23 @@ fun SongCollectionScreen(
     var playlistRowAnchor by remember { mutableStateOf<Offset?>(null) }
     var showSearch by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
+    var suggestions by remember { mutableStateOf<List<YtMusicItem>>(emptyList()) }
+    var isLoadingSuggestions by remember { mutableStateOf(false) }
+    var dismissedSuggestionKeys by remember(title) { mutableStateOf<Set<String>>(emptySet()) }
+    var suggestionRefreshNonce by remember { mutableStateOf(0) }
+    val showSuggestionsSection = onFetchPlaylistSuggestions != null && onAddSuggestedTrack != null && searchQuery.isBlank()
+
+    LaunchedEffect(songs.size, suggestionRefreshNonce, onFetchPlaylistSuggestions) {
+        if (onFetchPlaylistSuggestions != null) {
+            isLoadingSuggestions = suggestions.isEmpty()
+            val fetched = runCatching { onFetchPlaylistSuggestions(dismissedSuggestionKeys) }.getOrDefault(emptyList())
+            suggestions = fetched.filterNot { item ->
+                val sig = "${item.title.lowercase()}::${item.artist.lowercase()}"
+                item.id in dismissedSuggestionKeys || sig in dismissedSuggestionKeys
+            }
+            isLoadingSuggestions = false
+        }
+    }
     val searchFocusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
@@ -465,6 +492,152 @@ fun SongCollectionScreen(
                                 tint = Color.White.copy(alpha = 0.72f),
                                 modifier = Modifier.size(19.dp)
                             )
+                        }
+                    }
+                }
+            }
+
+            if (showSuggestionsSection && (suggestions.isNotEmpty() || isLoadingSuggestions)) {
+                item(key = "pl_suggestions_header") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 20.dp, end = 12.dp, top = 22.dp, bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Suggestions",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                            Text(
+                                text = "Tap + to add • Swipe left or right to remove",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color.White.copy(alpha = 0.62f)
+                            )
+                        }
+                        IconButton(onClick = { suggestionRefreshNonce++ }) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = "Refresh suggestions",
+                                tint = Color.White.copy(alpha = 0.85f),
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                }
+                itemsIndexed(suggestions, key = { _, sug -> "sug_${sug.id}_${sug.title}" }) { _, item ->
+                    val dismissState = rememberSwipeToDismissBoxState(
+                        confirmValueChange = { value ->
+                            if (value == SwipeToDismissBoxValue.StartToEnd || value == SwipeToDismissBoxValue.EndToStart) {
+                                haptics.tick()
+                                val sig = "${item.title.lowercase()}::${item.artist.lowercase()}"
+                                dismissedSuggestionKeys = dismissedSuggestionKeys + item.id + sig
+                                suggestions = suggestions.filterNot { it.id == item.id }
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                    )
+                    SwipeToDismissBox(
+                        state = dismissState,
+                        enableDismissFromStartToEnd = true,
+                        enableDismissFromEndToStart = true,
+                        modifier = Modifier.animateItem(),
+                        backgroundContent = {
+                            val dir = dismissState.dismissDirection
+                            val align = if (dir == SwipeToDismissBoxValue.StartToEnd) {
+                                Alignment.CenterStart
+                            } else {
+                                Alignment.CenterEnd
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = 16.dp, vertical = 2.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(Color(0xFFE53935).copy(alpha = 0.28f))
+                                    .padding(horizontal = 20.dp),
+                                contentAlignment = align
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = "Remove suggestion",
+                                        tint = Color(0xFFFF8A80),
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "Remove",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = Color(0xFFFF8A80)
+                                    )
+                                }
+                            }
+                        }
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(palette.dominantBg)
+                                .clickable { onPlaySuggestedTrack?.invoke(item) }
+                                .padding(start = 18.dp, end = 14.dp, top = 8.dp, bottom = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            AlbumArt(
+                                artworkUri = item.artworkUrl,
+                                seed = "${item.title}-${item.artist}",
+                                shape = RoundedCornerShape(9.dp),
+                                maxSizePx = 192,
+                                modifier = Modifier.size(48.dp)
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = item.title,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = buildString {
+                                        append(item.artist.ifBlank { "YouTube Music" })
+                                        if (item.durationSec > 0) append(" • ${FormatUtils.formatDuration(item.durationSec * 1000L)}")
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color.White.copy(alpha = 0.68f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.White.copy(alpha = 0.16f))
+                                    .border(0.75.dp, Color.White.copy(alpha = 0.24f), CircleShape)
+                                    .pressableScale(0.88f)
+                                    .clickable {
+                                        haptics.tick()
+                                        suggestions = suggestions.filterNot { it.id == item.id }
+                                        onAddSuggestedTrack.invoke(item)
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Add,
+                                    contentDescription = "Add to playlist",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
                         }
                     }
                 }

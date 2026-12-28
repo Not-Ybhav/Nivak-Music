@@ -97,6 +97,12 @@
             android:permission="android.permission.BIND_JOB_SERVICE"
             android:exported="true" />
 
+        <!-- Durable background scrobble retry when network connectivity returns -->
+        <service
+            android:name=".data.scrobbling.ScrobbleRetryJobService"
+            android:permission="android.permission.BIND_JOB_SERVICE"
+            android:exported="true" />
+
         <!-- Media button receiver for wired headset and Bluetooth hardware controls -->
         <receiver
             android:name="androidx.media3.session.MediaButtonReceiver"

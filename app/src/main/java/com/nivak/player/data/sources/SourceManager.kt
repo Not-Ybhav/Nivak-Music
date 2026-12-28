@@ -22,12 +22,13 @@ class SourceManager @Inject constructor(
     suspend fun searchBuiltIn(
         query: String,
         filter: OnlineSearchFilter = OnlineSearchFilter.ALL,
-        hideVideoSongs: Boolean = false
+        hideVideoSongs: Boolean = false,
+        podcastsEnabled: Boolean = false
     ): Result<MusicSearchResult> {
         if (!isBuiltInYouTubeEnabled()) {
             return Result.failure(MusicSourceException.Disabled(youTubeMusicSource.displayName))
         }
-        return youTubeMusicSource.search(query, filter, hideVideoSongs)
+        return youTubeMusicSource.search(query, filter, hideVideoSongs, podcastsEnabled)
     }
 
     suspend fun getTrackDetails(trackId: String): Result<MusicTrackDetails> {

@@ -73,6 +73,7 @@ import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.PlayCircleFilled
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RemoveCircleOutline
 import androidx.compose.material.icons.rounded.Search
@@ -180,7 +181,11 @@ fun LibraryScreen(
     onStartSpotifyImport: (String, ImportLanguagePreference, String, YtPlaylistPrivacy) -> Unit = { _, _, _, _ -> },
     onChooseUnmatchedCandidate: (SpotifyTrackItem, com.nivak.player.data.ytmusic.YtMusicItem) -> Unit = { _, _ -> },
     onCancelSpotifyImport: () -> Unit = {},
-    onResetSpotifyImport: () -> Unit = {}
+    onResetSpotifyImport: () -> Unit = {},
+    youtubeImportState: YouTubeImportUiState = YouTubeImportUiState(),
+    onStartYouTubeImport: (String, YtPlaylistPrivacy, Boolean) -> Unit = { _, _, _ -> },
+    onCancelYouTubeImport: () -> Unit = {},
+    onResetYouTubeImport: () -> Unit = {}
 ) {
     val tokens = NivakThemeTokens.colors
     val context = LocalContext.current
@@ -190,6 +195,7 @@ fun LibraryScreen(
     var showCreateDialog by remember { mutableStateOf(false) }
     var showManageFoldersDialog by remember { mutableStateOf(false) }
     var showImportSpotifyDialog by remember { mutableStateOf(false) }
+    var showImportYouTubeDialog by remember { mutableStateOf(false) }
     var pendingDeletePlaylistId by remember { mutableStateOf<Long?>(null) }
     var pendingDeletePlaylistName by remember { mutableStateOf("") }
     var pendingDeleteCard by remember { mutableStateOf<LibraryPlaylistCard?>(null) }
@@ -283,6 +289,10 @@ fun LibraryScreen(
                     onImportSpotify = {
                         onResetSpotifyImport()
                         showImportSpotifyDialog = true
+                    },
+                    onImportYouTube = {
+                        onResetYouTubeImport()
+                        showImportYouTubeDialog = true
                     },
                     onOpenPlaylistCard = onOpenPlaylistCard,
                     onLongPressPlaylistCard = { card ->
@@ -448,6 +458,19 @@ fun LibraryScreen(
                                                 }
                                             )
                                         }
+                                        item(key = "quick_sq_youtube") {
+                                            LibraryQuickSquareTile(
+                                                title = "Import YouTube",
+                                                subtitle = "Playlist link",
+                                                icon = Icons.Rounded.PlayCircleFilled,
+                                                iconTint = Color(0xFFFF0033),
+                                                boxColor = if (tokens.isDark) Color(0xFF211216) else Color(0xFFFFEBEB),
+                                                onClick = {
+                                                    onResetYouTubeImport()
+                                                    showImportYouTubeDialog = true
+                                                }
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -585,6 +608,10 @@ fun LibraryScreen(
                                         onResetSpotifyImport()
                                         showImportSpotifyDialog = true
                                     },
+                                    onImportYouTube = {
+                                        onResetYouTubeImport()
+                                        showImportYouTubeDialog = true
+                                    },
                                     onRescan = onRescanFolders
                                 )
                             }
@@ -609,6 +636,11 @@ fun LibraryScreen(
                     onResetSpotifyImport()
                     showImportSpotifyDialog = true
                 },
+                ContextMenuAction("Import YouTube", Icons.Rounded.PlayCircleFilled) {
+                    importAnchor = headerMenuAnchor
+                    onResetYouTubeImport()
+                    showImportYouTubeDialog = true
+                },
                 ContextMenuAction("Manage folders", Icons.Rounded.Folder, dividerBefore = true) {
                     showManageFoldersDialog = true
                 }
@@ -626,6 +658,20 @@ fun LibraryScreen(
                 onDismiss = {
                     showImportSpotifyDialog = false
                     onResetSpotifyImport()
+                }
+            )
+        }
+
+        if (showImportYouTubeDialog) {
+            ImportYouTubeDialog(
+                ytSignedIn = ytSignedIn,
+                importState = youtubeImportState,
+                anchorInRoot = importAnchor,
+                onStartImport = onStartYouTubeImport,
+                onCancelImport = onCancelYouTubeImport,
+                onDismiss = {
+                    showImportYouTubeDialog = false
+                    onResetYouTubeImport()
                 }
             )
         }
@@ -1147,6 +1193,7 @@ private fun LibrarySectionDetailView(
     onQueryChange: (String) -> Unit,
     onNewPlaylist: () -> Unit,
     onImportSpotify: () -> Unit,
+    onImportYouTube: () -> Unit = {},
     onOpenPlaylistCard: (LibraryPlaylistCard) -> Unit,
     onLongPressPlaylistCard: (LibraryPlaylistCard) -> Unit = {},
     onDeletePlaylist: (Long) -> Unit,
@@ -1361,6 +1408,7 @@ private fun LibrarySectionDetailView(
 
             val showNewPlaylistTile = section == LibrarySectionType.NIVAK_PLAYLISTS && query.isBlank()
             val showImportSpotifyTile = section == LibrarySectionType.SPOTIFY_PLAYLISTS && query.isBlank()
+            val showImportYouTubeTile = section == LibrarySectionType.YT_MUSIC_PLAYLISTS && query.isBlank()
 
             SharedTransitionLayout(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 AnimatedContent(
@@ -1394,6 +1442,15 @@ private fun LibrarySectionDetailView(
                                         title = "Import Spotify",
                                         subtitle = "From a playlist link",
                                         onClick = onImportSpotify
+                                    )
+                                }
+                            } else if (showImportYouTubeTile) {
+                                item(key = "detail_list_imp_yt") {
+                                    DetailActionListRow(
+                                        icon = Icons.Rounded.PlayCircleFilled,
+                                        title = "Import YouTube",
+                                        subtitle = "From a playlist or invite link",
+                                        onClick = onImportYouTube
                                     )
                                 }
                             }
@@ -1489,6 +1546,15 @@ private fun LibrarySectionDetailView(
                                         title = "Import Spotify",
                                         subtitle = "From a playlist link",
                                         onClick = onImportSpotify
+                                    )
+                                }
+                            } else if (showImportYouTubeTile) {
+                                item(key = "detail_grid_imp_yt") {
+                                    DetailActionGridCard(
+                                        icon = Icons.Rounded.PlayCircleFilled,
+                                        title = "Import YouTube",
+                                        subtitle = "From a playlist or invite link",
+                                        onClick = onImportYouTube
                                     )
                                 }
                             }
@@ -1939,6 +2005,7 @@ private fun EmptyModePlaceholder(
     isScanning: Boolean,
     onCreatePlaylist: () -> Unit,
     onImportSpotify: () -> Unit,
+    onImportYouTube: () -> Unit,
     onRescan: () -> Unit
 ) {
     val tokens = NivakThemeTokens.colors
@@ -1987,6 +2054,9 @@ private fun EmptyModePlaceholder(
             if (mode == LibraryMode.ONLINE) {
                 TextButton(onClick = onImportSpotify) {
                     Text("Import Spotify", color = tokens.accent)
+                }
+                TextButton(onClick = onImportYouTube) {
+                    Text("Import YouTube", color = tokens.accent)
                 }
             }
         }

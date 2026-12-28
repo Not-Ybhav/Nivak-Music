@@ -707,7 +707,8 @@ fun NivakApp(
                                                 onAddToQueueAddonTrack = addonViewModel::addToQueueAddonTrack,
                                                 onAddToPlaylistAddonTrack = { track ->
                                                     mainViewModel.openAddToPlaylistSheet(addonViewModel.placeholderSongForTrack(track))
-                                                }
+                                                },
+                                                podcastsEnabled = settings.podcastsEnabled
                                             )
                                         }
                                     }
@@ -730,6 +731,7 @@ fun NivakApp(
                                             val allFolders by libraryViewModel.allFolders.collectAsState()
                                             val isScanning by libraryViewModel.isScanning.collectAsState()
                                             val spotifyImportState by libraryViewModel.spotifyImportState.collectAsState()
+                                            val youtubeImportState by libraryViewModel.youtubeImportState.collectAsState()
 
                                             LibraryScreen(
                                                 sectionsState = sectionsState,
@@ -948,7 +950,18 @@ fun NivakApp(
                                                     )
                                                 },
                                                 onCancelSpotifyImport = libraryViewModel::cancelSpotifyImport,
-                                                onResetSpotifyImport = libraryViewModel::resetSpotifyImport
+                                                onResetSpotifyImport = libraryViewModel::resetSpotifyImport,
+                                                youtubeImportState = youtubeImportState,
+                                                onStartYouTubeImport = { link, privacy, joinCollab ->
+                                                    libraryViewModel.startYouTubeImport(
+                                                        link = link,
+                                                        privacy = privacy,
+                                                        joinIfCollaborative = joinCollab,
+                                                        onYtPlaylistUpdated = { addonViewModel.refreshYtMusicAccountAndFeed() }
+                                                    )
+                                                },
+                                                onCancelYouTubeImport = libraryViewModel::cancelYouTubeImport,
+                                                onResetYouTubeImport = libraryViewModel::resetYouTubeImport
                                             )
                                         }
                                     }
@@ -969,6 +982,38 @@ fun NivakApp(
                             val audioTelemetry by settingsViewModel.audioPipelineTelemetry.collectAsState()
                             val activeRouteLabel by settingsViewModel.activeRouteLabel.collectAsState()
                             val floatOutputConfigured by settingsViewModel.floatOutputConfigured.collectAsState()
+                            val integrationsState by settingsViewModel.integrationsUiState.collectAsState()
+                            val backupRestoreState by settingsViewModel.backupRestoreState.collectAsState()
+                            val integrationsActions = remember(settingsViewModel) {
+                                com.nivak.player.ui.settings.IntegrationsActions(
+                                    onSetDiscordRpcEnabled = settingsViewModel::setDiscordRpcEnabled,
+                                    onVerifyDiscordToken = settingsViewModel::verifyDiscordToken,
+                                    onClearDiscordError = settingsViewModel::clearDiscordError,
+                                    onDisconnectDiscord = settingsViewModel::disconnectDiscord,
+                                    onSetDiscordUseDetails = settingsViewModel::setDiscordUseDetails,
+                                    onSetDiscordShowAudioQuality = settingsViewModel::setDiscordShowAudioQuality,
+                                    onSetDiscordAdvancedMode = settingsViewModel::setDiscordAdvancedMode,
+                                    onSetDiscordStatus = settingsViewModel::setDiscordStatus,
+                                    onSetDiscordActivityType = settingsViewModel::setDiscordActivityType,
+                                    onSetDiscordActivityName = settingsViewModel::setDiscordActivityName,
+                                    onSetDiscordButton1Text = settingsViewModel::setDiscordButton1Text,
+                                    onSetDiscordButton1Visible = settingsViewModel::setDiscordButton1Visible,
+                                    onSetDiscordButton2Text = settingsViewModel::setDiscordButton2Text,
+                                    onSetDiscordButton2Visible = settingsViewModel::setDiscordButton2Visible,
+                                    onStartLastfmBrowserAuth = settingsViewModel::startLastfmBrowserAuth,
+                                    onCancelLastfmAuth = settingsViewModel::cancelLastfmAuth,
+                                    onSaveLastfmApiCredentials = settingsViewModel::saveLastfmApiCredentials,
+                                    onSetLastfmEnabled = settingsViewModel::setLastfmEnabled,
+                                    onSetLastfmScrobbleEnabled = settingsViewModel::setLastfmScrobbleEnabled,
+                                    onSetLastfmNowPlayingEnabled = settingsViewModel::setLastfmNowPlayingEnabled,
+                                    onSetLastfmPrimaryArtistOnly = settingsViewModel::setLastfmPrimaryArtistOnly,
+                                    onSetScrobbleMinDurationSec = settingsViewModel::setScrobbleMinDurationSec,
+                                    onSetScrobbleDelayPercent = settingsViewModel::setScrobbleDelayPercent,
+                                    onSetScrobbleDelaySeconds = settingsViewModel::setScrobbleDelaySeconds,
+                                    onFlushPendingScrobbles = settingsViewModel::flushPendingScrobbles,
+                                    onDisconnectLastfm = settingsViewModel::disconnectLastfm
+                                )
+                            }
                             val prefActions = remember(settingsViewModel) {
                                 com.nivak.player.ui.settings.SettingsPreferenceActions(
                                     onOutputPrecisionChange = settingsViewModel::setOutputPrecisionMode,
@@ -1001,7 +1046,8 @@ fun NivakApp(
                                     onHideTopPicksChange = settingsViewModel::setHideTopPicks,
                                     onHideFindYourMoodChange = settingsViewModel::setHideFindYourMood,
                                     onHideCategoryChipsChange = settingsViewModel::setHideCategoryChips,
-                                    onSquareVideoThumbnailsChange = settingsViewModel::setSquareVideoThumbnails
+                                    onSquareVideoThumbnailsChange = settingsViewModel::setSquareVideoThumbnails,
+                                    onPodcastsEnabledChange = settingsViewModel::setPodcastsEnabled
                                 )
                             }
 
@@ -1016,6 +1062,14 @@ fun NivakApp(
                                 activeRouteLabel = activeRouteLabel,
                                 floatOutputConfigured = floatOutputConfigured,
                                 preferenceActions = prefActions,
+                                integrationsState = integrationsState,
+                                integrationsActions = integrationsActions,
+                                backupRestoreState = backupRestoreState,
+                                onCreateCsvBackup = settingsViewModel::createCsvBackup,
+                                onInspectRestoreCsvUri = settingsViewModel::inspectRestoreCsvUri,
+                                onConfirmRestoreCsv = settingsViewModel::confirmRestoreCsv,
+                                onDismissPendingRestore = settingsViewModel::dismissPendingRestore,
+                                onDismissBackupStatus = settingsViewModel::dismissBackupStatus,
                                 onCheckForUpdates = settingsViewModel::checkForUpdates,
                                 onSelectUpdateAsset = settingsViewModel::selectUpdateAsset,
                                 onDownloadAndVerifyUpdate = settingsViewModel::downloadAndVerifyUpdate,
@@ -1278,7 +1332,21 @@ fun NivakApp(
                                         navController.popBackStack()
                                     },
                                     isSyncedWithYt = libraryViewModel.isPlaylistSyncedWithYt(id),
-                                    sharedCoverKey = sharedKey
+                                    sharedCoverKey = sharedKey,
+                                    onFetchPlaylistSuggestions = if (id >= 0L) {
+                                        { excluded ->
+                                            libraryViewModel.loadPlaylistSuggestions(
+                                                playlistId = id,
+                                                playlistTitle = playlistObj?.name ?: name,
+                                                currentSongs = songs,
+                                                excludedKeys = excluded
+                                            )
+                                        }
+                                    } else null,
+                                    onAddSuggestedTrack = if (id >= 0L) {
+                                        { sug -> libraryViewModel.addSuggestedItemToPlaylist(id, sug) }
+                                    } else null,
+                                    onPlaySuggestedTrack = { sug -> addonViewModel.playYtMusicItem(sug) }
                                 )
                             }
                             fixMatchSongTarget?.let { targetSong ->
@@ -1499,7 +1567,12 @@ fun NivakApp(
                                             onDeletePlaylist = addonViewModel::deleteOnlinePlaylistConfirmed,
                                             isImportedSpotifyPlaylist = addonViewModel.isSpotifyImportedPlaylist(plPage.browseId),
                                             onSearchFixMatch = addonViewModel::searchFixMatchCandidates,
-                                            onApplyFixMatch = addonViewModel::fixOnlinePlaylistTrackMatch
+                                            onApplyFixMatch = addonViewModel::fixOnlinePlaylistTrackMatch,
+                                            onEnableCollaboration = addonViewModel::enableOnlinePlaylistCollaboration,
+                                            onDisableCollaboration = addonViewModel::disableOnlinePlaylistCollaboration,
+                                            onAddSuggestion = addonViewModel::addSuggestionToOnlinePlaylist,
+                                            onDismissSuggestion = addonViewModel::dismissSuggestionFromOnlinePlaylist,
+                                            onRefreshSuggestions = addonViewModel::refreshOnlinePlaylistSuggestions
                                         )
                                     }
                                     is com.nivak.player.ui.addons.AddonViewModel.OnlineOverlayPage.Artist -> {
@@ -1608,6 +1681,7 @@ fun NivakApp(
                             spotifyCanvasEnabled = !settings.spotifyCanvasDisabled && spotifyCanvasAuth.hasCookie,
                             spotifyCanvasPrioritize = settings.spotifyCanvasPrioritize,
                             spotifyCanvasAutoHideControls = settings.spotifyCanvasAutoHideControls,
+                            lyricsShareShowLogo = settings.lyricsShareShowLogo,
                             blurUnfocusedLyrics = settings.blurUnfocusedLyrics,
                             lyricsOffsetMs = settings.lyricsOffsetMs,
                             reducedEffects = settings.reducedEffects,
@@ -1628,6 +1702,7 @@ fun NivakApp(
                             },
                             onSelectLyricsStyle = mainViewModel::setLyricsStyle,
                             onSelectLyricsBackgroundMode = mainViewModel::setLyricsBackgroundMode,
+                            onSetLyricsShareShowLogo = mainViewModel::setLyricsShareShowLogo,
                             onAdjustLyricsOffsetMs = mainViewModel::setLyricsOffsetMs,
                             onMinimize = { animatePlayerExpanded(false, 0f) },
                             onMinimizeDragDelta = { dy ->
@@ -1657,6 +1732,7 @@ fun NivakApp(
                             onRestoreAnimatedCanvas = mainViewModel::restoreAnimatedCanvas,
                             onPlayNext = mainViewModel::playNext,
                             onAddToQueue = mainViewModel::addToQueue,
+                            onStartRadio = mainViewModel::startRadioForSong,
                             onAddToPlaylist = mainViewModel::openAddToPlaylistSheet,
                             onShareSong = mainViewModel::shareSongAsYtMusicLink,
                             onShowSongInfo = mainViewModel::openSongInfo,

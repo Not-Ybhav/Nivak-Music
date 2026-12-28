@@ -16,6 +16,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -109,6 +110,7 @@ private data class ChaseWordNode(
 @Immutable
 private data class ChasePhraseNode(
     val index: Int,
+    val sourceIndex: Int,
     val startMs: Long,
     val endMs: Long,
     val worldY: Float,
@@ -126,6 +128,9 @@ fun ChaseLyricsStage(
     inkColor: Color,
     artworkColors: List<Color>,
     onSeekTo: (Long) -> Unit,
+    picking: Boolean = false,
+    onLongPressLine: (Int) -> Unit = {},
+    onTogglePickLine: (Int) -> Unit = {},
     modifier: Modifier = Modifier,
     isPlaying: Boolean = true
 ) {
@@ -159,11 +164,13 @@ fun ChaseLyricsStage(
     val activeHaloRadiusPx = with(density) { 22.dp.toPx() }
 
     val phrases = remember(lines, wordSyncEnabled, wordGapPx, connectorSpanPx, stepOffsetPx) {
-        val valid = lines.filter { !it.isGap && it.text.isNotBlank() }
+        val valid = lines.mapIndexedNotNull { srcIdx, line ->
+            if (!line.isGap && line.text.isNotBlank()) srcIdx to line else null
+        }
         val built = ArrayList<ChasePhraseNode>(valid.size)
         var cursorX = 0f
-        valid.forEachIndexed { idx, line ->
-            val nextStart = valid.getOrNull(idx + 1)?.timestampMs ?: (line.timestampMs + 3600L)
+        valid.forEachIndexed { idx, (srcIdx, line) ->
+            val nextStart = valid.getOrNull(idx + 1)?.second?.timestampMs ?: (line.timestampMs + 3600L)
             val endMs = maxOf(nextStart, line.timestampMs + 600L)
             val words = when {
                 wordSyncEnabled && line.hasWordSync -> line.words
@@ -194,6 +201,7 @@ fun ChaseLyricsStage(
             val exitX = cursorX.coerceAtLeast(entryX + 20f)
             built += ChasePhraseNode(
                 index = idx,
+                sourceIndex = srcIdx,
                 startMs = line.timestampMs,
                 endMs = endMs,
                 worldY = laneY,
@@ -301,22 +309,45 @@ fun ChaseLyricsStage(
             modifier = Modifier
                 .fillMaxSize()
                 .fadingEdge(hFadeBrush)
-                .pointerInput(phrases, viewportW) {
-                    detectTapGestures { offset ->
-                        val worldTapX = offset.x - focusScreenX + camX
-                        var closest: ChaseWordNode? = null
-                        var bestDist = Float.MAX_VALUE
-                        phrases.forEach { p ->
-                            p.words.forEach { w ->
-                                val d = abs(w.centerX - worldTapX)
-                                if (d < bestDist) {
-                                    bestDist = d
-                                    closest = w
+                .pointerInput(phrases, viewportW, picking) {
+                    detectTapGestures(
+                        onLongPress = { offset ->
+                            val worldTapX = offset.x - focusScreenX + camX
+                            var closestPhrase: ChasePhraseNode? = null
+                            var bestDist = Float.MAX_VALUE
+                            phrases.forEach { p ->
+                                p.words.forEach { w ->
+                                    val d = abs(w.centerX - worldTapX)
+                                    if (d < bestDist) {
+                                        bestDist = d
+                                        closestPhrase = p
+                                    }
                                 }
                             }
+                            closestPhrase?.let { onLongPressLine(it.sourceIndex) }
+                        },
+                        onTap = { offset ->
+                            val worldTapX = offset.x - focusScreenX + camX
+                            var closestPhrase: ChasePhraseNode? = null
+                            var closestWord: ChaseWordNode? = null
+                            var bestDist = Float.MAX_VALUE
+                            phrases.forEach { p ->
+                                p.words.forEach { w ->
+                                    val d = abs(w.centerX - worldTapX)
+                                    if (d < bestDist) {
+                                        bestDist = d
+                                        closestPhrase = p
+                                        closestWord = w
+                                    }
+                                }
+                            }
+                            if (picking) {
+                                closestPhrase?.let { onTogglePickLine(it.sourceIndex) }
+                            } else {
+                                closestWord?.let { onSeekTo(it.startMs) }
+                            }
                         }
-                        closest?.let { onSeekTo(it.startMs) }
-                    }
+                    )
                 }
                 .pointerInput(phrases) {
                     var dragStartCamX = 0f
@@ -591,6 +622,10 @@ fun BubbleLyricsStage(
     targetFocusOffset: Int,
     onSeekTo: (Long) -> Unit,
     onStopBrowsing: () -> Unit,
+    picking: Boolean = false,
+    pickedIndices: Set<Int> = emptySet(),
+    onLongPressLine: (Int) -> Unit = {},
+    onTogglePickLine: (Int) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     // Dynamically themed pill accent matching the currently playing song's artwork colors
@@ -616,8 +651,8 @@ fun BubbleLyricsStage(
         }
     }
 
-    LaunchedEffect(activeIndex, isUserBrowsing) {
-        if (activeIndex >= 0 && !isUserBrowsing) {
+    LaunchedEffect(activeIndex, isUserBrowsing, picking) {
+        if (activeIndex >= 0 && !isUserBrowsing && !picking) {
             listState.animateScrollToItem(index = activeIndex, scrollOffset = targetFocusOffset)
         }
     }
@@ -704,8 +739,10 @@ fun BubbleLyricsStage(
                         }
                     }
 
+                    val isPicked = idx in pickedIndices
                     val rowScale by animateFloatAsState(
                         targetValue = when {
+                            isPicked -> 0.96f
                             isActive -> 1.0f
                             distance == 1 -> 0.84f
                             else -> 0.72f
@@ -715,6 +752,8 @@ fun BubbleLyricsStage(
                     )
                     val rowAlpha by animateFloatAsState(
                         targetValue = when {
+                            isPicked -> 1.0f
+                            picking -> 0.56f
                             isActive -> 1.0f
                             isUserBrowsing -> 0.72f
                             distance == 1 -> 0.52f
@@ -726,7 +765,7 @@ fun BubbleLyricsStage(
                     )
                     val blurDp by animateDpAsState(
                         targetValue = when {
-                            reducedEffects || !blurUnfocused || isActive || isUserBrowsing -> 0.dp
+                            reducedEffects || !blurUnfocused || isActive || isUserBrowsing || picking -> 0.dp
                             distance == 1 -> 1.1.dp
                             else -> 2.1.dp
                         },
@@ -738,7 +777,7 @@ fun BubbleLyricsStage(
                         line = line,
                         words = words,
                         isActive = isActive,
-                        positionMs = positionMs,
+                        positionMs = if (isActive) positionMs else -1L,
                         inkColor = inkColor,
                         pillAccent = pillAccent,
                         pillInk = pillInk,
@@ -757,13 +796,28 @@ fun BubbleLyricsStage(
                                 alpha = rowAlpha
                                 transformOrigin = TransformOrigin(0.5f, 0.5f)
                             }
-                            .clickable(
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(
+                                when {
+                                    isPicked -> inkColor.copy(alpha = 0.16f)
+                                    picking -> inkColor.copy(alpha = 0.05f)
+                                    else -> Color.Transparent
+                                }
+                            )
+                            .combinedClickable(
                                 interactionSource = remember { MutableInteractionSource() },
-                                indication = null
-                            ) {
-                                onStopBrowsing()
-                                onSeekTo(line.timestampMs)
-                            }
+                                indication = null,
+                                onLongClick = { onLongPressLine(idx) },
+                                onClick = {
+                                    if (picking) {
+                                        onTogglePickLine(idx)
+                                    } else {
+                                        onStopBrowsing()
+                                        onSeekTo(line.timestampMs)
+                                    }
+                                }
+                            )
+                            .then(if (picking) Modifier.padding(horizontal = 8.dp, vertical = 6.dp) else Modifier)
                     )
                 }
             }
@@ -974,6 +1028,7 @@ fun MinimalWordWipeLine(
     inkColor: Color,
     isDark: Boolean,
     onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val textMeasurer = rememberTextMeasurer()
@@ -1000,6 +1055,7 @@ fun MinimalWordWipeLine(
             centered = false,
             kineticPop = false,
             onClick = onClick,
+            onLongClick = onLongClick,
             modifier = modifier
         )
         return
@@ -1008,9 +1064,10 @@ fun MinimalWordWipeLine(
     FlowRow(
         modifier = modifier
             .fillMaxWidth()
-            .clickable(
+            .combinedClickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
+                onLongClick = onLongClick,
                 onClick = onClick
             )
             .padding(vertical = 2.dp),

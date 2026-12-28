@@ -167,7 +167,8 @@ fun SearchScreen(
     onToggleLikeAddonTrack: (AddonSearchTrack) -> Unit = {},
     onPlayNextAddonTrack: (AddonSearchTrack) -> Unit = {},
     onAddToQueueAddonTrack: (AddonSearchTrack) -> Unit = {},
-    onAddToPlaylistAddonTrack: (AddonSearchTrack) -> Unit = {}
+    onAddToPlaylistAddonTrack: (AddonSearchTrack) -> Unit = {},
+    podcastsEnabled: Boolean = false
 ) {
     val tokens = NivakThemeTokens.colors
     var localTab by remember { mutableStateOf(SearchTab.ALL) }
@@ -347,14 +348,20 @@ fun SearchScreen(
             Spacer(modifier = Modifier.height(6.dp))
         }
 
-        // Filter Chips row (All / Songs / Artists / Albums / Playlists) for YouTube & Library
+        LaunchedEffect(podcastsEnabled, onlineSearchFilter) {
+            if (!podcastsEnabled && onlineSearchFilter == OnlineSearchFilter.PODCASTS) {
+                onSelectOnlineFilter(OnlineSearchFilter.ALL)
+            }
+        }
+
+        // Filter Chips row (All / Songs / Artists / Albums / Playlists / Podcasts) for YouTube & Library
         if (query.isNotBlank() && searchSection != SearchSection.ADDONS) {
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 20.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 if (searchSection == SearchSection.YOUTUBE) {
-                    items(OnlineSearchFilter.entries, key = { it.name }) { filter ->
+                    items(OnlineSearchFilter.availableFilters(podcastsEnabled), key = { it.name }) { filter ->
                         val isSelected = onlineSearchFilter == filter
                         val bg by animateColorAsState(if (isSelected) tokens.chipActiveBg else tokens.chipInactiveBg, tween(160), label = "of_bg")
                         val fg by animateColorAsState(if (isSelected) tokens.chipActiveFg else tokens.chipInactiveFg, tween(160), label = "of_fg")
@@ -605,12 +612,17 @@ fun SearchScreen(
                             val showArtists = onlineSearchFilter == OnlineSearchFilter.ALL || onlineSearchFilter == OnlineSearchFilter.ARTISTS
                             val showAlbums = onlineSearchFilter == OnlineSearchFilter.ALL || onlineSearchFilter == OnlineSearchFilter.ALBUMS
                             val showPlaylists = onlineSearchFilter == OnlineSearchFilter.ALL || onlineSearchFilter == OnlineSearchFilter.PLAYLISTS
+                            val showPodcasts = podcastsEnabled &&
+                                (onlineSearchFilter == OnlineSearchFilter.ALL || onlineSearchFilter == OnlineSearchFilter.PODCASTS)
 
                             val topId = if (onlineSearchFilter == OnlineSearchFilter.ALL) top?.id else null
                             val songsList = ytSearchResults.songs
                             val artistsList = ytSearchResults.artists.filterNot { (it.browseId ?: it.id) == (top?.browseId ?: topId) && top?.kind == YtMusicItemKind.ARTIST }
                             val albumsList = ytSearchResults.albums.filterNot { (it.browseId ?: it.id) == (top?.browseId ?: topId) && top?.kind == YtMusicItemKind.ALBUM }
                             val playlistsList = ytSearchResults.playlists.filterNot { (it.browseId ?: it.id) == (top?.browseId ?: topId) && top?.kind == YtMusicItemKind.PLAYLIST }
+                            val podcastsList = if (podcastsEnabled) {
+                                ytSearchResults.podcasts.filterNot { (it.browseId ?: it.id) == (top?.browseId ?: topId) && top?.isPodcastOrEpisode == true }
+                            } else emptyList()
 
                             if (showSongs && songsList.isNotEmpty()) {
                                 val displayedSongs = if (onlineSearchFilter == OnlineSearchFilter.ALL) songsList.take(5) else songsList
@@ -720,6 +732,33 @@ fun SearchScreen(
                                         },
                                         onToggleLike = { onToggleLikeYtItem(pl) },
                                         onMoreClick = { anchor -> activeMenu = SearchMenuTarget.Yt(pl, anchor) }
+                                    )
+                                }
+                            }
+
+                            if (showPodcasts && podcastsList.isNotEmpty()) {
+                                val displayedPodcasts = if (onlineSearchFilter == OnlineSearchFilter.ALL) podcastsList.take(4) else podcastsList
+                                item(key = "yt_hdr_podcasts") {
+                                    SearchSectionHeader(
+                                        title = "Podcasts",
+                                        showAll = onlineSearchFilter == OnlineSearchFilter.ALL && podcastsList.size > 3,
+                                        onShowAll = { onSelectOnlineFilter(OnlineSearchFilter.PODCASTS) }
+                                    )
+                                }
+                                items(displayedPodcasts, key = { "yt_pod_${it.kind}_${it.browseId ?: it.id}" }) { pod ->
+                                    SearchSongActionRow(
+                                        title = pod.title,
+                                        subtitle = pod.subtitle.ifBlank { if (pod.kind == YtMusicItemKind.PODCAST) "Podcast" else "Episode" },
+                                        artworkUri = pod.artworkUrl,
+                                        seed = pod.title,
+                                        isLiked = pod.id in likedOnlineKeys,
+                                        onClick = {
+                                            dismissKeyboard()
+                                            onSubmitQuery(query)
+                                            onPlayYtItem(pod)
+                                        },
+                                        onToggleLike = { onToggleLikeYtItem(pod) },
+                                        onMoreClick = { anchor -> activeMenu = SearchMenuTarget.Yt(pod, anchor) }
                                     )
                                 }
                             }
@@ -1384,7 +1423,8 @@ private fun buildCleanYtSongSubtitle(item: YtMusicItem): String {
             YtMusicItemKind.ALBUM -> "Album"
             YtMusicItemKind.PLAYLIST -> "Playlist"
             YtMusicItemKind.ARTIST -> "Artist"
-            YtMusicItemKind.SONG -> ""
+            YtMusicItemKind.PODCAST -> "Podcast"
+            YtMusicItemKind.SONG -> if (item.isPodcastEpisode) "Podcast" else ""
         }
         if (kindTag.isNotEmpty()) add(kindTag)
         val a = item.artist.takeIf { it.isNotBlank() && !it.equals("Unknown Artist", true) }

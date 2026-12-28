@@ -64,14 +64,22 @@ class YouTubeMusicSource @Inject constructor(
     override suspend fun search(
         query: String,
         filter: OnlineSearchFilter,
-        hideVideoSongs: Boolean
+        hideVideoSongs: Boolean,
+        podcastsEnabled: Boolean
     ): Result<MusicSearchResult> = withContext(Dispatchers.IO) {
         val clean = query.trim()
         if (clean.isBlank()) return@withContext Result.success(MusicSearchResult())
 
         // Always use YouTube Music InnerTube WEB_REMIX search (with Songs filter & hl/gl),
         // never falling back to generic YouTube search.
-        val ytAttempt = runCatching { ytMusicClient.search(clean, filter, hideVideoSongs = hideVideoSongs) }
+        val ytAttempt = runCatching {
+            ytMusicClient.search(
+                query = clean,
+                filter = filter,
+                hideVideoSongs = hideVideoSongs,
+                podcastsEnabled = podcastsEnabled
+            )
+        }
         ytAttempt.fold(
             onSuccess = { ytRes ->
                 Result.success(
@@ -80,7 +88,8 @@ class YouTubeMusicSource @Inject constructor(
                         songs = ytRes.songs,
                         artists = ytRes.artists,
                         albums = ytRes.albums,
-                        playlists = ytRes.playlists
+                        playlists = ytRes.playlists,
+                        podcasts = ytRes.podcasts
                     )
                 )
             },
@@ -96,6 +105,7 @@ class YouTubeMusicSource @Inject constructor(
             OnlineSearchFilter.ARTISTS -> listOf(YoutubeSearchQueryHandlerFactory.MUSIC_ARTISTS)
             OnlineSearchFilter.ALBUMS -> listOf(YoutubeSearchQueryHandlerFactory.MUSIC_ALBUMS)
             OnlineSearchFilter.PLAYLISTS -> listOf(YoutubeSearchQueryHandlerFactory.MUSIC_PLAYLISTS)
+            OnlineSearchFilter.PODCASTS -> listOf(YoutubeSearchQueryHandlerFactory.MUSIC_PLAYLISTS)
         }
         val extractor = ServiceList.YouTube.getSearchExtractor(query, contentFilters, "")
         extractor.fetchPage()

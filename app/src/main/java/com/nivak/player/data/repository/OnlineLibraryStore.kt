@@ -299,6 +299,33 @@ class OnlineLibraryStore @Inject constructor(
         }
     }
 
+    fun mergeRestoredOnlineLibrary(
+        artists: List<YtMusicItem>,
+        albums: List<YtMusicItem>,
+        playlistStats: Map<String, LibraryPlayStat>
+    ) {
+        if (artists.isEmpty() && albums.isEmpty() && playlistStats.isEmpty()) return
+        updateAndPersist { cur ->
+            val mergedArtists = (cur.localSubscribedArtists + artists)
+                .distinctBy { (it.browseId ?: ArtistGrouping.normalizeKey(it.title)).lowercase() }
+            val mergedAlbums = (cur.ytLibraryAlbums + albums)
+                .distinctBy { (it.browseId ?: it.id).lowercase() }
+            val mergedStats = cur.playlistStats.toMutableMap()
+            playlistStats.forEach { (k, v) ->
+                val prev = mergedStats[k]
+                mergedStats[k] = if (prev == null) v else LibraryPlayStat(
+                    playCount = maxOf(prev.playCount, v.playCount),
+                    lastPlayedAtMs = maxOf(prev.lastPlayedAtMs, v.lastPlayedAtMs)
+                )
+            }
+            cur.copy(
+                localSubscribedArtists = mergedArtists,
+                ytLibraryAlbums = mergedAlbums,
+                playlistStats = mergedStats
+            )
+        }
+    }
+
     private fun updateAndPersist(transform: (OnlineLibrarySnapshot) -> OnlineLibrarySnapshot) {
         var nextSnapshot: OnlineLibrarySnapshot? = null
         _snapshot.update { cur ->
