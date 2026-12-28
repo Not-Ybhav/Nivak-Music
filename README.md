@@ -31,21 +31,6 @@
 
 ---
 
-## Screenshots
-
-<p align="center">
-  <a href="https://ibb.co/V0wRbyhD"><img src="https://i.ibb.co/Q7DLhBqn/Screenshot-20261222-230802-Nivak-2.jpg" alt="NivakPlayer Screenshot 1" width="220" /></a>
-  <a href="https://ibb.co/5XkRmm99"><img src="https://i.ibb.co/bjFKTT33/Screenshot-20261222-230809-Nivak-2.jpg" alt="NivakPlayer Screenshot 2" width="220" /></a>
-  <a href="https://ibb.co/cSJBqzsw"><img src="https://i.ibb.co/5gT0ZqJk/Screenshot-20261222-230822-Nivak-2.jpg" alt="NivakPlayer Screenshot 3" width="220" /></a>
-  <a href="https://ibb.co/Pvvtkb8M"><img src="https://i.ibb.co/zTTNdLwF/Screenshot-20261222-230827-Nivak-2.jpg" alt="NivakPlayer Screenshot 4" width="220" /></a>
-  <a href="https://ibb.co/chK8dZCx"><img src="https://i.ibb.co/TMD057br/Screenshot-20261222-230833-Nivak-2.jpg" alt="NivakPlayer Screenshot 5" width="220" /></a>
-  <a href="https://ibb.co/vx3NTYQp"><img src="https://i.ibb.co/hRBG4fZb/Screenshot-20261227-224036-Nivak.png" alt="Screenshot-20261227-224036-Nivak" width="220" /></a>
-  <a href="https://ibb.co/m5mJK78k"><img src="https://i.ibb.co/jkdhYFRm/Screenshot-20261227-210232-Moto-App-Launcher-2.jpg" alt="Screenshot-20261227-210232-Moto-App-Launcher-2" width="220" /></a>
-  <a href="https://ibb.co/h14dpFqt"><img src="https://i.ibb.co/Lhcg4dG2/Screenshot-20261227-210243-Moto-App-Launcher-2.jpg" alt="Screenshot-20261227-210243-Moto-App-Launcher-2" width="220" /></a>
-</p>
-
----
-
 ## Features
 
 ### YouTube Music Client, Local & Hi-Res Lossless Audio
@@ -107,3 +92,4 @@
 - [**BitChord**](https://github.com/TeamBitChord/BitChord) — visual inspiration and addon support architecture.
 - [**am-lyrics**](https://github.com/binimum/am-lyrics) — Apple Music-style synced word-by-word lyrics and TTML timing inspiration (`MPL-2.0`).
 - [**BitChord Morphe Patches**](https://github.com/Hexclyde/bitchord-morphe-patches) — Telegram TDLib streaming concept reference.
+- [**Archivetune**](https://github.com/rukamori/ArchiveTune) - Widgets and lyrics romanization.
