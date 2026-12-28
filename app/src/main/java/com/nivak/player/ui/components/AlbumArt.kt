@@ -130,9 +130,11 @@ fun AlbumArt(
     isPlaying: Boolean = true
 ) {
     val context = LocalContext.current
-    val resolvedUri = remember(artworkUri) {
+    val upgradedUri = remember(artworkUri) {
         com.nivak.player.data.addons.BitChordParser.upgradeArtworkUrl(artworkUri) ?: artworkUri
     }
+    var useRawFallback by remember(artworkUri) { mutableStateOf(false) }
+    val resolvedUri = if (useRawFallback) artworkUri else upgradedUri
     val fallback = remember(seed) { fallbackGradientColors(seed) }
     var loadFailed by remember(resolvedUri) { mutableStateOf(resolvedUri.isNullOrBlank()) }
     val imageRequest = remember(context, resolvedUri, crossfade, maxSizePx) {
@@ -159,7 +161,13 @@ fun AlbumArt(
                 model = imageRequest,
                 contentDescription = contentDescription,
                 contentScale = ContentScale.Crop,
-                onError = { loadFailed = true },
+                onError = {
+                    if (!useRawFallback && !artworkUri.isNullOrBlank() && upgradedUri != artworkUri) {
+                        useRawFallback = true
+                    } else {
+                        loadFailed = true
+                    }
+                },
                 modifier = Modifier.fillMaxSize()
             )
         } else if (useRotatingDiscFallback) {

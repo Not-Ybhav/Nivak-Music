@@ -114,6 +114,10 @@ class AddonViewModel @Inject constructor(
         .map { it.defaultToAddonSearch }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
+    val directStreamFromAddons: StateFlow<Boolean> = settingsDataStore.settings
+        .map { it.directStreamFromAddons }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
     val trackLengthToleranceSec: StateFlow<Int> = settingsDataStore.settings
         .map { it.addonTrackLengthToleranceSec }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 5)
@@ -428,7 +432,11 @@ class AddonViewModel @Inject constructor(
                 if (shelves.isNotEmpty()) _ytHomeShelves.value = shelves
 
                 val moods = moodsDef.await()
-                if (moods.isNotEmpty()) _ytMoods.value = moods
+                if (moods.isNotEmpty()) {
+                    _ytMoods.value = moods
+                    val enrichedMoods = runCatching { ytMusicClient.enrichMoodArtworks(moods) }.getOrDefault(moods)
+                    if (enrichedMoods.isNotEmpty()) _ytMoods.value = enrichedMoods
+                }
 
                 if (signedIn) {
                     accountDef.await()?.let { info ->
@@ -541,21 +549,50 @@ class AddonViewModel @Inject constructor(
     }
 
     fun openYtMood(mood: YtMusicMood) {
-        val bid = mood.browseId.ifBlank { mood.title }
+        val shelfId = "mood_${mood.title}"
+        val fallbackBid = mood.browseId.ifBlank { mood.title }
         pushOnlinePage(
-            OnlineOverlayPage.Playlist(
-                YtMusicCollectionPage(
-                    browseId = bid,
-                    title = mood.title,
-                    subtitle = "Mood & Genre • YouTube Music"
-                )
+            OnlineOverlayPage.ShelfDetail(
+                id = shelfId,
+                title = mood.title,
+                artistName = "Find Your Mood",
+                items = emptyList(),
+                accentArtworkUrl = mood.artworkUrl
             )
         )
         _isLoadingOnlinePage.value = true
         viewModelScope.launch {
-            val tracks = ytMusicClient.fetchMoodTracks(mood, hideVideoSongs = hideVideoSongs.value)
-            updatePlaylistInStack(bid) {
-                it.copy(artworkUrl = tracks.firstOrNull()?.artworkUrl, tracks = tracks)
+            val catalogue = ytMusicClient.fetchMoodCatalogue(mood, hideVideoSongs = hideVideoSongs.value)
+            val hasCollections = catalogue.any { it.kind != YtMusicItemKind.SONG }
+            val heroArt = mood.artworkUrl ?: catalogue.firstOrNull { !it.artworkUrl.isNullOrBlank() }?.artworkUrl
+            if (hasCollections || catalogue.isEmpty()) {
+                _onlinePageStack.update { stack ->
+                    stack.map { entry ->
+                        if (entry is OnlineOverlayPage.ShelfDetail && entry.id == shelfId) {
+                            entry.copy(items = catalogue, accentArtworkUrl = heroArt)
+                        } else {
+                            entry
+                        }
+                    }
+                }
+            } else {
+                _onlinePageStack.update { stack ->
+                    stack.map { entry ->
+                        if (entry is OnlineOverlayPage.ShelfDetail && entry.id == shelfId) {
+                            OnlineOverlayPage.Playlist(
+                                YtMusicCollectionPage(
+                                    browseId = fallbackBid,
+                                    title = mood.title,
+                                    subtitle = "Mood & Genre • YouTube Music",
+                                    artworkUrl = heroArt,
+                                    tracks = catalogue
+                                )
+                            )
+                        } else {
+                            entry
+                        }
+                    }
+                }
             }
             _isLoadingOnlinePage.value = false
         }
@@ -1096,6 +1133,12 @@ class AddonViewModel @Inject constructor(
         }
     }
 
+    fun setDirectStreamFromAddons(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsDataStore.setDirectStreamFromAddons(enabled && addons.value.isNotEmpty())
+        }
+    }
+
     fun setTrackLengthToleranceSec(seconds: Int) {
         viewModelScope.launch { settingsDataStore.setAddonTrackLengthToleranceSec(seconds) }
     }
@@ -1137,6 +1180,7 @@ class AddonViewModel @Inject constructor(
             _isBusy.value = true
             when (val res = addonRepository.addOrUpdateAddon(trimmed, customName, existingId)) {
                 is AddonResult.Success -> {
+                    addonClient.clearAddonCooldown(res.data.id)
                     val label = if (res.data.healthStatus.name == "ONLINE") {
                         "Added ${res.data.displayName} (${res.data.healthMessage})"
                     } else {
@@ -1154,13 +1198,17 @@ class AddonViewModel @Inject constructor(
     fun refreshAllHealth() {
         viewModelScope.launch {
             _isBusy.value = true
-            addons.value.forEach { addonRepository.refreshHealth(it.id) }
+            addons.value.forEach {
+                addonClient.clearAddonCooldown(it.id)
+                addonRepository.refreshHealth(it.id)
+            }
             _isBusy.value = false
             _statusMessage.value = "Refreshed all addon statuses"
         }
     }
 
     fun toggleAddonEnabled(addonId: String, enabled: Boolean) {
+        addonClient.clearAddonCooldown(addonId)
         viewModelScope.launch { addonRepository.toggleEnabled(addonId, enabled) }
     }
 
@@ -1332,52 +1380,14 @@ class AddonViewModel @Inject constructor(
 
     fun streamTrack(track: AddonSearchTrack, videoIdForRadio: String? = null) {
         val enabledAddons = addons.value.filter { it.enabled && !it.requiresBitChordAuth }
-        val isDirectAddonPick = track.addonId.isNotBlank() && enabledAddons.any { it.id == track.addonId }
+        val useDirectAddon = directStreamFromAddons.value && enabledAddons.isNotEmpty()
         val ytVideoId = (videoIdForRadio?.takeIf { it.matches(Regex("""^[A-Za-z0-9_-]{11}$""")) }
             ?: track.trackId.takeIf { it.matches(Regex("""^[A-Za-z0-9_-]{11}$""")) })
 
-        // Instant zero-wait start for YouTube Music tracks: start playback immediately via lazy URI
-        // while ExoPlayer buffers & addon Hi-Res lookup runs concurrently in the background!
-        if (!isDirectAddonPick && !ytVideoId.isNullOrBlank()) {
-            playbackController.setUpgradingQuality(false)
-            val stableId = -((abs("ytmusic:$ytVideoId".hashCode().toLong()) % 900_000_000L) + 20_000_000L)
-            val highArtwork = BitChordParser.upgradeArtworkUrl(track.artworkUrl) ?: track.artworkUrl
-            val instantSong = Song(
-                id = stableId,
-                title = track.title,
-                artist = track.artist.ifBlank { "Unknown Artist" },
-                album = track.album.ifBlank { "YouTube Music" },
-                albumArtist = track.artist.ifBlank { "Unknown Artist" },
-                albumId = stableId,
-                genre = "",
-                year = 0,
-                trackNumber = 0,
-                durationMs = track.durationSec * 1000L,
-                contentUri = com.nivak.player.data.sources.SourceManager.lazyStreamUri(ytVideoId),
-                artworkUri = highArtwork,
-                filePath = "ytmusic://$ytVideoId",
-                folderPath = "ytmusic://$ytVideoId",
-                folderName = "YouTube Music",
-                fileSizeBytes = 0L,
-                dateAddedSec = System.currentTimeMillis() / 1000L,
-                codec = "OPUS",
-                bitrateKbps = 128,
-                sampleRateHz = 48000,
-                bitDepth = 16,
-                isLossless = false
-            )
-            val ytItem = YtMusicItem(
-                id = ytVideoId,
-                title = track.title,
-                subtitle = track.artist,
-                artist = track.artist,
-                album = track.album,
-                artworkUrl = highArtwork,
-                durationSec = track.durationSec,
-                kind = YtMusicItemKind.SONG,
-                musicVideoType = YtMusicClient.MUSIC_VIDEO_TYPE_ATV
-            )
-            playbackController.playOnlineSongWithRadio(instantSong, ytItem)
+        // Default (Direct stream from addons = OFF): ALWAYS start YT Music standard quality first
+        // so playback starts immediately, while Hi-Res addon fetching & replacement run in background.
+        if (!useDirectAddon && !ytVideoId.isNullOrBlank()) {
+            startInstantYtPlayback(track = track, ytVideoId = ytVideoId)
             return
         }
 
@@ -1386,23 +1396,34 @@ class AddonViewModel @Inject constructor(
 
         viewModelScope.launch {
             _isResolvingStream.value = true
-            val startRes = if (isDirectAddonPick) {
-                addonClient.resolveFastestBestStream(
-                    orderedAddons = addons.value,
+            if (!useDirectAddon) {
+                val matchedVid = ytMusicClient.findVideoId(track.title, track.artist)
+                if (!matchedVid.isNullOrBlank()) {
+                    _isResolvingStream.value = false
+                    startInstantYtPlayback(track = track, ytVideoId = matchedVid)
+                    return@launch
+                }
+            }
+
+            val startRes = if (useDirectAddon) {
+                val addonRes = addonClient.resolveFastestBestStream(
+                    orderedAddons = enabledAddons,
                     track = track,
                     toleranceSec = trackLengthToleranceSec.value
                 )
+                if (addonRes is AddonResult.Success) addonRes
+                else addonClient.resolveDirectYtMusicStream(track)
             } else {
                 val direct = addonClient.resolveDirectYtMusicStream(track)
                 if (direct is AddonResult.Success) {
                     direct
-                } else {
+                } else if (enabledAddons.isNotEmpty()) {
                     addonClient.resolveFastestBestStream(
-                        orderedAddons = addons.value,
+                        orderedAddons = enabledAddons,
                         track = track,
                         toleranceSec = trackLengthToleranceSec.value
                     )
-                }
+                } else direct
             }
 
             when (startRes) {
@@ -1426,9 +1447,69 @@ class AddonViewModel @Inject constructor(
         }
     }
 
+    private fun startInstantYtPlayback(track: AddonSearchTrack, ytVideoId: String) {
+        playbackController.setUpgradingQuality(false)
+        val stableId = -((abs("ytmusic:$ytVideoId".hashCode().toLong()) % 900_000_000L) + 20_000_000L)
+        val highArtwork = BitChordParser.upgradeArtworkUrl(track.artworkUrl) ?: track.artworkUrl
+        val instantSong = Song(
+            id = stableId,
+            title = track.title,
+            artist = track.artist.ifBlank { "Unknown Artist" },
+            album = track.album.ifBlank { "YouTube Music" },
+            albumArtist = track.artist.ifBlank { "Unknown Artist" },
+            albumId = stableId,
+            genre = "",
+            year = 0,
+            trackNumber = 0,
+            durationMs = track.durationSec * 1000L,
+            contentUri = com.nivak.player.data.sources.SourceManager.lazyStreamUri(ytVideoId),
+            artworkUri = highArtwork,
+            filePath = "ytmusic://$ytVideoId",
+            folderPath = "ytmusic://$ytVideoId",
+            folderName = "YouTube Music",
+            fileSizeBytes = 0L,
+            dateAddedSec = System.currentTimeMillis() / 1000L,
+            codec = "OPUS",
+            bitrateKbps = 128,
+            sampleRateHz = 48000,
+            bitDepth = 16,
+            isLossless = false
+        )
+        val ytItem = YtMusicItem(
+            id = ytVideoId,
+            title = track.title,
+            subtitle = track.artist,
+            artist = track.artist,
+            album = track.album,
+            artworkUrl = highArtwork,
+            durationSec = track.durationSec,
+            kind = YtMusicItemKind.SONG,
+            musicVideoType = YtMusicClient.MUSIC_VIDEO_TYPE_ATV
+        )
+        playbackController.playOnlineSongWithRadio(instantSong, ytItem)
+    }
+
     fun playYtMusicItem(item: YtMusicItem) {
         when (item.kind) {
             YtMusicItemKind.SONG -> {
+                val enabledAddons = addons.value.filter { it.enabled && !it.requiresBitChordAuth }
+                val useDirectAddon = directStreamFromAddons.value && enabledAddons.isNotEmpty()
+                if (useDirectAddon && !item.id.startsWith("spotify:")) {
+                    streamTrack(
+                        AddonSearchTrack(
+                            addonId = "",
+                            addonName = "YouTube Music",
+                            trackId = item.id,
+                            title = item.title,
+                            artist = item.artist,
+                            album = item.album,
+                            durationSec = item.durationSec,
+                            artworkUrl = item.artworkUrl
+                        ),
+                        videoIdForRadio = item.id
+                    )
+                    return
+                }
                 if (item.id.startsWith("spotify:")) {
                     viewModelScope.launch {
                         val vid = ytMusicClient.findVideoId(item.title, item.artist)

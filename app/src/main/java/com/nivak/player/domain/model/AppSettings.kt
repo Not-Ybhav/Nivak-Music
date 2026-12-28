@@ -141,9 +141,9 @@ enum class LyricsProvider(val displayName: String, val tag: String) {
 }
 
 enum class AutoMixStyle(val displayName: String, val description: String, val defaultSeconds: Int) {
+    QUICK_CUT("Quick Cut", "Tight, punchy track changeover", 3),
     SMOOTH_BLEND("Smooth Blend", "Equal-power S-curve crossfade", 6),
-    CLUB_SWEEP("Club Sweep", "Extended seamless DJ transition", 9),
-    QUICK_CUT("Quick Cut", "Tight, punchy track changeover", 3)
+    CLUB_SWEEP("Club Sweep", "Extended seamless DJ transition", 9)
 }
 
 enum class OutputPrecisionMode(val displayName: String) {
@@ -253,6 +253,7 @@ data class AppSettings(
     val addonDownloadDirUri: String = "",
     val addonDownloadDirLabel: String = "",
     val defaultToAddonSearch: Boolean = false,
+    val directStreamFromAddons: Boolean = false,
     val addonTrackLengthToleranceSec: Int = 5,
     val builtInYtMusicEnabled: Boolean = true,
     val hideVideoSongs: Boolean = false,

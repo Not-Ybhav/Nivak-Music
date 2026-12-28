@@ -172,7 +172,7 @@ private fun WelcomeStep(
                 modifier = Modifier
                     .size(72.dp)
                     .clip(RoundedCornerShape(22.dp))
-                    .background(Color.Black)
+                    .background(Color(0xFFD01736))
                     .border(
                         width = 1.dp,
                         color = Color.White.copy(alpha = 0.14f),

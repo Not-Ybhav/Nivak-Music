@@ -1,10 +1,13 @@
 package com.nivak.player.player
 
 import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
+import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Bundle
@@ -118,6 +121,59 @@ class MusicService : MediaSessionService() {
     private var standbyPreparedIndex: Int = C.INDEX_UNSET
     private var standbyQueueSignature: Int = 0
     private var isStandbyReady = false
+    private var serviceAudioFocusRequest: AudioFocusRequest? = null
+    private var hasServiceAudioFocus = false
+    private var resumeOnAudioFocusGain = false
+    private var noisyReceiverRegistered = false
+    @Volatile private var focusDuckMultiplier: Float = 1f
+
+    private val audioBecomingNoisyReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
+                manuallyPaused = true
+                resumeOnAudioFocusGain = false
+                pauseActiveAndStandbyForFocus()
+            }
+        }
+    }
+
+    private val serviceAudioFocusListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
+        when (focusChange) {
+            AudioManager.AUDIOFOCUS_GAIN -> {
+                hasServiceAudioFocus = true
+                focusDuckMultiplier = 1f
+                if (!isCrossfading && ::activePlayer.isInitialized) {
+                    runCatching { activePlayer.volume = 1f }
+                }
+                if (resumeOnAudioFocusGain && !manuallyPaused && !isCallActiveOrRinging() && ::activePlayer.isInitialized) {
+                    resumeOnAudioFocusGain = false
+                    activePlayer.playWhenReady = true
+                    activePlayer.play()
+                }
+            }
+            AudioManager.AUDIOFOCUS_LOSS -> {
+                hasServiceAudioFocus = false
+                resumeOnAudioFocusGain = false
+                if (!currentSettings.allowPlaybackDuringCall) {
+                    pauseActiveAndStandbyForFocus()
+                }
+            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                hasServiceAudioFocus = false
+                if (!currentSettings.allowPlaybackDuringCall) {
+                    resumeOnAudioFocusGain = !manuallyPaused && ::activePlayer.isInitialized &&
+                        (activePlayer.playWhenReady || activePlayer.isPlaying || isCrossfading)
+                    pauseActiveAndStandbyForFocus()
+                }
+            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                focusDuckMultiplier = 0.25f
+                if (!isCrossfading && ::activePlayer.isInitialized) {
+                    runCatching { activePlayer.volume = 0.25f }
+                }
+            }
+        }
+    }
 
     private val activeListener = object : Player.Listener {
         override fun onAudioSessionIdChanged(audioSessionId: Int) {
@@ -130,30 +186,22 @@ class MusicService : MediaSessionService() {
                 pauseAllForInterruption()
                 return
             }
-            if (!playWhenReady && (
-                    reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS ||
-                        reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY
-                    )
-            ) {
-                if (isCrossfading) {
-                    abortCrossfade(restoreVolume = true)
+            if (playWhenReady) {
+                if (!currentSettings.allowPlaybackDuringCall && !ensureServiceAudioFocus()) {
+                    pauseActiveAndStandbyForFocus()
+                    return
                 }
-                runCatching {
-                    if (standbyPlayer.playWhenReady || standbyPlayer.isPlaying) {
-                        standbyPlayer.pause()
-                    }
-                }
-                return
             }
-            if (!isCrossfading) return
-            if (!playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM) {
+            if (!playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM && isCrossfading) {
                 // Outgoing player hit pauseAtEndOfMediaItems sentinel — NEVER abort! Finish into incoming track.
                 pausedAtEndDuringCrossfade = true
                 return
             }
             if (!playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST) {
-                // User explicitly pressed Pause during blend — abort cleanly.
-                abortCrossfade(restoreVolume = true)
+                resumeOnAudioFocusGain = false
+                if (isCrossfading) {
+                    abortCrossfade(restoreVolume = true)
+                }
             }
         }
 
@@ -164,13 +212,10 @@ class MusicService : MediaSessionService() {
                     val outgoing = activePlayer
                     val incoming = activeCrossfadeIncoming
                     if (incoming != null) {
-                        crossfadeJob?.cancel()
+                        val oldJob = crossfadeJob
                         crossfadeJob = null
-                        serviceScope.launch {
-                            if (activeCrossfadeIncoming === incoming && isCrossfading) {
-                                completeRoleSwap(oldActive = outgoing, newActive = incoming)
-                            }
-                        }
+                        completeRoleSwap(oldActive = outgoing, newActive = incoming)
+                        oldJob?.cancel()
                     }
                     return
                 }
@@ -189,13 +234,10 @@ class MusicService : MediaSessionService() {
                 val outgoing = activePlayer
                 val incoming = activeCrossfadeIncoming
                 if (incoming != null) {
-                    crossfadeJob?.cancel()
+                    val oldJob = crossfadeJob
                     crossfadeJob = null
-                    serviceScope.launch {
-                        if (activeCrossfadeIncoming === incoming && isCrossfading) {
-                            completeRoleSwap(oldActive = outgoing, newActive = incoming)
-                        }
-                    }
+                    completeRoleSwap(oldActive = outgoing, newActive = incoming)
+                    oldJob?.cancel()
                 }
             }
         }
@@ -214,8 +256,19 @@ class MusicService : MediaSessionService() {
 
         override fun onTimelineChanged(timeline: Timeline, reason: Int) {
             if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) {
-                if (isCrossfading) abortCrossfade(restoreVolume = true)
-                clearStandby()
+                if (isCrossfading) {
+                    val expectedId = activeCrossfadeIncoming?.currentMediaItem?.mediaId
+                    val stillPresent = expectedId != null && (0 until activePlayer.mediaItemCount).any {
+                        activePlayer.getMediaItemAt(it).mediaId == expectedId
+                    }
+                    if (!stillPresent) abortCrossfade(restoreVolume = true)
+                } else if (!isUpgradingStreamSwap) {
+                    val prepId = standbyPreparedMediaId
+                    val stillPresent = prepId != null && (0 until activePlayer.mediaItemCount).any {
+                        activePlayer.getMediaItemAt(it).mediaId == prepId
+                    }
+                    if (!stillPresent) clearStandby()
+                }
             }
         }
 
@@ -256,6 +309,7 @@ class MusicService : MediaSessionService() {
             .build()
 
         audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        registerBecomingNoisyReceiver()
         registerCallStateMonitor()
         refreshAudioRouteFlagsOnly()
 
@@ -264,7 +318,8 @@ class MusicService : MediaSessionService() {
         configuredFloatOutput = shouldEnableFloatForSettings(initialSettings)
         audioPipelineStateHolder.updateFloatOutputConfigured(configuredFloatOutput)
 
-        activePlayer = buildExoPlayer(handleAudioFocus = !initialSettings.allowPlaybackDuringCall, enableFloat = configuredFloatOutput)
+        // Service owns a single AudioFocusRequest across both ExoPlayers so AutoMix/upgrade swaps never drop focus
+        activePlayer = buildExoPlayer(handleAudioFocus = false, enableFloat = configuredFloatOutput)
         standbyPlayer = buildExoPlayer(handleAudioFocus = false, enableFloat = configuredFloatOutput)
 
         activePlayer.addListener(activeListener)
@@ -299,14 +354,10 @@ class MusicService : MediaSessionService() {
 
         serviceScope.launch {
             settingsDataStore.settings.collect { settings ->
-                val prevAllowCall = currentSettings.allowPlaybackDuringCall
                 currentSettings = settings
                 val shouldPauseAtEnd = !settings.gaplessPlayback && !settings.autoMixEnabled && settings.crossfadeSeconds == 0
                 activePlayer.pauseAtEndOfMediaItems = shouldPauseAtEnd
                 standbyPlayer.pauseAtEndOfMediaItems = shouldPauseAtEnd
-                if (prevAllowCall != settings.allowPlaybackDuringCall) {
-                    activePlayer.setAudioAttributes(audioAttributes, !settings.allowPlaybackDuringCall)
-                }
                 applyAudioSettingsToPlayers(settings)
                 val wantFloat = shouldEnableFloatForSettings(settings)
                 if (wantFloat != configuredFloatOutput) {
@@ -522,7 +573,7 @@ class MusicService : MediaSessionService() {
         playerLoudnessProcessors.remove(oldActive)
         playerLoudnessProcessors.remove(oldStandby)
 
-        val newActive = buildExoPlayer(handleAudioFocus = !settings.allowPlaybackDuringCall, enableFloat = useFloat)
+        val newActive = buildExoPlayer(handleAudioFocus = false, enableFloat = useFloat)
         val newStandby = buildExoPlayer(handleAudioFocus = false, enableFloat = useFloat)
         newActive.addListener(activeListener)
         newStandby.addListener(standbyListener)
@@ -739,7 +790,7 @@ class MusicService : MediaSessionService() {
                     return try {
                         chosenSource.open(targetSpec)
                     } catch (e: java.io.IOException) {
-                        if (attempt < 2 && isRetryableOpenFailure(e)) {
+                        if (attempt < 3 && isRetryableOpenFailure(e)) {
                             runCatching { chosenSource.close() }
                             failedStreamUrls.add(stream.url)
                             sourceManager.invalidateBuiltInStream(videoId)
@@ -908,44 +959,53 @@ class MusicService : MediaSessionService() {
                     }
                     val queueSig = computeQueueSignature(activePlayer)
                     val nextUri = nextItem.localConfiguration?.uri?.toString().orEmpty()
-                    val reachedMidway = durationMs > 0L && positionMs >= (durationMs / 2L)
 
-                    // Midway online queue prefetch: resolve next placeholder ytmusic:// item from
-                    // the fastest highest-quality BitChord addon BEFORE AutoMix blend window arrives!
+                    // Resolve unresolved placeholder ytmusic:// items near blend window cleanly:
+                    // When Direct Stream is OFF, warm the fast YT stream immediately; otherwise try addon first.
                     if (onlineStreamPrefetcher.isUnresolvedOnlineUri(nextUri) &&
-                        (reachedMidway || remainingMs <= fadeWindowMs + 25_000L)
+                        remainingMs <= fadeWindowMs + 22_000L
                     ) {
                         val meta = nextItem.mediaMetadata
                         val placeholderId = nextItem.mediaId.toLongOrNull() ?: 0L
                         val targetIndex = nextIndex
-                        autoMixStateHolder.updateStatusText("Prefetching next…")
-                        serviceScope.launch(Dispatchers.IO) {
-                            val resolved = onlineStreamPrefetcher.resolveOnlineItem(
-                                placeholderId = placeholderId,
-                                title = meta.title?.toString().orEmpty(),
-                                artist = meta.artist?.toString().orEmpty(),
-                                album = meta.albumTitle?.toString().orEmpty(),
-                                durationMs = 0L,
-                                artworkUrl = meta.artworkUri?.toString(),
-                                sourceKey = nextUri
-                            ) ?: return@launch
-                            kotlinx.coroutines.withContext(Dispatchers.Main) {
-                                if (targetIndex in 0 until activePlayer.mediaItemCount &&
-                                    activePlayer.getMediaItemAt(targetIndex).mediaId == nextItem.mediaId
-                                ) {
-                                    activePlayer.replaceMediaItem(targetIndex, resolved.toMediaItem())
-                                    val newSig = computeQueueSignature(activePlayer)
-                                    prepareStandby(targetIndex, resolved.id.toString(), newSig)
+                        val vid = nextUri.removePrefix("ytmusic://").trim()
+                        if (!currentSettings.directStreamFromAddons && vid.length == 11) {
+                            serviceScope.launch(Dispatchers.IO) {
+                                runCatching { sourceManager.resolveBuiltInStream(vid) }
+                            }
+                        } else {
+                            autoMixStateHolder.updateStatusText("Prefetching next…")
+                            serviceScope.launch(Dispatchers.IO) {
+                                val resolved = onlineStreamPrefetcher.resolveOnlineItem(
+                                    placeholderId = placeholderId,
+                                    title = meta.title?.toString().orEmpty(),
+                                    artist = meta.artist?.toString().orEmpty(),
+                                    album = meta.albumTitle?.toString().orEmpty(),
+                                    durationMs = 0L,
+                                    artworkUrl = meta.artworkUri?.toString(),
+                                    sourceKey = nextUri
+                                ) ?: return@launch
+                                kotlinx.coroutines.withContext(Dispatchers.Main) {
+                                    if (!isCrossfading &&
+                                        targetIndex in 0 until activePlayer.mediaItemCount &&
+                                        activePlayer.getMediaItemAt(targetIndex).mediaId == nextItem.mediaId
+                                    ) {
+                                        activePlayer.replaceMediaItem(targetIndex, resolved.toMediaItem())
+                                        val newSig = computeQueueSignature(activePlayer)
+                                        prepareStandby(targetIndex, resolved.id.toString(), newSig)
+                                    }
                                 }
                             }
+                            return@runCatching
                         }
-                        return@runCatching
                     }
 
-                    // Pre-load & buffer upcoming track onto standbyPlayer well ahead of blend window
-                    if (!onlineStreamPrefetcher.isUnresolvedOnlineUri(nextUri) &&
-                        (reachedMidway || remainingMs <= fadeWindowMs + 15_000L) &&
-                        (standbyPreparedMediaId != nextItem.mediaId || standbyQueueSignature != queueSig || standbyPreparedIndex != nextIndex)
+                    // Pre-load & buffer upcoming track onto standbyPlayer ~25s before blend window
+                    // (keeps HTTP/TCP sockets fresh & prevents stale idle timeouts during fade)
+                    val standbyDead = standbyPreparedMediaId == nextItem.mediaId &&
+                        (standbyPlayer.playbackState == Player.STATE_IDLE || standbyPlayer.playbackState == Player.STATE_ENDED)
+                    if ((remainingMs <= fadeWindowMs + 25_000L) &&
+                        (standbyDead || standbyPreparedMediaId != nextItem.mediaId || standbyQueueSignature != queueSig || standbyPreparedIndex != nextIndex)
                     ) {
                         prepareStandby(nextIndex, nextItem.mediaId, queueSig)
                     }
@@ -1021,7 +1081,13 @@ class MusicService : MediaSessionService() {
 
         crossfadeJob?.cancel()
         crossfadeJob = serviceScope.launch {
-            runCatching {
+            try {
+                if (incoming.currentMediaItem?.mediaId != expectedIncomingId ||
+                    incoming.playbackState != Player.STATE_READY
+                ) {
+                    abortCrossfade(restoreVolume = true)
+                    return@launch
+                }
                 // Prevent outgoing from auto-advancing into the incoming track during the blend!
                 outgoing.pauseAtEndOfMediaItems = true
                 incoming.pauseAtEndOfMediaItems = false
@@ -1049,8 +1115,8 @@ class MusicService : MediaSessionService() {
                         abortCrossfade(restoreVolume = true)
                         return@launch
                     }
-                    val outGain = cos(t * (PI / 2.0)).toFloat().coerceIn(0f, 1f)
-                    val inGain = sin(t * (PI / 2.0)).toFloat().coerceIn(0f, 1f)
+                    val outGain = cos(t * (PI / 2.0)).toFloat().coerceIn(0f, 1f) * focusDuckMultiplier
+                    val inGain = sin(t * (PI / 2.0)).toFloat().coerceIn(0f, 1f) * focusDuckMultiplier
                     outgoing.volume = outGain
                     incoming.volume = inGain
                     autoMixStateHolder.updateMixing(isMixing = true, progress = t)
@@ -1061,7 +1127,9 @@ class MusicService : MediaSessionService() {
                 if (isCrossfading && crossfadeGeneration == myGen) {
                     completeRoleSwap(oldActive = outgoing, newActive = incoming)
                 }
-            }.onFailure { err ->
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
                 autoMixStateHolder.updateStatusText("Mix err: ${err.javaClass.simpleName}")
                 abortCrossfade(restoreVolume = true)
             }
@@ -1089,20 +1157,53 @@ class MusicService : MediaSessionService() {
         isStandbyReady = false
 
         runCatching {
+            val shouldKeepPlaying = preservePlayWhenReady && !manuallyPaused && !isCallActiveOrRinging()
+            if (newActive.currentMediaItem == null || newActive.playbackState == Player.STATE_IDLE) {
+                // Standby was not ready/valid — fall back cleanly by advancing oldActive instead of swapping a dead player!
+                oldActive.pauseAtEndOfMediaItems = false
+                oldActive.volume = focusDuckMultiplier
+                val tl = oldActive.currentTimeline
+                val cur = oldActive.currentMediaItemIndex
+                val nextIdx = if (!tl.isEmpty && cur in 0 until tl.windowCount) {
+                    tl.getNextWindowIndex(cur, oldActive.repeatMode, oldActive.shuffleModeEnabled)
+                } else C.INDEX_UNSET
+                if (nextIdx != C.INDEX_UNSET && nextIdx in 0 until oldActive.mediaItemCount && nextIdx != cur) {
+                    oldActive.seekTo(nextIdx, 0L)
+                }
+                oldActive.prepare()
+                if (shouldKeepPlaying) {
+                    if (!currentSettings.allowPlaybackDuringCall) ensureServiceAudioFocus()
+                    oldActive.playWhenReady = true
+                    oldActive.play()
+                }
+                if (!isQualityUpgrade) autoMixStateHolder.markSwapped()
+                clearStandby()
+                return@runCatching
+            }
+
             oldActive.removeListener(activeListener)
             newActive.removeListener(standbyListener)
 
-            val shouldKeepPlaying = preservePlayWhenReady && !manuallyPaused && !isCallActiveOrRinging()
-            val handleFocus = !currentSettings.allowPlaybackDuringCall
-
-            // 1. Configure newActive and switch MediaSession FIRST so MediaController never observes oldActive.stop()
+            // 1. Configure & keep newActive actively playing BEFORE swapping MediaSession so MediaController
+            //    never observes an intermediate paused or stopped state.
             newActive.repeatMode = oldActive.repeatMode
             newActive.shuffleModeEnabled = oldActive.shuffleModeEnabled
             val shouldPauseAtEnd = !currentSettings.gaplessPlayback &&
                 !currentSettings.autoMixEnabled &&
                 currentSettings.crossfadeSeconds == 0
             newActive.pauseAtEndOfMediaItems = shouldPauseAtEnd
-            newActive.volume = 1f
+            newActive.volume = focusDuckMultiplier
+            if (newActive.playbackState == Player.STATE_ENDED) {
+                newActive.seekTo(0L)
+                newActive.prepare()
+            }
+            if (shouldKeepPlaying) {
+                if (!currentSettings.allowPlaybackDuringCall) ensureServiceAudioFocus()
+                newActive.playWhenReady = true
+                newActive.play()
+            } else {
+                newActive.playWhenReady = preservePlayWhenReady
+            }
             newActive.addListener(activeListener)
             oldActive.addListener(standbyListener)
 
@@ -1110,22 +1211,10 @@ class MusicService : MediaSessionService() {
             standbyPlayer = oldActive
             mediaSession?.setPlayer(newActive)
 
-            // 2. Request audio focus & start newActive BEFORE abandoning focus on oldActive (prevents zero-focus pause bounce)
-            newActive.setHandleAudioBecomingNoisy(true)
-            newActive.setAudioAttributes(audioAttributes, handleFocus)
-            if (shouldKeepPlaying) {
-                newActive.playWhenReady = true
-                newActive.play()
-            } else {
-                newActive.playWhenReady = preservePlayWhenReady
-            }
-
-            // 3. Now stop oldActive quietly without disturbing AudioManager focus held by newActive
+            // 2. Quietly stop oldActive (service owns a single AudioFocusRequest so zero focus bounce happens!)
             oldActive.volume = 0f
             oldActive.playWhenReady = false
             oldActive.pauseAtEndOfMediaItems = false
-            oldActive.setHandleAudioBecomingNoisy(false)
-            oldActive.setAudioAttributes(audioAttributes, false)
             oldActive.stop()
             oldActive.clearMediaItems()
 
@@ -1147,12 +1236,15 @@ class MusicService : MediaSessionService() {
                 if (newSessionId > 0) {
                     attachEq(newSessionId, delayMs = 60L)
                 }
-                // Staggered guards ensure newActive stays playing even if AudioFocus or MediaSession transiently flickers
-                for (checkDelay in longArrayOf(50L, 180L, 450L)) {
+                // Guard playback state cleanly after handoff so AutoMix/upgrade swaps never leave track paused
+                for (checkDelay in longArrayOf(50L, 150L, 350L, 700L, 1200L)) {
                     delay(checkDelay)
                     if (shouldKeepPlaying && !manuallyPaused && !isCallActiveOrRinging() && activePlayer === newActive) {
+                        newActive.volume = focusDuckMultiplier
+                        if (newActive.playbackState == Player.STATE_IDLE) {
+                            newActive.prepare()
+                        }
                         if (!newActive.playWhenReady || (newActive.playbackState == Player.STATE_READY && !newActive.isPlaying)) {
-                            newActive.volume = 1f
                             newActive.playWhenReady = true
                             newActive.play()
                         }
@@ -1160,11 +1252,32 @@ class MusicService : MediaSessionService() {
                 }
             }
         }.onFailure {
-            abortCrossfade(restoreVolume = true)
+            autoMixStateHolder.reset()
+            if (activePlayer !== newActive && newActive.currentMediaItem != null && newActive.playbackState != Player.STATE_IDLE) {
+                runCatching {
+                    newActive.volume = focusDuckMultiplier
+                    if (shouldKeepPlaying()) {
+                        newActive.playWhenReady = true
+                        newActive.play()
+                    }
+                    activePlayer = newActive
+                    standbyPlayer = oldActive
+                    mediaSession?.setPlayer(newActive)
+                    oldActive.stop()
+                    oldActive.clearMediaItems()
+                }.onFailure {
+                    abortCrossfade(restoreVolume = true)
+                }
+            } else {
+                runCatching { activePlayer.volume = focusDuckMultiplier }
+            }
         }
     }
 
+    private fun shouldKeepPlaying(): Boolean = !manuallyPaused && !isCallActiveOrRinging()
+
     private fun abortCrossfade(restoreVolume: Boolean) {
+        val wasAtEnd = pausedAtEndDuringCrossfade
         crossfadeGeneration++
         crossfadeJob?.cancel()
         crossfadeJob = null
@@ -1176,10 +1289,27 @@ class MusicService : MediaSessionService() {
                 !currentSettings.autoMixEnabled &&
                 currentSettings.crossfadeSeconds == 0
             activePlayer.pauseAtEndOfMediaItems = shouldPauseAtEnd
+            val dur = activePlayer.duration
+            val nearOrAtEof = wasAtEnd ||
+                activePlayer.playbackState == Player.STATE_ENDED ||
+                (dur != C.TIME_UNSET && dur > 0L && activePlayer.currentPosition >= dur - 500L)
+            if (nearOrAtEof && !manuallyPaused && !isCallActiveOrRinging()) {
+                val tl = activePlayer.currentTimeline
+                val cur = activePlayer.currentMediaItemIndex
+                val nextIdx = if (!tl.isEmpty && cur in 0 until tl.windowCount) {
+                    tl.getNextWindowIndex(cur, activePlayer.repeatMode, activePlayer.shuffleModeEnabled)
+                } else C.INDEX_UNSET
+                if (nextIdx != C.INDEX_UNSET && nextIdx in 0 until activePlayer.mediaItemCount && nextIdx != cur) {
+                    activePlayer.seekTo(nextIdx, 0L)
+                    activePlayer.prepare()
+                    activePlayer.playWhenReady = true
+                    activePlayer.play()
+                }
+            }
         }
         clearStandby()
         if (restoreVolume) {
-            runCatching { activePlayer.volume = 1f }
+            runCatching { activePlayer.volume = focusDuckMultiplier }
         }
         autoMixStateHolder.reset()
     }
@@ -1477,7 +1607,7 @@ class MusicService : MediaSessionService() {
                         }
                         if (upgradeStandbyError) {
                             clearStandby()
-                            finish(SessionResult.RESULT_ERROR_UNKNOWN)
+                            finish(SessionResult.RESULT_ERROR_IO)
                             return@launch
                         }
                         if (standbyPlayer.playbackState == Player.STATE_READY) break
@@ -1490,7 +1620,7 @@ class MusicService : MediaSessionService() {
 
                 if (standbyPlayer.playbackState != Player.STATE_READY) {
                     clearStandby()
-                    finish(SessionResult.RESULT_ERROR_UNKNOWN)
+                    finish(SessionResult.RESULT_ERROR_IO)
                     return@launch
                 }
 
@@ -1564,6 +1694,10 @@ class MusicService : MediaSessionService() {
                     isQualityUpgrade = true
                 )
                 finish(SessionResult.RESULT_SUCCESS)
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                clearStandby()
+                finish(SessionResult.RESULT_ERROR_UNKNOWN)
+                throw ce
             } catch (_: Throwable) {
                 clearStandby()
                 finish(SessionResult.RESULT_ERROR_UNKNOWN)
@@ -1572,6 +1706,8 @@ class MusicService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        unregisterBecomingNoisyReceiver()
+        abandonServiceAudioFocus()
         unregisterCallStateMonitor()
         unregisterAudioDeviceMonitor()
         autoMixMonitorJob?.cancel()
@@ -1601,6 +1737,10 @@ class MusicService : MediaSessionService() {
 
     private fun pauseAllForInterruption() {
         if (currentSettings.allowPlaybackDuringCall) return
+        pauseActiveAndStandbyForFocus()
+    }
+
+    private fun pauseActiveAndStandbyForFocus() {
         if (isCrossfading) {
             abortCrossfade(restoreVolume = true)
         }
@@ -1614,6 +1754,52 @@ class MusicService : MediaSessionService() {
                 standbyPlayer.pause()
             }
         }
+    }
+
+    private fun ensureServiceAudioFocus(): Boolean {
+        if (hasServiceAudioFocus) return true
+        val am = audioManager ?: return true
+        val sysAttr = android.media.AudioAttributes.Builder()
+            .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+            .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC)
+            .build()
+        val req = serviceAudioFocusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+            .setAudioAttributes(sysAttr)
+            .setWillPauseWhenDucked(false)
+            .setOnAudioFocusChangeListener(serviceAudioFocusListener)
+            .build()
+            .also { serviceAudioFocusRequest = it }
+        val res = runCatching { am.requestAudioFocus(req) }.getOrDefault(AudioManager.AUDIOFOCUS_REQUEST_FAILED)
+        hasServiceAudioFocus = (res == AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
+        // Treat AUDIOFOCUS_REQUEST_DELAYED as allowed until AudioManager explicitly fires AUDIOFOCUS_LOSS
+        return res != AudioManager.AUDIOFOCUS_REQUEST_FAILED
+    }
+
+    private fun abandonServiceAudioFocus() {
+        hasServiceAudioFocus = false
+        val am = audioManager ?: return
+        val req = serviceAudioFocusRequest ?: return
+        runCatching { am.abandonAudioFocusRequest(req) }
+    }
+
+    private fun registerBecomingNoisyReceiver() {
+        if (noisyReceiverRegistered) return
+        runCatching {
+            val filter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(audioBecomingNoisyReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                @Suppress("UnspecifiedRegisterReceiverFlag")
+                registerReceiver(audioBecomingNoisyReceiver, filter)
+            }
+            noisyReceiverRegistered = true
+        }
+    }
+
+    private fun unregisterBecomingNoisyReceiver() {
+        if (!noisyReceiverRegistered) return
+        runCatching { unregisterReceiver(audioBecomingNoisyReceiver) }
+        noisyReceiverRegistered = false
     }
 
     private fun registerCallStateMonitor() {
@@ -1743,6 +1929,10 @@ class MusicService : MediaSessionService() {
         ): ListenableFuture<SessionResult> {
             if (customCommand.customAction == COMMAND_SET_MANUALLY_PAUSED) {
                 manuallyPaused = args.getBoolean(EXTRA_MANUALLY_PAUSED, false)
+                if (manuallyPaused) {
+                    resumeOnAudioFocusGain = false
+                    abandonServiceAudioFocus()
+                }
                 return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
             }
             if (customCommand.customAction == COMMAND_SEAMLESS_QUALITY_UPGRADE) {

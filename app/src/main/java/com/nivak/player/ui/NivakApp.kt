@@ -1096,6 +1096,7 @@ fun NivakApp(
                                     val dlTasks by addonViewModel.downloadTasks.collectAsState()
                                     val dlLabel by addonViewModel.downloadDirLabel.collectAsState()
                                     val defaultAddonSearch by addonViewModel.defaultToAddonSearch.collectAsState()
+                                    val directAddonStream by addonViewModel.directStreamFromAddons.collectAsState()
                                     val toleranceSec by addonViewModel.trackLengthToleranceSec.collectAsState()
                                     val builtInYtMusic by addonViewModel.builtInYtMusicEnabled.collectAsState()
                                     val busy by addonViewModel.isBusy.collectAsState()
@@ -1107,6 +1108,7 @@ fun NivakApp(
                                         downloadTasks = dlTasks,
                                         downloadDirLabel = dlLabel,
                                         defaultToAddonSearch = defaultAddonSearch,
+                                        directStreamFromAddons = directAddonStream,
                                         trackLengthToleranceSec = toleranceSec,
                                         builtInYtMusicEnabled = builtInYtMusic,
                                         isBusy = busy,
@@ -1128,6 +1130,7 @@ fun NivakApp(
                                         onRemoveAddon = addonViewModel::removeAddon,
                                         onToggleBuiltInYtMusic = addonViewModel::setBuiltInYtMusicEnabled,
                                         onToggleDefaultToAddonSearch = addonViewModel::setDefaultToAddonSearch,
+                                        onToggleDirectStreamFromAddons = addonViewModel::setDirectStreamFromAddons,
                                         onChangeTrackLengthTolerance = addonViewModel::setTrackLengthToleranceSec,
                                         onPickDownloadFolder = addonViewModel::setCustomDownloadFolder,
                                         onResetDownloadFolder = addonViewModel::resetDownloadFolder,

@@ -56,6 +56,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
@@ -88,6 +89,7 @@ fun AddonsSettingsScreen(
     downloadTasks: List<AddonDownloadTask>,
     downloadDirLabel: String,
     defaultToAddonSearch: Boolean,
+    directStreamFromAddons: Boolean = false,
     trackLengthToleranceSec: Int,
     builtInYtMusicEnabled: Boolean = true,
     isBusy: Boolean,
@@ -106,6 +108,7 @@ fun AddonsSettingsScreen(
     onRemoveAddon: (String) -> Unit,
     onToggleBuiltInYtMusic: (Boolean) -> Unit = {},
     onToggleDefaultToAddonSearch: (Boolean) -> Unit,
+    onToggleDirectStreamFromAddons: (Boolean) -> Unit = {},
     onChangeTrackLengthTolerance: (Int) -> Unit,
     onPickDownloadFolder: (Uri) -> Unit,
     onResetDownloadFolder: () -> Unit,
@@ -251,6 +254,51 @@ fun AddonsSettingsScreen(
                     NivakSwitch(
                         checked = defaultToAddonSearch,
                         onCheckedChange = onToggleDefaultToAddonSearch
+                    )
+                }
+            }
+
+            // ── Direct Stream from Addons Toggle (OFF by default, disabled & greyed out until an addon is added) ──
+            item(key = "direct_addon_stream_toggle") {
+                val hasAddons = addons.isNotEmpty()
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .alpha(if (hasAddons) 1f else 0.45f)
+                        .obsidianGlass(
+                            RoundedCornerShape(20.dp),
+                            tintColor = tokens.surfaceElevated,
+                            alpha = if (tokens.isDark) 0.72f else 0.92f,
+                            borderAlpha = 0.14f
+                        )
+                        .clickable(enabled = hasAddons) {
+                            onToggleDirectStreamFromAddons(!directStreamFromAddons)
+                        }
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Direct stream from addons",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = tokens.textPrimary
+                        )
+                        Text(
+                            text = if (hasAddons) {
+                                "Prioritize loading Hi-Res audio from addons first instead of starting with YouTube Music standard quality"
+                            } else {
+                                "Add an addon below to enable direct Hi-Res streaming"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = tokens.textMuted
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    NivakSwitch(
+                        checked = if (hasAddons) directStreamFromAddons else false,
+                        onCheckedChange = { if (hasAddons) onToggleDirectStreamFromAddons(it) },
+                        enabled = hasAddons
                     )
                 }
             }

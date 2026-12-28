@@ -2853,7 +2853,7 @@ private fun AboutNivakSubPage(
                 modifier = Modifier
                     .size(64.dp)
                     .clip(RoundedCornerShape(16.dp))
-                    .background(Color.Black)
+                    .background(Color(0xFFD01736))
                     .border(0.75.dp, tokens.glassBorder, RoundedCornerShape(16.dp)),
                 contentAlignment = Alignment.Center
             ) {

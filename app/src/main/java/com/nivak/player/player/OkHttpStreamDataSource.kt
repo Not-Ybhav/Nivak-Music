@@ -36,6 +36,27 @@ class OkHttpStreamDataSource(
     private var opened = false
     private var bytesToRead: Long = 0L
     private var bytesRead: Long = 0L
+    private var isChunkedGoogleVideo: Boolean = false
+    private var currentChunkBytesToRead: Long = 0L
+    private var currentChunkBytesRead: Long = 0L
+
+    companion object {
+        internal const val GOOGLEVIDEO_CHUNK_BYTES = 512L * 1024L
+
+        internal fun computeGoogleVideoChunkLength(
+            requestedPosition: Long,
+            requestedLength: Long,
+            chunkStart: Long
+        ): Long {
+            val remainingRequested = if (requestedLength != C.LENGTH_UNSET.toLong()) {
+                (requestedLength - (chunkStart - requestedPosition)).coerceAtLeast(0L)
+            } else {
+                GOOGLEVIDEO_CHUNK_BYTES
+            }
+            if (requestedLength != C.LENGTH_UNSET.toLong() && remainingRequested <= 0L) return -1L
+            return minOf(GOOGLEVIDEO_CHUNK_BYTES, remainingRequested)
+        }
+    }
 
     class Factory(
         private val callFactory: Call.Factory,
@@ -76,9 +97,21 @@ class OkHttpStreamDataSource(
         this.dataSpec = dataSpec
         bytesRead = 0L
         bytesToRead = 0L
+        currentChunkBytesToRead = 0L
+        currentChunkBytesRead = 0L
+        val host = dataSpec.uri.host.orEmpty()
+        isChunkedGoogleVideo = dataSpec.httpMethod == DataSpec.HTTP_METHOD_GET &&
+            host.contains("googlevideo.com", ignoreCase = true)
         transferInitializing(dataSpec)
 
-        val request = makeRequest(dataSpec)
+        if (isChunkedGoogleVideo) {
+            val openedChunk = openGoogleVideoChunk(dataSpec, dataSpec.position)
+            opened = true
+            transferStarted(dataSpec)
+            return if (openedChunk < 0L) 0L else bytesToRead
+        }
+
+        val request = makeRequest(dataSpec, explicitPosition = dataSpec.position, explicitLength = dataSpec.length)
         val resp: Response = try {
             callFactory.newCall(request).execute()
         } catch (e: IOException) {
@@ -106,7 +139,7 @@ class OkHttpStreamDataSource(
             val headersMap = resp.headers.toMultimap()
             val message = resp.message
             closeConnectionQuietly()
-            val cause = HttpDataSource.InvalidResponseCodeException(
+            throw HttpDataSource.InvalidResponseCodeException(
                 responseCode,
                 message,
                 null,
@@ -114,7 +147,6 @@ class OkHttpStreamDataSource(
                 dataSpec,
                 errorBodyBytes
             )
-            throw cause
         }
 
         val bytesToSkip = if (responseCode == 200 && dataSpec.position != 0L) dataSpec.position else 0L
@@ -137,11 +169,98 @@ class OkHttpStreamDataSource(
         return bytesToRead
     }
 
+    /**
+     * Opens a bounded byte-range chunk (`<= 512 KB`) against `googlevideo.com` because YouTube CDN
+     * enforces HTTP 403 on unbounded `GET` requests (both missing `Range` and `Range: bytes=0-`).
+     * Returns bytes in this chunk, or `-1L` when [chunkStart] is already at/past document EOF.
+     */
+    private fun openGoogleVideoChunk(dataSpec: DataSpec, chunkStart: Long): Long {
+        closeConnectionQuietly()
+        currentChunkBytesRead = 0L
+        currentChunkBytesToRead = 0L
+
+        val chunkLen = computeGoogleVideoChunkLength(dataSpec.position, dataSpec.length, chunkStart)
+        if (chunkLen <= 0L) {
+            return -1L
+        }
+        val request = makeRequest(dataSpec, explicitPosition = chunkStart, explicitLength = chunkLen)
+        val resp: Response = try {
+            callFactory.newCall(request).execute()
+        } catch (e: IOException) {
+            throw HttpDataSource.HttpDataSourceException.createForIOException(
+                e,
+                dataSpec,
+                HttpDataSource.HttpDataSourceException.TYPE_OPEN
+            )
+        }
+        response = resp
+        val respBody = resp.body
+        responseByteStream = respBody?.byteStream()
+
+        val responseCode = resp.code
+        if (!resp.isSuccessful) {
+            if (responseCode == 416) {
+                val docSize = HttpUtil.getDocumentSize(resp.header("Content-Range"))
+                closeConnectionQuietly()
+                if (docSize != C.LENGTH_UNSET.toLong() && chunkStart >= docSize) {
+                    if (bytesToRead == 0L && chunkStart == dataSpec.position) {
+                        bytesToRead = 0L
+                    }
+                    return -1L
+                }
+            }
+            val errorBodyBytes = runCatching { responseByteStream?.readBytes() }.getOrElse { ByteArray(0) } ?: ByteArray(0)
+            val headersMap = resp.headers.toMultimap()
+            val message = resp.message
+            closeConnectionQuietly()
+            throw HttpDataSource.InvalidResponseCodeException(
+                responseCode,
+                message,
+                null,
+                headersMap,
+                dataSpec,
+                errorBodyBytes
+            )
+        }
+
+        if (responseCode == 200) {
+            // Server returned a 200 full body instead of 206 partial — fall back to continuous read
+            isChunkedGoogleVideo = false
+            val bytesToSkip = if (chunkStart != 0L) chunkStart else 0L
+            bytesToRead = if (dataSpec.length != C.LENGTH_UNSET.toLong()) {
+                dataSpec.length
+            } else {
+                val contentLength = respBody?.contentLength() ?: -1L
+                if (contentLength != -1L) contentLength - bytesToSkip else C.LENGTH_UNSET.toLong()
+            }
+            try {
+                skipFully(bytesToSkip, dataSpec)
+            } catch (e: HttpDataSource.HttpDataSourceException) {
+                closeConnectionQuietly()
+                throw e
+            }
+            return bytesToRead
+        }
+
+        val docSize = HttpUtil.getDocumentSize(resp.header("Content-Range"))
+        val contentLength = respBody?.contentLength() ?: -1L
+        currentChunkBytesToRead = if (contentLength > 0L) contentLength else chunkLen
+        if (chunkStart == dataSpec.position) {
+            bytesToRead = when {
+                dataSpec.length != C.LENGTH_UNSET.toLong() -> dataSpec.length
+                docSize != C.LENGTH_UNSET.toLong() && docSize >= dataSpec.position -> docSize - dataSpec.position
+                else -> C.LENGTH_UNSET.toLong()
+            }
+        }
+        return currentChunkBytesToRead
+    }
+
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
         if (length == 0) return 0
         return try {
             readInternal(buffer, offset, length)
         } catch (e: IOException) {
+            if (e is HttpDataSource.HttpDataSourceException) throw e
             throw HttpDataSource.HttpDataSourceException.createForIOException(
                 e,
                 dataSpec ?: DataSpec(Uri.EMPTY),
@@ -159,7 +278,11 @@ class OkHttpStreamDataSource(
         dataSpec = null
     }
 
-    private fun makeRequest(dataSpec: DataSpec): Request {
+    private fun makeRequest(
+        dataSpec: DataSpec,
+        explicitPosition: Long = dataSpec.position,
+        explicitLength: Long = dataSpec.length
+    ): Request {
         val url = dataSpec.uri.toString().toHttpUrlOrNull()
             ?: throw HttpDataSource.HttpDataSourceException(
                 "Malformed URL: ${dataSpec.uri}",
@@ -174,7 +297,7 @@ class OkHttpStreamDataSource(
         if (userAgent != null && headersBuilder["User-Agent"] == null) {
             headersBuilder["User-Agent"] = userAgent
         }
-        val rangeHeader = HttpUtil.buildRangeRequestHeader(dataSpec.position, dataSpec.length)
+        val rangeHeader = HttpUtil.buildRangeRequestHeader(explicitPosition, explicitLength)
         if (rangeHeader != null) {
             headersBuilder["Range"] = rangeHeader
         }
@@ -233,9 +356,47 @@ class OkHttpStreamDataSource(
             val remaining = bytesToRead - bytesRead
             if (remaining <= 0L) return C.RESULT_END_OF_INPUT
             val maxRead = minOf(length.toLong(), remaining).toInt()
-            return performRead(buffer, offset, maxRead)
+            return readMaybeAcrossChunks(buffer, offset, maxRead)
         }
-        return performRead(buffer, offset, length)
+        return readMaybeAcrossChunks(buffer, offset, length)
+    }
+
+    private fun readMaybeAcrossChunks(buffer: ByteArray, offset: Int, length: Int): Int {
+        if (!isChunkedGoogleVideo) {
+            return performRead(buffer, offset, length)
+        }
+        val spec = dataSpec ?: return C.RESULT_END_OF_INPUT
+        if (currentChunkBytesToRead > 0L && currentChunkBytesRead >= currentChunkBytesToRead) {
+            val nextStart = spec.position + bytesRead
+            val openedNext = openGoogleVideoChunk(spec, nextStart)
+            if (openedNext <= 0L) return C.RESULT_END_OF_INPUT
+        }
+        val stream = responseByteStream ?: return C.RESULT_END_OF_INPUT
+        val maxRead = if (currentChunkBytesToRead > 0L) {
+            minOf(length.toLong(), (currentChunkBytesToRead - currentChunkBytesRead).coerceAtLeast(1L)).toInt()
+        } else {
+            length
+        }
+        val read = stream.read(buffer, offset, maxRead)
+        if (read == -1) {
+            val nextStart = spec.position + bytesRead
+            if (bytesToRead != C.LENGTH_UNSET.toLong() && bytesRead >= bytesToRead) {
+                return C.RESULT_END_OF_INPUT
+            }
+            val openedNext = openGoogleVideoChunk(spec, nextStart)
+            if (openedNext <= 0L) return C.RESULT_END_OF_INPUT
+            val retryStream = responseByteStream ?: return C.RESULT_END_OF_INPUT
+            val retryRead = retryStream.read(buffer, offset, minOf(length.toLong(), openedNext).toInt())
+            if (retryRead == -1) return C.RESULT_END_OF_INPUT
+            currentChunkBytesRead += retryRead
+            bytesRead += retryRead
+            bytesTransferred(retryRead)
+            return retryRead
+        }
+        currentChunkBytesRead += read
+        bytesRead += read
+        bytesTransferred(read)
+        return read
     }
 
     private fun performRead(buffer: ByteArray, offset: Int, length: Int): Int {

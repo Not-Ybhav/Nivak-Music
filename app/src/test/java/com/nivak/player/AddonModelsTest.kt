@@ -141,4 +141,11 @@ class AddonModelsTest {
             BitChordParser.upgradeArtworkUrl("https://i.ytimg.com/vi/xbnvuaVCJC8/hqdefault.jpg")
         )
     }
+
+    @Test
+    fun parsesAddonJsonErrorFieldCleanly() {
+        val raw = """{"error":"Muzo Data daily quota used up; it resets at 00:00 UTC."}"""
+        val msg = runCatching { org.json.JSONObject(raw).optString("error").trim() }.getOrNull()
+        assertEquals("Muzo Data daily quota used up; it resets at 00:00 UTC.", msg)
+    }
 }

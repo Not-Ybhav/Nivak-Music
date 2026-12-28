@@ -64,7 +64,8 @@ class YtMusicFeedCache @Inject constructor(
                                 title = title,
                                 colorHex = mObj.optLong("colorHex", 0xFF3949ABL),
                                 browseId = mObj.optString("browseId"),
-                                params = mObj.optString("params")
+                                params = mObj.optString("params"),
+                                artworkUrl = mObj.optString("artworkUrl").takeIf { it.isNotBlank() }
                             )
                         )
                     }
@@ -106,6 +107,7 @@ class YtMusicFeedCache @Inject constructor(
                                 .put("colorHex", m.colorHex)
                                 .put("browseId", m.browseId)
                                 .put("params", m.params)
+                                .put("artworkUrl", m.artworkUrl.orEmpty())
                         )
                     }
                 })

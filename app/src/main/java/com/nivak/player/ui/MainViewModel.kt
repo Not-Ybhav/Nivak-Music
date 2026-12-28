@@ -90,6 +90,7 @@ class MainViewModel @Inject constructor(
 
     init {
         viewModelScope.launch {
+            updatesRepo.cleanupInstalledUpdateApks()
             updatesRepo.loadCachedAnnouncements()
             updatesRepo.checkAnnouncements(notifyIfNew = true)
             updatesRepo.checkForUpdates()

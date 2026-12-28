@@ -66,7 +66,37 @@ class UpdatesAndAnnouncementsRepository @Inject constructor(
     private val _announcementsState = MutableStateFlow(AnnouncementsUiState())
     val announcementsUiState: StateFlow<AnnouncementsUiState> = _announcementsState.asStateFlow()
 
+    suspend fun cleanupInstalledUpdateApks() = withContext(Dispatchers.IO) {
+        if (_updateState.value.isDownloading) return@withContext
+        val installedCode = BuildConfig.VERSION_CODE.toLong()
+        val files = runCatching { updatesDir.listFiles()?.toList().orEmpty() }.getOrDefault(emptyList())
+        if (files.isEmpty()) return@withContext
+        val now = System.currentTimeMillis()
+        var removedCurrentVerified = false
+        val currentVerifiedPath = _updateState.value.verifiedApkPath
+        for (file in files) {
+            if (!file.isFile) continue
+            val archiveCode = ApkVerifier.readApkArchiveVersionCode(context, file)
+            val isAlreadyInstalled = archiveCode != null && archiveCode <= installedCode
+            val isStaleCorrupt = archiveCode == null && (now - file.lastModified() > 5 * 60 * 1000L)
+            if (isAlreadyInstalled || isStaleCorrupt) {
+                runCatching {
+                    if (file.delete() && file.absolutePath == currentVerifiedPath) {
+                        removedCurrentVerified = true
+                    }
+                }
+            }
+        }
+        if (removedCurrentVerified) {
+            _updateState.value = _updateState.value.copy(
+                verifiedApkPath = null,
+                verificationSummary = null
+            )
+        }
+    }
+
     suspend fun loadCachedAnnouncements() = withContext(Dispatchers.IO) {
+        cleanupInstalledUpdateApks()
         val readIds = settingsDataStore.readAnnouncementIds.first()
         val cachedJson = runCatching {
             announcementsCacheFile.takeIf { it.exists() }?.readText(Charsets.UTF_8)
@@ -81,6 +111,7 @@ class UpdatesAndAnnouncementsRepository @Inject constructor(
     }
 
     suspend fun checkForUpdates(notifyIfNew: Boolean = true): AppReleaseInfo? = withContext(Dispatchers.IO) {
+        cleanupInstalledUpdateApks()
         _updateState.value = _updateState.value.copy(
             isChecking = true,
             checkError = null,
@@ -180,8 +211,20 @@ class UpdatesAndAnnouncementsRepository @Inject constructor(
     }
 
     fun refreshInstallPermissionState() {
+        val currentPath = _updateState.value.verifiedApkPath
+        var clearVerified = false
+        if (!currentPath.isNullOrBlank() && !_updateState.value.isDownloading) {
+            val file = File(currentPath)
+            val archiveCode = ApkVerifier.readApkArchiveVersionCode(context, file)
+            if (!file.exists() || (archiveCode != null && archiveCode <= BuildConfig.VERSION_CODE.toLong())) {
+                runCatching { file.delete() }
+                clearVerified = true
+            }
+        }
         _updateState.value = _updateState.value.copy(
-            needsInstallPermission = !ApkVerifier.canRequestPackageInstalls(context)
+            needsInstallPermission = !ApkVerifier.canRequestPackageInstalls(context),
+            verifiedApkPath = if (clearVerified) null else _updateState.value.verifiedApkPath,
+            verificationSummary = if (clearVerified) null else _updateState.value.verificationSummary
         )
     }
 

@@ -558,6 +558,8 @@ object BitChordParser {
             return url.replace(Regex("""(?<=/)\d+x\d+bb"""), "1200x1200bb")
         }
         if (url.contains("ytimg.com", true)) {
+            // Preserve signed sqp/rs URLs untouched so filename changes never trigger HTTP 404
+            if (url.contains("sqp=", true) || url.contains("&rs=", true)) return url
             return url
                 .replace("/default.jpg", "/sddefault.jpg")
                 .replace("/mqdefault.jpg", "/sddefault.jpg")

@@ -88,6 +88,7 @@ class SettingsDataStore @Inject constructor(
         val ADDON_DOWNLOAD_URI = stringPreferencesKey("addon_download_uri")
         val ADDON_DOWNLOAD_LABEL = stringPreferencesKey("addon_download_label")
         val DEFAULT_TO_ADDON_SEARCH = booleanPreferencesKey("default_to_addon_search")
+        val DIRECT_STREAM_FROM_ADDONS = booleanPreferencesKey("direct_stream_from_addons")
         val ADDON_LENGTH_TOLERANCE_SEC = intPreferencesKey("addon_length_tolerance_sec")
         val BUILTIN_YT_MUSIC_ENABLED = booleanPreferencesKey("builtin_yt_music_enabled")
         val HIDE_VIDEO_SONGS = booleanPreferencesKey("hide_video_songs")
@@ -230,6 +231,7 @@ class SettingsDataStore @Inject constructor(
             addonDownloadDirUri = prefs[Keys.ADDON_DOWNLOAD_URI] ?: "",
             addonDownloadDirLabel = prefs[Keys.ADDON_DOWNLOAD_LABEL] ?: "",
             defaultToAddonSearch = prefs[Keys.DEFAULT_TO_ADDON_SEARCH] ?: false,
+            directStreamFromAddons = prefs[Keys.DIRECT_STREAM_FROM_ADDONS] ?: false,
             addonTrackLengthToleranceSec = (prefs[Keys.ADDON_LENGTH_TOLERANCE_SEC] ?: 5).coerceIn(1, 20),
             builtInYtMusicEnabled = prefs[Keys.BUILTIN_YT_MUSIC_ENABLED] ?: true,
             hideVideoSongs = prefs[Keys.HIDE_VIDEO_SONGS] ?: false,
@@ -506,6 +508,12 @@ class SettingsDataStore @Inject constructor(
     suspend fun setDefaultToAddonSearch(enabled: Boolean) {
         context.settingsDataStore.edit { prefs ->
             prefs[Keys.DEFAULT_TO_ADDON_SEARCH] = enabled
+        }
+    }
+
+    suspend fun setDirectStreamFromAddons(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.DIRECT_STREAM_FROM_ADDONS] = enabled
         }
     }
 

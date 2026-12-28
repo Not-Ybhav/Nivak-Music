@@ -54,9 +54,10 @@ class YouTubeMusicSource @Inject constructor(
     private val extractionMutex = Mutex()
 
     init {
-        // Defer NewPipe initialization off the main thread so Hilt injection stays fast at cold launch
+        // Defer NewPipe initialization & visitorData warmup off the main thread so Hilt injection stays fast
         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO).launch {
             ensureNewPipeInitialized()
+            ytMusicClient.warmVisitorData()
         }
     }
 
@@ -174,23 +175,21 @@ class YouTubeMusicSource @Inject constructor(
                 ?: return@withContext Result.failure(MusicSourceException.Unavailable("Invalid track ID."))
             ensureNewPipeInitialized()
             runCatching {
-                extractionMutex.withLock {
-                    val extractor = ServiceList.YouTube.getStreamExtractor("https://www.youtube.com/watch?v=$videoId")
-                    extractor.fetchPage()
-                    val progressive = extractor.audioStreams
-                        .filter { !it.content.isNullOrBlank() && it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP }
-                    val picked = selectBestAudioStream(progressive)
-                    val resolved = picked?.let { buildResolvedStream(videoId, it) }
-                    MusicTrackDetails(
-                        trackId = videoId,
-                        title = extractor.name.orEmpty(),
-                        artist = extractor.uploaderName.orEmpty(),
-                        durationSec = extractor.length.coerceAtLeast(0L).toInt(),
-                        artworkUrl = bestNewPipeThumb(extractor.thumbnails),
-                        bestStream = resolved,
-                        alternateStreamsCount = progressive.size
-                    )
-                }
+                val extractor = ServiceList.YouTube.getStreamExtractor("https://www.youtube.com/watch?v=$videoId")
+                extractor.fetchPage()
+                val progressive = extractor.audioStreams
+                    .filter { !it.content.isNullOrBlank() && it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP }
+                val picked = selectBestAudioStream(progressive)
+                val resolved = picked?.let { buildResolvedStream(videoId, it) }
+                MusicTrackDetails(
+                    trackId = videoId,
+                    title = extractor.name.orEmpty(),
+                    artist = extractor.uploaderName.orEmpty(),
+                    durationSec = extractor.length.coerceAtLeast(0L).toInt(),
+                    artworkUrl = bestNewPipeThumb(extractor.thumbnails),
+                    bestStream = resolved,
+                    alternateStreamsCount = progressive.size
+                )
             }.fold(
                 onSuccess = { Result.success(it) },
                 onFailure = { err -> Result.failure(mapException(err, "Could not load track details.")) }
@@ -229,32 +228,38 @@ class YouTubeMusicSource @Inject constructor(
 
         val result = try {
             val verifyUrls = excludedUrls.isNotEmpty()
-            // Fast path: InnerTube direct clients (ANDROID_VR -> ANDROID -> IOS)
-            val direct = runCatching {
-                ytMusicClient.resolveDirectAudioStream(videoId, excludedUrls = excludedUrls)
-            }.getOrNull()
-            if (direct != null) {
-                val fastStream = ResolvedAudioStream(
-                    trackId = videoId,
-                    sourceId = id,
-                    sourceName = displayName,
-                    url = direct.url,
-                    mimeType = direct.mimeType,
-                    codec = direct.codec,
-                    bitrateKbps = direct.bitrateKbps,
-                    sampleRateHz = direct.sampleRateHz,
-                    isLossless = false,
-                    expiresAtMs = parseExpiresAtMs(direct.url),
-                    headers = direct.headers
-                )
-                cacheStream(videoId, fastStream)
-                Result.success(fastStream)
+            // Primary path: NewPipeExtractor (deobfuscates n-param & signature timestamps so full multi-chunk playback succeeds cleanly)
+            val npResult = resolveViaNewPipeOnly(
+                videoId = videoId,
+                excludedUrls = excludedUrls,
+                verifyReachability = verifyUrls
+            )
+            if (npResult.isSuccess) {
+                npResult
             } else {
-                resolveViaNewPipeOrFallback(
-                    videoId = videoId,
-                    excludedUrls = excludedUrls,
-                    verifyReachability = verifyUrls
-                )
+                // Fallback path: InnerTube direct clients verified across both range & full stream reads
+                val direct = runCatching {
+                    ytMusicClient.resolveDirectAudioStream(videoId, excludedUrls = excludedUrls, verifyFullStream = true)
+                }.getOrNull()
+                if (direct != null) {
+                    val fastStream = ResolvedAudioStream(
+                        trackId = videoId,
+                        sourceId = id,
+                        sourceName = displayName,
+                        url = direct.url,
+                        mimeType = direct.mimeType,
+                        codec = direct.codec,
+                        bitrateKbps = direct.bitrateKbps,
+                        sampleRateHz = direct.sampleRateHz,
+                        isLossless = false,
+                        expiresAtMs = parseExpiresAtMs(direct.url),
+                        headers = direct.headers
+                    )
+                    cacheStream(videoId, fastStream)
+                    Result.success(fastStream)
+                } else {
+                    npResult
+                }
             }
         } catch (t: Throwable) {
             Result.failure(mapException(t, "Stream unavailable"))
@@ -265,30 +270,28 @@ class YouTubeMusicSource @Inject constructor(
         result
     }
 
-    private suspend fun resolveViaNewPipeOrFallback(
+    private suspend fun resolveViaNewPipeOnly(
         videoId: String,
         excludedUrls: Set<String>,
         verifyReachability: Boolean
     ): Result<ResolvedAudioStream> {
         val npAttempt = runCatching {
-            extractionMutex.withLock {
-                val extractor = ServiceList.YouTube.getStreamExtractor("https://www.youtube.com/watch?v=$videoId")
-                extractor.fetchPage()
-                val progressive = sortAudioCandidates(
-                    extractor.audioStreams.filter {
-                        !it.content.isNullOrBlank() &&
-                            it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP &&
-                            it.content !in excludedUrls
-                    }
-                )
-                val picked = if (verifyReachability) {
-                    progressive.firstOrNull { ytMusicClient.isStreamReachable(it.content) }
-                } else {
-                    progressive.firstOrNull()
+            val extractor = ServiceList.YouTube.getStreamExtractor("https://www.youtube.com/watch?v=$videoId")
+            extractor.fetchPage()
+            val progressive = sortAudioCandidates(
+                extractor.audioStreams.filter {
+                    !it.content.isNullOrBlank() &&
+                        it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP &&
+                        it.content !in excludedUrls
                 }
-                    ?: throw MusicSourceException.Unavailable("No playable audio streams found for track.")
-                buildResolvedStream(videoId, picked)
+            )
+            val picked = if (verifyReachability) {
+                progressive.take(3).firstOrNull { ytMusicClient.isStreamReachable(it.content) }
+            } else {
+                progressive.firstOrNull()
             }
+                ?: throw MusicSourceException.Unavailable("No playable audio streams found for track.")
+            buildResolvedStream(videoId, picked)
         }
 
         val npStream = npAttempt.getOrNull()
@@ -296,41 +299,7 @@ class YouTubeMusicSource @Inject constructor(
             cacheStream(videoId, npStream)
             return Result.success(npStream)
         }
-
-        val npErr = npAttempt.exceptionOrNull()
-        val mappedNpErr = mapException(npErr, "Stream unavailable")
-        if (mappedNpErr.isPermanent &&
-            (npErr is AgeRestrictedContentException ||
-                npErr is GeographicRestrictionException ||
-                npErr is UnsupportedContentInCountryException ||
-                npErr is PaidContentException ||
-                npErr is YoutubeMusicPremiumContentException ||
-                npErr is PrivateContentException ||
-                npErr is AccountTerminatedException)
-        ) {
-            return Result.failure(mappedNpErr)
-        }
-
-        val direct = ytMusicClient.resolveDirectAudioStream(videoId, excludedUrls = excludedUrls)
-        if (direct != null) {
-            val fallbackStream = ResolvedAudioStream(
-                trackId = videoId,
-                sourceId = id,
-                sourceName = displayName,
-                url = direct.url,
-                mimeType = direct.mimeType,
-                codec = direct.codec,
-                bitrateKbps = direct.bitrateKbps,
-                sampleRateHz = direct.sampleRateHz,
-                isLossless = false,
-                expiresAtMs = parseExpiresAtMs(direct.url),
-                headers = direct.headers
-            )
-            cacheStream(videoId, fallbackStream)
-            return Result.success(fallbackStream)
-        }
-
-        return Result.failure(mappedNpErr)
+        return Result.failure(mapException(npAttempt.exceptionOrNull(), "Stream unavailable"))
     }
 
     override fun invalidateStream(trackId: String) {

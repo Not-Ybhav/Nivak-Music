@@ -937,26 +937,39 @@ fun HomeScreen(
                                                     Brush.linearGradient(
                                                         listOf(base, base.copy(alpha = 0.72f))
                                                     )
-                                                )
-                                                .padding(12.dp),
+                                                ),
                                             contentAlignment = Alignment.BottomStart
                                         ) {
+                                            if (!mood.artworkUrl.isNullOrBlank()) {
+                                                AlbumArt(
+                                                    artworkUri = mood.artworkUrl,
+                                                    seed = mood.title,
+                                                    shape = RoundedCornerShape(16.dp),
+                                                    maxSizePx = 256,
+                                                    modifier = Modifier.fillMaxSize()
+                                                )
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxSize()
+                                                        .background(
+                                                            Brush.verticalGradient(
+                                                                listOf(
+                                                                    base.copy(alpha = 0.22f),
+                                                                    Color.Black.copy(alpha = 0.74f)
+                                                                )
+                                                            )
+                                                        )
+                                                )
+                                            }
                                             Text(
                                                 text = mood.title,
                                                 style = MaterialTheme.typography.titleSmall,
                                                 fontWeight = FontWeight.Bold,
                                                 color = Color.White,
-                                                maxLines = 2
+                                                maxLines = 2,
+                                                modifier = Modifier.padding(12.dp)
                                             )
                                         }
-                                        Spacer(modifier = Modifier.height(6.dp))
-                                        Text(
-                                            text = mood.title,
-                                            style = MaterialTheme.typography.labelLarge,
-                                            color = tokens.textPrimary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
                                     }
                                 }
                             }
@@ -997,16 +1010,37 @@ fun HomeScreen(
                                         .fillMaxWidth()
                                         .aspectRatio(1f)
                                         .clip(RoundedCornerShape(16.dp))
-                                        .background(Brush.linearGradient(listOf(base, base.copy(alpha = 0.72f))))
-                                        .padding(12.dp),
+                                        .background(Brush.linearGradient(listOf(base, base.copy(alpha = 0.72f)))),
                                     contentAlignment = Alignment.BottomStart
                                 ) {
+                                    if (!mood.artworkUrl.isNullOrBlank()) {
+                                        AlbumArt(
+                                            artworkUri = mood.artworkUrl,
+                                            seed = mood.title,
+                                            shape = RoundedCornerShape(16.dp),
+                                            maxSizePx = 256,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .background(
+                                                    Brush.verticalGradient(
+                                                        listOf(
+                                                            base.copy(alpha = 0.22f),
+                                                            Color.Black.copy(alpha = 0.74f)
+                                                        )
+                                                    )
+                                                )
+                                        )
+                                    }
                                     Text(
                                         text = mood.title,
                                         style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.Bold,
                                         color = Color.White,
-                                        maxLines = 2
+                                        maxLines = 2,
+                                        modifier = Modifier.padding(12.dp)
                                     )
                                 }
                             }

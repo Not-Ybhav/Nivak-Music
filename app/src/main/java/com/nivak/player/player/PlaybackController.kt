@@ -126,6 +126,8 @@ class PlaybackController @Inject constructor(
     private var lastSaveTimeMs: Long = 0L
     private var hasRestoredQueue = false
     private var consecutivePlaybackErrors: Int = 0
+    @Volatile private var isManuallyPausedByUser: Boolean = false
+    private var lastShownAddonQuotaMessage: String? = null
 
     private val _uiState = MutableStateFlow(PlaybackUiState())
     val uiState: StateFlow<PlaybackUiState> = _uiState.asStateFlow()
@@ -753,12 +755,15 @@ class PlaybackController @Inject constructor(
                     )
                 }
                 syncFromController(mc)
+            } else if (result?.resultCode == SessionResult.RESULT_ERROR_IO) {
+                // Addon URL could not open/buffer on standbyPlayer — keep active YouTube Music playback uninterrupted!
+                setUpgradingQuality(false)
             } else {
                 // Safe fallback if dual-player swap could not run (e.g. IPC error): upgrade active item cleanly
                 val idx = mc.currentMediaItemIndex
                 if (idx in 0 until mc.mediaItemCount) {
                     val preservePosMs = mc.currentPosition.coerceAtLeast(0L)
-                    val wasPlaying = wasPlayingBeforeUpgrade || mc.playWhenReady || mc.isPlaying
+                    val wasPlaying = wasPlayingBeforeUpgrade || mc.playWhenReady || mc.isPlaying || !isManuallyPausedByUser
                     songCache[targetSongId] = keptSong
                     mc.replaceMediaItem(idx, keptSong.toMediaItem())
                     if (preservePosMs > 0L) mc.seekTo(idx, preservePosMs)
@@ -812,57 +817,72 @@ class PlaybackController @Inject constructor(
         qualityUpgradeJob?.cancel()
 
         qualityUpgradeJob = scope.launch {
-            val activeAddons = addonRepository.awaitLoaded().filter { it.enabled && !it.requiresBitChordAuth }
-            if (activeAddons.isEmpty()) {
-                setUpgradingQuality(false)
-                return@launch
-            }
-            setUpgradingQuality(true)
-
-            var resolvedDurMs = song.durationMs.takeIf { it > 0L } ?: controller?.duration?.takeIf { it > 0L } ?: 0L
-            if (resolvedDurMs <= 0L) {
-                repeat(8) {
-                    delay(80L)
-                    resolvedDurMs = controller?.duration?.takeIf { it > 0L } ?: song.durationMs.takeIf { it > 0L } ?: 0L
-                    if (resolvedDurMs > 0L) return@repeat
+            try {
+                val activeAddons = addonRepository.awaitLoaded().filter { it.enabled && !it.requiresBitChordAuth }
+                if (activeAddons.isEmpty()) {
+                    setUpgradingQuality(false)
+                    return@launch
                 }
-            }
+                setUpgradingQuality(true)
 
-            val ref = com.nivak.player.data.addons.BitChordParser.decodeSongRef(song.folderPath)
-            val durSec = (resolvedDurMs / 1000L).toInt()
-            val queryTrack = com.nivak.player.data.addons.AddonSearchTrack(
-                addonId = ref?.first?.takeUnless { it == "ytmusic" }.orEmpty(),
-                addonName = song.folderName.ifBlank { "YouTube Music" },
-                trackId = ref?.second ?: song.contentUri.removePrefix("ytmusic://").substringAfterLast('/'),
-                title = song.title,
-                artist = song.artist,
-                album = song.album,
-                durationSec = durSec,
-                artworkUrl = song.artworkUri
-            )
+                var resolvedDurMs = song.durationMs.takeIf { it > 0L } ?: controller?.duration?.takeIf { it > 0L } ?: 0L
+                if (resolvedDurMs <= 0L) {
+                    repeat(6) {
+                        delay(70L)
+                        resolvedDurMs = controller?.duration?.takeIf { it > 0L } ?: song.durationMs.takeIf { it > 0L } ?: 0L
+                        if (resolvedDurMs > 0L) return@repeat
+                    }
+                }
 
-            val tolerance = runCatching { settingsDataStore.settings.first().addonTrackLengthToleranceSec }.getOrDefault(5)
-            val upgrade = runCatching {
-                addonClient.resolveAddonUpgradeStream(
-                    orderedAddons = activeAddons,
-                    track = queryTrack,
-                    toleranceSec = tolerance
+                val ref = com.nivak.player.data.addons.BitChordParser.decodeSongRef(song.folderPath)
+                val durSec = (resolvedDurMs / 1000L).toInt()
+                val queryTrack = com.nivak.player.data.addons.AddonSearchTrack(
+                    addonId = ref?.first?.takeUnless { it == "ytmusic" }.orEmpty(),
+                    addonName = song.folderName.ifBlank { "YouTube Music" },
+                    trackId = ref?.second ?: song.contentUri.removePrefix("ytmusic://").substringAfterLast('/'),
+                    title = song.title,
+                    artist = song.artist,
+                    album = song.album,
+                    durationSec = durSec,
+                    artworkUrl = song.artworkUri
                 )
-            }.getOrNull()
-            if (upgrade != null && (upgrade.second.isLossless || upgrade.second.bitrateKbps > song.bitrateKbps + 64)) {
-                val (upTrack, upStream) = upgrade
-                val upgradedSong = com.nivak.player.data.addons.BitChordParser.toStreamSong(
-                    upTrack.copy(
-                        title = song.title,
-                        artist = song.artist,
-                        album = upTrack.album.ifBlank { song.album },
-                        artworkUrl = song.artworkUri ?: upTrack.artworkUrl
-                    ),
-                    upStream
-                )
-                upgradeCurrentStream(song.id, upgradedSong)
-            } else {
-                setUpgradingQuality(false)
+
+                val tolerance = runCatching { settingsDataStore.settings.first().addonTrackLengthToleranceSec }.getOrDefault(5)
+                // Brief settle window so rapid skipping doesn't burn paid addon daily API quotas
+                delay(320L)
+                val upgradeRes = runCatching {
+                    addonClient.resolveAddonUpgradeResult(
+                        orderedAddons = activeAddons,
+                        track = queryTrack,
+                        toleranceSec = tolerance
+                    )
+                }.getOrNull()
+                val upgrade = (upgradeRes as? com.nivak.player.data.addons.AddonResult.Success)?.data
+                if (upgrade != null && (upgrade.second.isLossless || upgrade.second.bitrateKbps > song.bitrateKbps + 64)) {
+                    val (upTrack, upStream) = upgrade
+                    val upgradedSong = com.nivak.player.data.addons.BitChordParser.toStreamSong(
+                        upTrack.copy(
+                            title = song.title,
+                            artist = song.artist,
+                            album = upTrack.album.ifBlank { song.album },
+                            artworkUrl = song.artworkUri ?: upTrack.artworkUrl
+                        ),
+                        upStream
+                    )
+                    upgradeCurrentStream(song.id, upgradedSong)
+                } else {
+                    setUpgradingQuality(false)
+                    val err = upgradeRes as? com.nivak.player.data.addons.AddonResult.Error
+                    if (err != null && (err.code == 429 || err.code == 401 || err.code == 403) &&
+                        err.message != lastShownAddonQuotaMessage
+                    ) {
+                        lastShownAddonQuotaMessage = err.message
+                        showStatusMessage(err.message)
+                    }
+                }
+            } finally {
+                // Only after current track Hi-Res upgrade finishes (or finds none), preload the next track for AutoMix!
+                preloadNextQueueTrackForAutoMix(expectedCurrentSongId = song.id)
             }
         }
     }
@@ -1332,27 +1352,69 @@ class PlaybackController @Inject constructor(
     }
 
     private fun warmAndPrefetchBuiltInStreams(currentSong: Song?, queue: List<Song>, startIndex: Int) {
-        val targets = buildList {
-            extractLazyVideoId(currentSong)?.let { add(it) }
-            val maxIdx = (startIndex + 2).coerceAtMost(queue.lastIndex)
-            for (i in (startIndex + 1)..maxIdx) {
-                extractLazyVideoId(queue.getOrNull(i))?.let { add(it) }
-            }
-        }.distinct()
-        if (targets.isEmpty()) return
+        val currentVid = extractLazyVideoId(currentSong) ?: return
         streamPrefetchJob?.cancel()
         streamPrefetchJob = scope.launch(Dispatchers.IO) {
-            val currentVid = extractLazyVideoId(currentSong)
-            if (currentVid != null) {
-                // Start resolving the active track immediately in parallel with MediaController IPC;
-                // YouTubeMusicSource deduplicates via inFlightStreams so MusicService reuses the same call.
-                launch { runCatching { sourceManager.resolveBuiltInStream(currentVid) } }
-            }
-            val nextTargets = targets.filterNot { it == currentVid }
-            if (nextTargets.isNotEmpty()) {
-                delay(550L)
-                nextTargets.forEach { vid ->
-                    runCatching { sourceManager.resolveBuiltInStream(vid) }
+            // Resolve ONLY the active track immediately in parallel with MediaController IPC so it never competes
+            // with next-track lookups; YouTubeMusicSource deduplicates via inFlightStreams.
+            runCatching { sourceManager.resolveBuiltInStream(currentVid) }
+        }
+    }
+
+    /**
+     * Runs strictly AFTER the current song's Hi-Res quality upgrade completes (or finishes checking)
+     * so AutoMix has the next track's YT stream & Hi-Res addon stream preloaded without slowing down current start.
+     */
+    private fun preloadNextQueueTrackForAutoMix(expectedCurrentSongId: Long) {
+        val mc = controller ?: return
+        val curIdx = mc.currentMediaItemIndex
+        val curId = mc.currentMediaItem?.mediaId?.toLongOrNull()
+        if (curId != expectedCurrentSongId || curIdx !in 0 until mc.mediaItemCount) return
+        val timeline = mc.currentTimeline
+        val nextIdx = if (!timeline.isEmpty && curIdx in 0 until timeline.windowCount) {
+            timeline.getNextWindowIndex(curIdx, mc.repeatMode, mc.shuffleModeEnabled)
+        } else {
+            curIdx + 1
+        }
+        if (nextIdx == androidx.media3.common.C.INDEX_UNSET || nextIdx !in 0 until mc.mediaItemCount || nextIdx == curIdx) return
+        val nextItem = mc.getMediaItemAt(nextIdx)
+        val nextSongId = nextItem.mediaId.toLongOrNull() ?: return
+        val nextSong = songCache[nextSongId] ?: _uiState.value.queue.getOrNull(nextIdx) ?: return
+        val nextVid = extractLazyVideoId(nextSong) ?: return
+
+        streamPrefetchJob?.cancel()
+        streamPrefetchJob = scope.launch(Dispatchers.IO) {
+            runCatching { sourceManager.resolveBuiltInStream(nextVid) }
+            if (!nextSong.isLossless) {
+                val activeAddons = addonRepository.awaitLoaded().filter { it.enabled && !it.requiresBitChordAuth }
+                if (activeAddons.isNotEmpty()) {
+                    val resolvedHiRes = onlineStreamPrefetcher.resolveOnlineItem(
+                        placeholderId = nextSongId,
+                        title = nextSong.title,
+                        artist = nextSong.artist,
+                        album = nextSong.album,
+                        durationMs = nextSong.durationMs,
+                        artworkUrl = nextSong.artworkUri,
+                        sourceKey = "ytmusic://$nextVid"
+                    )
+                    if (resolvedHiRes != null && (resolvedHiRes.isLossless || resolvedHiRes.bitrateKbps > nextSong.bitrateKbps + 64)) {
+                        kotlinx.coroutines.withContext(Dispatchers.Main) {
+                            val liveMc = controller ?: return@withContext
+                            val remMs = if (liveMc.duration > 0L) liveMc.duration - liveMc.currentPosition else Long.MAX_VALUE
+                            if (!_uiState.value.isAutoMixing &&
+                                remMs > 15_000L &&
+                                nextIdx in 0 until liveMc.mediaItemCount &&
+                                liveMc.getMediaItemAt(nextIdx).mediaId.toLongOrNull() == nextSongId &&
+                                liveMc.currentMediaItemIndex != nextIdx
+                            ) {
+                                val origin = liveMc.getMediaItemAt(nextIdx).queueOrigin()
+                                val kept = resolvedHiRes.copy(id = nextSongId, isLiked = nextSong.isLiked || resolvedHiRes.isLiked)
+                                songCache[nextSongId] = kept
+                                liveMc.replaceMediaItem(nextIdx, kept.toMediaItemWithOrigin(origin))
+                                syncFromController(liveMc)
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1503,6 +1565,7 @@ class PlaybackController @Inject constructor(
     }
 
     private fun sendManualPauseState(mc: MediaController, pausedByUser: Boolean) {
+        isManuallyPausedByUser = pausedByUser
         runCatching {
             val args = Bundle().apply { putBoolean(MusicService.EXTRA_MANUALLY_PAUSED, pausedByUser) }
             mc.sendCustomCommand(SessionCommand(MusicService.COMMAND_SET_MANUALLY_PAUSED, Bundle.EMPTY), args)

@@ -177,6 +177,12 @@ object ApkVerifier {
         }.getOrDefault(false)
     }
 
+    fun readApkArchiveVersionCode(context: Context, apkFile: File): Long? {
+        if (!apkFile.exists() || !apkFile.isFile) return null
+        val info = getArchivePackageInfo(context.packageManager, apkFile.absolutePath) ?: return null
+        return getVersionCodeCompat(info)
+    }
+
     @Suppress("DEPRECATION")
     private fun getInstalledPackageInfo(pm: PackageManager, packageName: String): PackageInfo? = runCatching {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {

@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png" alt="Nivak Logo" width="120" height="120" />
+  <img src="https://i.ibb.co/60J5vRSz/20261228-135338.jpg" alt="Nivak Logo" width="120" height="120" style="border-radius: 26px;" />
 
   <h1>Nivak</h1>
 

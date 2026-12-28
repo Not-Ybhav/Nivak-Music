@@ -12,6 +12,9 @@ import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import com.nivak.player.data.updates.PeriodicSyncScheduler
 import dagger.hilt.android.HiltAndroidApp
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import java.io.File
 import java.io.PrintWriter
 import java.io.StringWriter
@@ -53,6 +56,24 @@ class NivakApplication : Application(), ImageLoaderFactory {
         CrashLogStore.install(this)
         createNotificationChannel()
         PeriodicSyncScheduler.schedule(this)
+        cleanInstalledUpdateApksAsync()
+    }
+
+    private fun cleanInstalledUpdateApksAsync() {
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+            runCatching {
+                val updatesDir = File(cacheDir, "updates")
+                val files = updatesDir.listFiles() ?: return@runCatching
+                val installedCode = BuildConfig.VERSION_CODE.toLong()
+                for (f in files) {
+                    if (!f.isFile) continue
+                    val archiveCode = com.nivak.player.data.updates.ApkVerifier.readApkArchiveVersionCode(this@NivakApplication, f)
+                    if (archiveCode != null && archiveCode <= installedCode) {
+                        f.delete()
+                    }
+                }
+            }
+        }
     }
 
     private fun createNotificationChannel() {

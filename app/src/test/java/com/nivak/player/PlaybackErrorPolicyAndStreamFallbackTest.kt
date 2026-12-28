@@ -96,4 +96,17 @@ class PlaybackErrorPolicyAndStreamFallbackTest {
     fun `allowPlaybackDuringCall defaults to false`() {
         assertFalse(AppSettings().allowPlaybackDuringCall)
     }
+
+    @Test
+    fun `directStreamFromAddons defaults to false`() {
+        assertFalse(AppSettings().directStreamFromAddons)
+    }
+
+    @Test
+    fun `upgradeArtworkUrl preserves signed ytimg sqp urls without corrupting signature`() {
+        val signedHq = "https://i.ytimg.com/vi/0hVw_W9QGzQ/hqdefault.jpg?sqp=-oaymwEWCJAD&rs=ABC"
+        assertEquals(signedHq, com.nivak.player.data.addons.BitChordParser.upgradeArtworkUrl(signedHq))
+        val unsignedDefault = "https://i.ytimg.com/vi/0hVw_W9QGzQ/default.jpg"
+        assertEquals("https://i.ytimg.com/vi/0hVw_W9QGzQ/sddefault.jpg", com.nivak.player.data.addons.BitChordParser.upgradeArtworkUrl(unsignedDefault))
+    }
 }

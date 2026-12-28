@@ -1,9 +1,12 @@
 package com.nivak.player.data.ytmusic
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
 import okhttp3.ConnectionPool
@@ -89,7 +92,8 @@ data class YtMusicMood(
     val title: String,
     val colorHex: Long,
     val browseId: String = "",
-    val params: String = ""
+    val params: String = "",
+    val artworkUrl: String? = null
 )
 
 data class YtMusicSearchResponse(
@@ -179,17 +183,23 @@ class YtMusicClient @Inject constructor(
     val streamingHttpClient: OkHttpClient = OkHttpClient.Builder()
         .connectionPool(ConnectionPool(8, 2, TimeUnit.MINUTES))
         .pingInterval(15, TimeUnit.SECONDS)
-        .connectTimeout(10, TimeUnit.SECONDS)
+        .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .followRedirects(true)
         .followSslRedirects(true)
         .retryOnConnectionFailure(true)
         .build()
 
+    private val probeHttpClient: OkHttpClient = streamingHttpClient.newBuilder()
+        .connectTimeout(3, TimeUnit.SECONDS)
+        .readTimeout(3, TimeUnit.SECONDS)
+        .callTimeout(4, TimeUnit.SECONDS)
+        .build()
+
     @Volatile
     private var preferredStreamClientKey: String? = null
 
-    /** Quick byte-range probe so fallback retries never hand a 403/404 URL to ExoPlayer. */
+    /** Quick full/chunk probe so fallback retries never hand a 403-trapped URL to ExoPlayer. */
     fun isStreamReachable(url: String, headers: Map<String, String> = emptyMap()): Boolean {
         if (!url.startsWith("http")) return false
         return runCatching {
@@ -201,10 +211,26 @@ class YtMusicClient @Inject constructor(
                     headers.forEach { (k, v) -> header(k, v) }
                 }
                 .build()
-            httpClient.newCall(req).execute().use { resp ->
+            val okHead = probeHttpClient.newCall(req).execute().use { resp ->
                 resp.code == 200 || resp.code == 206
             }
+            if (!okHead) return@runCatching false
+            if (!url.contains("googlevideo.com", ignoreCase = true)) return@runCatching true
+            // Verify un-throttled body access past 512 KB (or clean GET) so PoToken-gated 403 traps are rejected
+            val tailReq = Request.Builder()
+                .url(url)
+                .get()
+                .header("Range", "bytes=524288-524289")
+                .apply { headers.forEach { (k, v) -> header(k, v) } }
+                .build()
+            probeHttpClient.newCall(tailReq).execute().use { resp ->
+                resp.code == 200 || resp.code == 206 || resp.code == 416
+            }
         }.getOrDefault(false)
+    }
+
+    suspend fun warmVisitorData() {
+        withContext(Dispatchers.IO) { resolveAnonVisitorData() }
     }
     suspend fun fetchAccountInfo(): YtMusicAccountInfo? = withContext(Dispatchers.IO) {
         if (!authStore.currentSession().isSignedIn) return@withContext null
@@ -304,21 +330,57 @@ class YtMusicClient @Inject constructor(
         }
     }
 
-    suspend fun fetchMoodTracks(mood: YtMusicMood, hideVideoSongs: Boolean = false): List<YtMusicItem> = withContext(Dispatchers.IO) {
-        if (mood.browseId.isNotBlank() && mood.params.isNotBlank()) {
-            val body = JSONObject().put("browseId", mood.browseId).put("params", mood.params)
-            val resp = postMusic("browse", body, requireAuth = false)
-            if (resp != null) {
-                val items = mutableListOf<YtMusicItem>()
-                collectResponsiveListItems(resp, items)
-                collectTwoRowItems(resp, items)
-                val songs = items.filter { it.kind == YtMusicItemKind.SONG }
-                    .mapNotNull { it.resolveAudioOnly(hideVideoSongs) }
-                    .distinctBy { it.id }
-                if (songs.isNotEmpty()) return@withContext songs
+    /**
+     * Fetches the curated Mixes & Playlists (and/or tracks) inside a YouTube Music
+     * "Find Your Mood" category (`FEmusic_moods_and_genres_category`), preserving all playlist artwork.
+     */
+    suspend fun fetchMoodCatalogue(mood: YtMusicMood, hideVideoSongs: Boolean = false): List<YtMusicItem> =
+        withContext(Dispatchers.IO) {
+            if (mood.browseId.isNotBlank() && mood.params.isNotBlank()) {
+                val body = JSONObject().put("browseId", mood.browseId).put("params", mood.params)
+                val resp = postMusic("browse", body, requireAuth = false)
+                if (resp != null) {
+                    val items = mutableListOf<YtMusicItem>()
+                    collectTwoRowItems(resp, items)
+                    collectResponsiveListItems(resp, items)
+                    val filtered = items.mapNotNull { item ->
+                        if (item.kind == YtMusicItemKind.SONG) item.resolveAudioOnly(hideVideoSongs) else item
+                    }.distinctBy { "${it.kind}_${it.id}_${it.browseId}" }
+                    if (filtered.isNotEmpty()) return@withContext filtered
+                }
             }
+            search(mood.title, OnlineSearchFilter.SONGS, hideVideoSongs = hideVideoSongs).songs
         }
-        search(mood.title, OnlineSearchFilter.SONGS, hideVideoSongs = hideVideoSongs).songs
+
+    /** Populates cover artwork URLs for Mood tiles from their top curated playlist/mix in parallel. */
+    suspend fun enrichMoodArtworks(moods: List<YtMusicMood>): List<YtMusicMood> = withContext(Dispatchers.IO) {
+        if (moods.isEmpty()) return@withContext moods
+        coroutineScope {
+            moods.map { mood ->
+                async(Dispatchers.IO) {
+                    if (!mood.artworkUrl.isNullOrBlank() || mood.browseId.isBlank() || mood.params.isBlank()) {
+                        mood
+                    } else {
+                        val thumb = runCatching {
+                            val body = JSONObject().put("browseId", mood.browseId).put("params", mood.params)
+                            val resp = postMusic("browse", body, requireAuth = false) ?: return@runCatching null
+                            val items = mutableListOf<YtMusicItem>()
+                            collectTwoRowItems(resp, items)
+                            if (items.isEmpty()) collectResponsiveListItems(resp, items)
+                            items.firstOrNull { !it.artworkUrl.isNullOrBlank() }?.artworkUrl
+                        }.getOrNull()
+                        if (!thumb.isNullOrBlank()) mood.copy(artworkUrl = thumb) else mood
+                    }
+                }
+            }.awaitAll()
+        }
+    }
+
+    suspend fun fetchMoodTracks(mood: YtMusicMood, hideVideoSongs: Boolean = false): List<YtMusicItem> = withContext(Dispatchers.IO) {
+        val catalogue = fetchMoodCatalogue(mood, hideVideoSongs = hideVideoSongs)
+        val songs = catalogue.filter { it.kind == YtMusicItemKind.SONG }
+        if (songs.isNotEmpty()) songs
+        else search(mood.title, OnlineSearchFilter.SONGS, hideVideoSongs = hideVideoSongs).songs
     }
 
     suspend fun fetchLikedSongs(): List<YtMusicItem> = withContext(Dispatchers.IO) {
@@ -563,20 +625,28 @@ class YtMusicClient @Inject constructor(
         requireAuth: Boolean = false
     ): YtMusicCollectionPage = withContext(Dispatchers.IO) {
         val normalizedId = when {
-            browseId.startsWith("PL") || browseId.startsWith("OLAK") || browseId == "LM" -> "VL$browseId"
+            browseId.startsWith("PL") || browseId.startsWith("OLAK") || browseId.startsWith("RD") || browseId == "LM" -> "VL$browseId"
             else -> browseId
         }
         val body = JSONObject().put("browseId", normalizedId)
-        val resp = postMusic("browse", body, requireAuth = requireAuth)
-            ?: return@withContext YtMusicCollectionPage(
-                browseId = browseId,
-                title = fallbackTitle,
-                subtitle = fallbackSubtitle,
-                artworkUrl = fallbackArtwork
-            )
+        var resp = postMusic("browse", body, requireAuth = requireAuth)
+        if (resp == null && normalizedId != browseId) {
+            resp = postMusic("browse", JSONObject().put("browseId", browseId), requireAuth = requireAuth)
+        }
+        resp ?: return@withContext YtMusicCollectionPage(
+            browseId = browseId,
+            title = fallbackTitle,
+            subtitle = fallbackSubtitle,
+            artworkUrl = fallbackArtwork
+        )
 
         val header = findFirstObjectByKey(resp, "musicResponsiveHeaderRenderer")
             ?: findFirstObjectByKey(resp, "musicDetailHeaderRenderer")
+            ?: findFirstObjectByKey(resp, "musicEditablePlaylistDetailHeaderRenderer")
+                ?.optJSONObject("header")
+                ?.let { h ->
+                    h.optJSONObject("musicResponsiveHeaderRenderer") ?: h.optJSONObject("musicDetailHeaderRenderer")
+                }
         val title = extractRunsText(header?.optJSONObject("title")).trim().ifBlank { fallbackTitle }
         val subtitle = extractRunsText(header?.optJSONObject("subtitle")).trim().ifBlank { fallbackSubtitle }
         val secondSubtitle = extractRunsText(header?.optJSONObject("secondSubtitle")).trim()
@@ -586,15 +656,18 @@ class YtMusicClient @Inject constructor(
         val art = upgradeThumb(
             bestThumbUrl(header?.optJSONObject("thumbnail")?.optJSONObject("musicThumbnailRenderer")?.optJSONObject("thumbnail"))
                 ?: bestThumbUrl(header?.optJSONObject("thumbnail")?.optJSONObject("croppedSquareThumbnailRenderer")?.optJSONObject("thumbnail"))
+                ?: bestThumbUrl(findFirstObjectByKey(header?.optJSONObject("thumbnail"), "thumbnail"))
         ) ?: fallbackArtwork
 
         val items = mutableListOf<YtMusicItem>()
         collectResponsiveListItems(resp, items)
-        val songs = items.filter { it.id.isNotBlank() && it.kind == YtMusicItemKind.SONG }
+        val rawSongs = items.filter { it.id.isNotBlank() && it.kind == YtMusicItemKind.SONG }
             .distinctBy { it.id }
+        val effectiveArt = art ?: rawSongs.firstOrNull { !it.artworkUrl.isNullOrBlank() }?.artworkUrl
+        val songs = rawSongs
             .map { s ->
                 s.copy(
-                    artworkUrl = s.artworkUrl ?: art,
+                    artworkUrl = s.artworkUrl ?: effectiveArt,
                     album = s.album.ifBlank { title },
                     artist = if (s.artist == "Unknown Artist" && artist.isNotBlank()) artist else s.artist
                 )
@@ -609,7 +682,7 @@ class YtMusicClient @Inject constructor(
             artist = artist,
             subtitle = combinedSubtitle,
             year = year,
-            artworkUrl = art,
+            artworkUrl = effectiveArt,
             tracks = songs,
             isAlbum = normalizedId.startsWith("MPRE") || subtitle.contains("Album", true) || subtitle.contains("Single", true),
             isEditable = !normalizedId.startsWith("MPRE") && headerEditable
@@ -726,7 +799,8 @@ class YtMusicClient @Inject constructor(
      */
     suspend fun resolveDirectAudioStream(
         videoId: String,
-        excludedUrls: Set<String> = emptySet()
+        excludedUrls: Set<String> = emptySet(),
+        verifyFullStream: Boolean = false
     ): YtMusicDirectStream? = withContext(Dispatchers.IO) {
         if (videoId.isBlank()) return@withContext null
         val orderedClients = listOf(
@@ -755,12 +829,12 @@ class YtMusicClient @Inject constructor(
                 osVersion = "14"
             ),
             PlayerClientSpec(
-                key = "ANDROID_VR_160",
+                key = "ANDROID_VR_143",
                 name = "ANDROID_VR",
-                version = "1.60.19",
+                version = "1.43.32",
                 clientId = "28",
                 host = YOUTUBE_ORIGIN,
-                userAgent = "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+                userAgent = "com.google.android.apps.youtube.vr.oculus/1.43.32 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
                 sdkVersion = 32,
                 deviceMake = "Oculus",
                 deviceModel = "Quest 3",
@@ -794,22 +868,68 @@ class YtMusicClient @Inject constructor(
         )
 
         val pref = preferredStreamClientKey
-        val clientsToTry = if (pref != null && excludedUrls.isEmpty()) {
-            orderedClients.sortedBy { if (it.key == pref) 0 else 1 }
-        } else {
-            orderedClients
-        }
-        val shouldVerifyReachability = excludedUrls.isNotEmpty()
+        val shouldVerifyReachability = verifyFullStream || excludedUrls.isNotEmpty()
 
-        for (client in clientsToTry) {
+        // Fast path: hedge ANDROID_VR_165 with distinct client family ANDROID_20 after 150ms
+        // (or immediately if primary returns null) so carrier/IP blocks fail over immediately
+        if (!shouldVerifyReachability) {
+            val vrPrimary = orderedClients[0]
+            val androidSecondary = orderedClients[1]
+            val primary = if (pref == androidSecondary.key) androidSecondary else vrPrimary
+            val secondary = if (pref == androidSecondary.key) vrPrimary else androidSecondary
+            val triggerSecondary = CompletableDeferred<Unit>()
+            val hedgedWinner = coroutineScope {
+                val timerJob = launch {
+                    delay(150L)
+                    triggerSecondary.complete(Unit)
+                }
+                val primaryDef = async(Dispatchers.IO) {
+                    val res = fetchPlayerAudioCandidatesForClient(videoId, primary, excludedUrls, allowVisitorResolve = false).firstOrNull()
+                    if (res == null) triggerSecondary.complete(Unit)
+                    res?.let { primary.key to it }
+                }
+                val secondaryDef = async(Dispatchers.IO) {
+                    triggerSecondary.await()
+                    fetchPlayerAudioCandidatesForClient(videoId, secondary, excludedUrls, allowVisitorResolve = false).firstOrNull()?.let { secondary.key to it }
+                }
+                try {
+                    val firstDone = select<Pair<String, YtMusicDirectStream>?> {
+                        primaryDef.onAwait { res ->
+                            res ?: secondaryDef.await()
+                        }
+                        secondaryDef.onAwait { res ->
+                            res ?: primaryDef.await()
+                        }
+                    }
+                    if (firstDone != null) {
+                        preferredStreamClientKey = firstDone.first
+                    }
+                    firstDone?.second
+                } finally {
+                    timerJob.cancel()
+                    primaryDef.cancel()
+                    secondaryDef.cancel()
+                }
+            }
+            if (hedgedWinner != null) {
+                com.nivak.player.data.addons.StreamTransportRegistry.declareHeaders(hedgedWinner.url, hedgedWinner.headers)
+                return@withContext hedgedWinner
+            }
+        }
+
+        // Resolve visitorData once if missing on fallback retries so mobile carrier IPs succeed cleanly
+        val allowVisitorResolve = cachedAnonVisitorData == null
+        val fallbackClients = if (!shouldVerifyReachability) orderedClients.drop(2) else orderedClients
+        for (client in fallbackClients) {
             val candidates = fetchPlayerAudioCandidatesForClient(
                 videoId = videoId,
                 spec = client,
-                excludedUrls = excludedUrls
+                excludedUrls = excludedUrls,
+                allowVisitorResolve = allowVisitorResolve
             )
             if (candidates.isEmpty()) continue
             val picked = if (shouldVerifyReachability) {
-                candidates.firstOrNull { isStreamReachable(it.url, it.headers) }
+                candidates.take(2).firstOrNull { isStreamReachable(it.url, it.headers) }
             } else {
                 candidates.firstOrNull()
             }
@@ -839,13 +959,15 @@ class YtMusicClient @Inject constructor(
     private fun fetchPlayerAudioCandidatesForClient(
         videoId: String,
         spec: PlayerClientSpec,
-        excludedUrls: Set<String>
+        excludedUrls: Set<String>,
+        allowVisitorResolve: Boolean = false
     ): List<YtMusicDirectStream> {
         return try {
             val locale = Locale.getDefault()
             val hl = normalizeLang(locale.language)
             val gl = normalizeRegion(locale.country)
-            val visitor = resolveAnonVisitorData()
+            val visitor = cachedAnonVisitorData?.first?.takeIf { it.isNotBlank() }
+                ?: if (allowVisitorResolve) resolveAnonVisitorData() else null
             val clientObj = JSONObject()
                 .put("clientName", spec.name)
                 .put("clientVersion", spec.version)

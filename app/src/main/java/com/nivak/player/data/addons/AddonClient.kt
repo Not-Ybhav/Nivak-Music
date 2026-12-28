@@ -7,6 +7,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
@@ -30,6 +31,12 @@ class AddonClient @Inject constructor(
     private val sourceManager: com.nivak.player.data.sources.SourceManager
 ) {
     private val quietUntilByAddon = ConcurrentHashMap<String, Long>()
+    private val quietMessageByAddon = ConcurrentHashMap<String, String>()
+
+    fun clearAddonCooldown(addonId: String) {
+        quietUntilByAddon.remove(addonId)
+        quietMessageByAddon.remove(addonId)
+    }
 
     suspend fun searchAll(
         addons: List<BitChordAddon>,
@@ -286,31 +293,68 @@ class AddonClient @Inject constructor(
         orderedAddons: List<BitChordAddon>,
         track: AddonSearchTrack,
         toleranceSec: Int
-    ): Pair<AddonSearchTrack, AddonResolvedStream>? = coroutineScope {
+    ): Pair<AddonSearchTrack, AddonResolvedStream>? =
+        (resolveAddonUpgradeResult(orderedAddons, track, toleranceSec) as? AddonResult.Success)?.data
+
+    /**
+     * Same as [resolveAddonUpgradeStream], but preserves explicit quota / auth errors
+     * (such as HTTP 429 daily quota messages) so UI can notify the user cleanly once.
+     */
+    suspend fun resolveAddonUpgradeResult(
+        orderedAddons: List<BitChordAddon>,
+        track: AddonSearchTrack,
+        toleranceSec: Int
+    ): AddonResult<Pair<AddonSearchTrack, AddonResolvedStream>> = coroutineScope {
         val active = orderedAddons.filter { it.enabled && !it.requiresBitChordAuth }
-        if (active.isEmpty()) return@coroutineScope null
+        if (active.isEmpty()) return@coroutineScope AddonResult.Error("No enabled addons")
         val pending = active.map { addon ->
             async(Dispatchers.IO) {
-                val matched = if (addon.id == track.addonId && track.addonId.isNotBlank()) track
-                else findMatchingTrack(addon, track, toleranceSec)
-                if (matched == null) return@async null
-                val res = resolveStream(addon, matched.trackId, matched.streamUrl, matched.format)
-                (res as? AddonResult.Success)?.let { matched to it.data }
+                if (addon.id == track.addonId && track.addonId.isNotBlank()) {
+                    val res = resolveStream(addon, track.trackId, track.streamUrl, track.format)
+                    when (res) {
+                        is AddonResult.Success -> AddonResult.Success(track to res.data)
+                        is AddonResult.Error -> res
+                    }
+                } else {
+                    when (val matchRes = findMatchingTrackResult(addon, track, toleranceSec)) {
+                        is AddonResult.Success -> {
+                            val matched = matchRes.data
+                            when (val streamRes = resolveStream(addon, matched.trackId, matched.streamUrl, matched.format)) {
+                                is AddonResult.Success -> AddonResult.Success(matched to streamRes.data)
+                                is AddonResult.Error -> streamRes
+                            }
+                        }
+                        is AddonResult.Error -> matchRes
+                    }
+                }
             }
         }.toMutableList()
         try {
             var bestFallback: Pair<AddonSearchTrack, AddonResolvedStream>? = null
+            var lastQuotaOrAuthError: AddonResult.Error? = null
             while (pending.isNotEmpty()) {
                 val (winner, result) = select { pending.forEach { d -> d.onAwait { d to it } } }
                 pending.remove(winner)
-                if (result != null) {
-                    if (result.second.isLossless) return@coroutineScope result
-                    if (bestFallback == null || result.second.bitrateKbps > bestFallback.second.bitrateKbps) {
-                        bestFallback = result
+                when (result) {
+                    is AddonResult.Success -> {
+                        val pair = result.data
+                        if (pair.second.isLossless) return@coroutineScope AddonResult.Success(pair)
+                        if (bestFallback == null || pair.second.bitrateKbps > bestFallback.second.bitrateKbps) {
+                            bestFallback = pair
+                        }
+                    }
+                    is AddonResult.Error -> {
+                        if (result.code == 429 || result.code == 401 || result.code == 403) {
+                            lastQuotaOrAuthError = result
+                        }
                     }
                 }
             }
-            bestFallback
+            if (bestFallback != null) {
+                AddonResult.Success(bestFallback)
+            } else {
+                lastQuotaOrAuthError ?: AddonResult.Error("No lossless upgrade match found", code = 404)
+            }
         } finally {
             pending.forEach { it.cancel() }
         }
@@ -367,22 +411,32 @@ class AddonClient @Inject constructor(
         AddonResult.Error((direct as? AddonResult.Error)?.message ?: "Could not load audio stream for \"${track.title}\".")
     }
 
+    private suspend fun findMatchingTrackResult(
+        addon: BitChordAddon,
+        target: AddonSearchTrack,
+        toleranceSec: Int
+    ): AddonResult<AddonSearchTrack> {
+        val primaryArtist = target.artist.split(",", "&", "feat.", "ft.").firstOrNull()?.trim().orEmpty()
+        val cleanTitle = cleanQueryTitle(target.title, primaryArtist)
+        val q = "$cleanTitle $primaryArtist".trim()
+        return when (val searchRes = searchSingle(addon, q, title = cleanTitle, artist = primaryArtist)) {
+            is AddonResult.Error -> searchRes
+            is AddonResult.Success -> {
+                val best = searchRes.data.mapNotNull { cand ->
+                    val score = scoreMatch(target, cand, toleranceSec)
+                    if (score >= 70) cand to score else null
+                }.maxByOrNull { (_, score) -> score }?.first
+                if (best != null) AddonResult.Success(best)
+                else AddonResult.Error("No matching track on ${addon.displayName}", code = 404)
+            }
+        }
+    }
+
     private suspend fun findMatchingTrack(
         addon: BitChordAddon,
         target: AddonSearchTrack,
         toleranceSec: Int
-    ): AddonSearchTrack? {
-        val primaryArtist = target.artist.split(",", "&", "feat.", "ft.").firstOrNull()?.trim().orEmpty()
-        val cleanTitle = cleanQueryTitle(target.title, primaryArtist)
-        val q = "$cleanTitle $primaryArtist".trim()
-        val searchRes = searchSingle(addon, q, title = cleanTitle, artist = primaryArtist)
-        val list = (searchRes as? AddonResult.Success)?.data ?: return null
-
-        return list.mapNotNull { cand ->
-            val score = scoreMatch(target, cand, toleranceSec)
-            if (score >= 70) cand to score else null
-        }.maxByOrNull { (_, score) -> score }?.first
-    }
+    ): AddonSearchTrack? = (findMatchingTrackResult(addon, target, toleranceSec) as? AddonResult.Success)?.data
 
     private fun buildParams(addon: BitChordAddon, title: String = "", artist: String = ""): LinkedHashMap<String, String> {
         val params = LinkedHashMap<String, String>()
@@ -414,7 +468,12 @@ class AddonClient @Inject constructor(
         var attempt = 0
         while (true) {
             val wait = (quietUntilByAddon[addon.id] ?: 0L) - System.currentTimeMillis()
-            if (wait > 0L) delay(wait.coerceAtMost(8_000L))
+            if (wait > 10_000L) {
+                val cachedMsg = quietMessageByAddon[addon.id]
+                    ?: "${addon.displayName} is rate-limiting requests (HTTP 429)"
+                return AddonResult.Error(cachedMsg, code = 429)
+            }
+            if (wait > 0L) delay(wait)
 
             val resp = executeGet(url, timeoutMs)
             when {
@@ -424,21 +483,39 @@ class AddonClient @Inject constructor(
                     return AddonResult.Error("Requires addon verification (HTTP 401)", code = 401)
                 resp.code == 404 ->
                     return AddonResult.Error("Track not found on ${addon.displayName}", code = 404)
-                resp.code == 429 && attempt < 2 -> {
+                resp.code == 429 -> {
+                    val serverErr = extractJsonError(resp.body)
                     val retrySec = resp.retryAfter?.toDoubleOrNull()
+                    val isLongCooldown = (retrySec != null && retrySec > 30.0) ||
+                        serverErr?.contains("quota", ignoreCase = true) == true ||
+                        serverErr?.contains("limit", ignoreCase = true) == true
+                    if (isLongCooldown || attempt >= 2) {
+                        val cooldownMs = if (isLongCooldown) {
+                            ((retrySec ?: 300.0) * 1000.0).toLong().coerceIn(30_000L, 6 * 3_600_000L)
+                        } else {
+                            8_000L
+                        }
+                        val msg = serverErr ?: "${addon.displayName} is rate-limiting requests (HTTP 429)"
+                        quietUntilByAddon[addon.id] = System.currentTimeMillis() + cooldownMs
+                        quietMessageByAddon[addon.id] = msg
+                        return AddonResult.Error(msg, code = 429)
+                    }
                     val backoffMs = if (retrySec != null) (retrySec * 1000).toLong() else (500L shl attempt)
                     quietUntilByAddon[addon.id] = System.currentTimeMillis() + backoffMs.coerceIn(500L, 8_000L)
                     attempt++
                 }
-                resp.code == 429 ->
-                    return AddonResult.Error("${addon.displayName} is rate-limiting requests (HTTP 429)", code = 429)
                 resp.code > 0 ->
-                    return AddonResult.Error("HTTP ${resp.code}", code = resp.code)
+                    return AddonResult.Error(extractJsonError(resp.body) ?: "HTTP ${resp.code}", code = resp.code)
                 else ->
                     return AddonResult.Error(resp.error.ifBlank { "Could not reach ${addon.displayName}" })
             }
         }
     }
+
+    internal fun extractJsonError(body: String): String? =
+        runCatching {
+            JSONObject(body).optString("error").trim().takeIf { it.isNotBlank() && !it.equals("null", true) }
+        }.getOrNull()
 
     private data class HttpResp(val code: Int, val body: String, val wwwAuth: String, val retryAfter: String?, val error: String)
 
