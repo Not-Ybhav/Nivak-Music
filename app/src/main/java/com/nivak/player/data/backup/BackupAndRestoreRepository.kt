@@ -6,11 +6,13 @@ import com.nivak.player.data.addons.AddonRepository
 import com.nivak.player.data.addons.BitChordAddon
 import com.nivak.player.data.local.dao.PlaylistDao
 import com.nivak.player.data.local.dao.SongDao
+import com.nivak.player.data.local.entity.ListeningStatsEntity
 import com.nivak.player.data.local.entity.PlaylistEntity
 import com.nivak.player.data.preferences.SettingsDataStore
 import com.nivak.player.data.repository.ImportedPlaylistStore
 import com.nivak.player.data.repository.LibraryPlayStat
 import com.nivak.player.data.repository.OnlineLibraryStore
+import com.nivak.player.data.stats.ListeningStatsRepository
 import com.nivak.player.data.ytmusic.YtMusicItem
 import com.nivak.player.data.ytmusic.YtMusicItemKind
 import com.nivak.player.domain.search.FuzzySearchEngine
@@ -58,6 +60,11 @@ enum class BackupCategory(
         sectionTag = "ADDONS",
         title = "Sources & Addons",
         subtitle = "BitChord addon URLs, quality tiers & source preferences"
+    ),
+    LISTENING_STATS(
+        sectionTag = "LISTENING_STATS",
+        title = "Listening Stats",
+        subtitle = "Play time, top songs, artists & genres (locked to your 9-digit user ID)"
     )
 }
 
@@ -67,6 +74,7 @@ data class BackupInspectionResult(
     val availableCategories: Set<BackupCategory> = emptySet(),
     val categoryCounts: Map<BackupCategory, Int> = emptyMap(),
     val exportedAtMs: Long = 0L,
+    val backupOwnerId: String = "",
     val errorMessage: String? = null
 )
 
@@ -75,10 +83,12 @@ data class BackupRestoreSummary(
     val restoredPlaylistsCount: Int = 0,
     val restoredLikedCount: Int = 0,
     val restoredOnlineItemsCount: Int = 0,
-    val restoredAddonsCount: Int = 0
+    val restoredAddonsCount: Int = 0,
+    val restoredStatsCount: Int = 0,
+    val statsBlockedReason: String? = null
 ) {
     val totalRestored: Int
-        get() = restoredSettingsCount + restoredPlaylistsCount + restoredLikedCount + restoredOnlineItemsCount + restoredAddonsCount
+        get() = restoredSettingsCount + restoredPlaylistsCount + restoredLikedCount + restoredOnlineItemsCount + restoredAddonsCount + restoredStatsCount
 }
 
 @Singleton
@@ -89,7 +99,8 @@ class BackupAndRestoreRepository @Inject constructor(
     private val playlistDao: PlaylistDao,
     private val importedPlaylistStore: ImportedPlaylistStore,
     private val onlineLibraryStore: OnlineLibraryStore,
-    private val addonRepository: AddonRepository
+    private val addonRepository: AddonRepository,
+    private val listeningStatsRepository: ListeningStatsRepository
 ) {
     suspend fun createBackupToUri(
         uri: Uri,
@@ -110,10 +121,15 @@ class BackupAndRestoreRepository @Inject constructor(
         selectedCategories: Set<BackupCategory>,
         appVersionName: String = "1.0"
     ): String = withContext(Dispatchers.IO) {
+        val ownerId = settingsDataStore.settings.first().socialFriendId.trim()
         val sb = StringBuilder()
-        sb.append("#NIVAK_BACKUP_V1,exported_at=${System.currentTimeMillis()},app_version=$appVersionName\n")
-        sb.append(encodeCsvRow(listOf("section", "key", "val1", "val2", "val3", "val4", "val5", "val6", "val7")))
+        sb.append("#NIVAK_BACKUP_V1,exported_at=${System.currentTimeMillis()},app_version=$appVersionName,user_id=$ownerId\n")
+        sb.append(encodeCsvRow(listOf("section", "key", "val1", "val2", "val3", "val4", "val5", "val6", "val7", "val8")))
         sb.append('\n')
+        if (ownerId.isNotBlank()) {
+            sb.append(encodeCsvRow(listOf("STATS_OWNER", ownerId)))
+            sb.append('\n')
+        }
 
         val includeSettings = BackupCategory.APP_SETTINGS in selectedCategories
         val includeAddons = BackupCategory.SOURCES_AND_ADDONS in selectedCategories
@@ -301,6 +317,29 @@ class BackupAndRestoreRepository @Inject constructor(
             }
         }
 
+        if (BackupCategory.LISTENING_STATS in selectedCategories) {
+            val entries = listeningStatsRepository.getAllRawEntries()
+            for (e in entries) {
+                sb.append(
+                    encodeCsvRow(
+                        listOf(
+                            "LISTENING_STAT",
+                            e.trackKey,
+                            e.title,
+                            e.artist,
+                            e.album,
+                            e.genre,
+                            e.artworkUrl.orEmpty(),
+                            e.durationListenedMs.toString(),
+                            e.playCountDelta.toString(),
+                            e.playedAtMs.toString()
+                        )
+                    )
+                )
+                sb.append('\n')
+            }
+        }
+
         sb.toString()
     }
 
@@ -362,6 +401,8 @@ class BackupAndRestoreRepository @Inject constructor(
         val onlineArtists = mutableListOf<YtMusicItem>()
         val onlineAlbums = mutableListOf<YtMusicItem>()
         val statsMap = linkedMapOf<String, LibraryPlayStat>()
+        val listeningStatsRows = mutableListOf<ListeningStatsEntity>()
+        var statsOwnerInCsv = inspection.backupOwnerId
 
         for (cols in rows) {
             val section = cols.getOrNull(0)?.trim()?.uppercase().orEmpty()
@@ -440,6 +481,30 @@ class BackupAndRestoreRepository @Inject constructor(
                     val cnt = cols.getOrNull(2)?.toIntOrNull() ?: 0
                     val ts = cols.getOrNull(3)?.toLongOrNull() ?: 0L
                     if (k.isNotBlank()) statsMap[k] = LibraryPlayStat(cnt, ts)
+                }
+                "STATS_OWNER" -> {
+                    if (statsOwnerInCsv.isBlank()) {
+                        statsOwnerInCsv = cols.getOrNull(1)?.trim().orEmpty()
+                    }
+                }
+                "LISTENING_STAT" -> {
+                    val tk = cols.getOrNull(1).orEmpty()
+                    val title = cols.getOrNull(2).orEmpty()
+                    if (tk.isNotBlank() && title.isNotBlank()) {
+                        listeningStatsRows.add(
+                            ListeningStatsEntity(
+                                trackKey = tk,
+                                title = title,
+                                artist = cols.getOrNull(3).orEmpty(),
+                                album = cols.getOrNull(4).orEmpty(),
+                                genre = cols.getOrNull(5).orEmpty(),
+                                artworkUrl = cols.getOrNull(6)?.takeIf { it.isNotBlank() },
+                                durationListenedMs = cols.getOrNull(7)?.toLongOrNull() ?: 0L,
+                                playCountDelta = cols.getOrNull(8)?.toIntOrNull() ?: 0,
+                                playedAtMs = cols.getOrNull(9)?.toLongOrNull() ?: System.currentTimeMillis()
+                            )
+                        )
+                    }
                 }
             }
         }
@@ -559,16 +624,44 @@ class BackupAndRestoreRepository @Inject constructor(
             onlineCount = onlineArtists.size + onlineAlbums.size + statsMap.size
         }
 
+        var restoredStatsCount = 0
+        var statsBlockedReason: String? = null
+        if (BackupCategory.LISTENING_STATS in selectedCategories && listeningStatsRows.isNotEmpty()) {
+            val currentOwnerId = settingsDataStore.settings.first().socialFriendId.trim()
+            val verdict = validateStatsOwnerMatch(backupOwnerId = statsOwnerInCsv, currentUserId = currentOwnerId)
+            if (verdict == null) {
+                restoredStatsCount = listeningStatsRepository.restoreEntriesSkippingDuplicates(listeningStatsRows)
+            } else {
+                statsBlockedReason = verdict
+            }
+        }
+
         BackupRestoreSummary(
             restoredSettingsCount = settingsCount,
             restoredPlaylistsCount = playlistsCount,
             restoredLikedCount = likedCount,
             restoredOnlineItemsCount = onlineCount,
-            restoredAddonsCount = addonsCount
+            restoredAddonsCount = addonsCount,
+            restoredStatsCount = restoredStatsCount,
+            statsBlockedReason = statsBlockedReason
         )
     }
 
     companion object {
+        fun validateStatsOwnerMatch(backupOwnerId: String, currentUserId: String): String? {
+            val cleanBackup = backupOwnerId.trim()
+            val cleanCurrent = currentUserId.trim()
+            if (cleanCurrent.isBlank()) {
+                return "Listening stats skipped: sign in to your Google account (to activate your 9-digit user ID) before restoring stats."
+            }
+            if (cleanBackup.isBlank()) {
+                return "Listening stats skipped: this backup does not contain a valid 9-digit owner ID."
+            }
+            if (cleanBackup != cleanCurrent) {
+                return "Listening stats blocked: this backup belongs to user ID $cleanBackup, not your ID ($cleanCurrent)."
+            }
+            return null
+        }
         private val ADDON_PREF_KEY_NAMES = setOf(
             "addon_download_uri",
             "addon_download_label",
@@ -592,11 +685,13 @@ class BackupAndRestoreRepository @Inject constructor(
 
             if (firstLine.startsWith("#NIVAK_BACKUP_V1")) {
                 val exportedAt = Regex("""exported_at=(\d+)""").find(firstLine)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
+                var ownerId = Regex("""user_id=(\d+)""").find(firstLine)?.groupValues?.get(1).orEmpty()
                 val counts = linkedMapOf<BackupCategory, Int>()
                 for (cols in rows) {
                     val sec = cols.getOrNull(0)?.trim()?.uppercase().orEmpty()
                     if (sec.startsWith("#") || sec == "SECTION" || sec.isBlank()) continue
                     when (sec) {
+                        "STATS_OWNER" -> if (ownerId.isBlank()) ownerId = cols.getOrNull(1)?.trim().orEmpty()
                         "SETTING" -> counts[BackupCategory.APP_SETTINGS] = (counts[BackupCategory.APP_SETTINGS] ?: 0) + 1
                         "PLAYLIST" -> counts[BackupCategory.PLAYLISTS] = (counts[BackupCategory.PLAYLISTS] ?: 0) + 1
                         "LIKED_SONG" -> counts[BackupCategory.LIKED_SONGS] = (counts[BackupCategory.LIKED_SONGS] ?: 0) + 1
@@ -604,6 +699,8 @@ class BackupAndRestoreRepository @Inject constructor(
                             counts[BackupCategory.ONLINE_LIBRARY] = (counts[BackupCategory.ONLINE_LIBRARY] ?: 0) + 1
                         "ADDON", "ADDON_PREF" ->
                             counts[BackupCategory.SOURCES_AND_ADDONS] = (counts[BackupCategory.SOURCES_AND_ADDONS] ?: 0) + 1
+                        "LISTENING_STAT" ->
+                            counts[BackupCategory.LISTENING_STATS] = (counts[BackupCategory.LISTENING_STATS] ?: 0) + 1
                     }
                 }
                 return BackupInspectionResult(
@@ -611,6 +708,7 @@ class BackupAndRestoreRepository @Inject constructor(
                     availableCategories = counts.keys,
                     categoryCounts = counts,
                     exportedAtMs = exportedAt,
+                    backupOwnerId = ownerId,
                     errorMessage = if (counts.isEmpty()) "Backup file contains no restorable sections." else null
                 )
             }

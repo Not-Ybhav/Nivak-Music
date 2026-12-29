@@ -248,7 +248,18 @@ class YtMusicClient @Inject constructor(
                 .header("Range", "bytes=524288-524289")
                 .apply { headers.forEach { (k, v) -> header(k, v) } }
                 .build()
-            probeHttpClient.newCall(tailReq).execute().use { resp ->
+            val midOk = probeHttpClient.newCall(tailReq).execute().use { resp ->
+                resp.code == 200 || resp.code == 206 || resp.code == 416
+            }
+            if (!midOk) return@runCatching false
+            // Verify high-byte forward seeks (~1.5 MB; 416 means shorter audio EOF, still valid)
+            val seekReq = Request.Builder()
+                .url(url)
+                .get()
+                .header("Range", "bytes=1572864-1572865")
+                .apply { headers.forEach { (k, v) -> header(k, v) } }
+                .build()
+            probeHttpClient.newCall(seekReq).execute().use { resp ->
                 resp.code == 200 || resp.code == 206 || resp.code == 416
             }
         }.getOrDefault(false)

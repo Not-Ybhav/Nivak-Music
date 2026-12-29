@@ -109,4 +109,67 @@ class PlaybackErrorPolicyAndStreamFallbackTest {
         val unsignedDefault = "https://i.ytimg.com/vi/0hVw_W9QGzQ/default.jpg"
         assertEquals("https://i.ytimg.com/vi/0hVw_W9QGzQ/sddefault.jpg", com.nivak.player.data.addons.BitChordParser.upgradeArtworkUrl(unsignedDefault))
     }
+
+    @Test
+    fun `advanceDataSpecForRetry resumes at exact byte offset without rewinding to zero`() {
+        val (nextPos, nextLen) = PlaybackErrorPolicy.advanceOffsetAndLength(
+            position = 1_000_000L,
+            length = 500_000L,
+            bytesAlreadyRead = 128_000L
+        )
+        assertEquals(1_128_000L, nextPos)
+        assertEquals(372_000L, nextLen)
+
+        val (unboundedPos, unboundedLen) = PlaybackErrorPolicy.advanceOffsetAndLength(
+            position = 250_000L,
+            length = androidx.media3.common.C.LENGTH_UNSET.toLong(),
+            bytesAlreadyRead = 64_000L
+        )
+        assertEquals(314_000L, unboundedPos)
+        assertEquals(androidx.media3.common.C.LENGTH_UNSET.toLong(), unboundedLen)
+    }
+
+    @Test
+    fun `shouldRetrySameSongSeek allows single same-song retry after seek and blocks infinite loops`() {
+        assertTrue(
+            PlaybackErrorPolicy.shouldRetrySameSongSeek(
+                isOnline = true,
+                songId = -100L,
+                lastSeekSongId = -100L,
+                elapsedSinceSeekMs = 1_500L,
+                alreadyRetried = false,
+                isGuestInListenTogether = false
+            )
+        )
+        assertFalse(
+            PlaybackErrorPolicy.shouldRetrySameSongSeek(
+                isOnline = true,
+                songId = -100L,
+                lastSeekSongId = -100L,
+                elapsedSinceSeekMs = 1_500L,
+                alreadyRetried = true,
+                isGuestInListenTogether = false
+            )
+        )
+        assertFalse(
+            PlaybackErrorPolicy.shouldRetrySameSongSeek(
+                isOnline = true,
+                songId = -100L,
+                lastSeekSongId = -100L,
+                elapsedSinceSeekMs = 12_000L,
+                alreadyRetried = false,
+                isGuestInListenTogether = false
+            )
+        )
+        assertFalse(
+            PlaybackErrorPolicy.shouldRetrySameSongSeek(
+                isOnline = true,
+                songId = -100L,
+                lastSeekSongId = -100L,
+                elapsedSinceSeekMs = 1_500L,
+                alreadyRetried = false,
+                isGuestInListenTogether = true
+            )
+        )
+    }
 }

@@ -19,8 +19,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
@@ -345,8 +348,25 @@ fun NivakTheme(
     }
 
     val prefersReducedMotion = rememberPrefersReducedMotion(reducedEffects)
+    val baseDensity = LocalDensity.current
+    val screenWidthDp = LocalConfiguration.current.screenWidthDp
+    // Adapt ONLY non-default system font scales or narrow screens so UI elements never overflow or break
+    val adaptedFontScale = when {
+        baseDensity.fontScale > 1.0f ->
+            (1.0f + (baseDensity.fontScale - 1.0f) * 0.25f).coerceAtMost(1.14f)
+        baseDensity.fontScale < 1.0f ->
+            baseDensity.fontScale.coerceAtLeast(0.90f)
+        else -> 1.0f
+    }
+    val adaptedDensity = when {
+        screenWidthDp in 280..374 ->
+            (baseDensity.density * (screenWidthDp / 380f)).coerceAtLeast(baseDensity.density * 0.86f)
+        else -> baseDensity.density
+    }
+    val adaptiveDensity = Density(density = adaptedDensity, fontScale = adaptedFontScale)
 
     CompositionLocalProvider(
+        LocalDensity provides adaptiveDensity,
         LocalHapticsEnabled provides hapticsEnabled,
         LocalPrefersReducedMotion provides prefersReducedMotion,
         LocalNivakColors provides nivakColors

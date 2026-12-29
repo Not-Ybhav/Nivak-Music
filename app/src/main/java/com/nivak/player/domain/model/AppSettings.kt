@@ -319,7 +319,20 @@ data class AppSettings(
     val discordButton1Text: String = "Listen on YouTube Music",
     val discordButton1Visible: Boolean = true,
     val discordButton2Text: String = "Visit Nivak",
-    val discordButton2Visible: Boolean = true
+    val discordButton2Visible: Boolean = true,
+    // Listen Together
+    val listenTogetherBluetoothOffsetMs: Int = 0,
+    val listenTogetherLastRoomCode: String = "",
+    val listenTogetherDisplayName: String = "",
+    val listenTogetherAvatar: String = "",
+    val listenTogetherCreateTimestamps: List<Long> = emptyList(),
+    val listenTogetherCooldownUntilMs: Long = 0L,
+    // Social Profile & Listening Stats
+    val socialFriendId: String = "",
+    val socialDisplayName: String = "",
+    val socialAvatar: String = "",
+    val socialStatusMode: String = "ONLINE",
+    val memberSinceMs: Long = 0L
 )
 
 data class SleepTimerState(

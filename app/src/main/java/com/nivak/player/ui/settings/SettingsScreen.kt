@@ -4,6 +4,9 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
@@ -52,6 +55,7 @@ import androidx.compose.material.icons.rounded.BlurOn
 import androidx.compose.material.icons.rounded.CellTower
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ColorLens
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Download
@@ -61,6 +65,7 @@ import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.Gradient
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.HideImage
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
@@ -72,6 +77,7 @@ import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SlowMotionVideo
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Style
@@ -93,6 +99,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -144,6 +151,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.nivak.player.BuildConfig
 import com.nivak.player.R
 import com.nivak.player.data.canvas.SpotifyCanvasAuthUiState
+import com.nivak.player.data.social.FriendPresenceStatus
+import com.nivak.player.data.social.SocialUiState
 import com.nivak.player.data.streaming.TdLibAuthStep
 import com.nivak.player.data.streaming.TdLibChatItem
 import com.nivak.player.data.streaming.TelegramAudioTrack
@@ -153,6 +162,10 @@ import com.nivak.player.data.updates.UpdateUiState
 import com.nivak.player.ui.components.AlbumArt
 import com.nivak.player.ui.components.GlassOverlayCard
 import com.nivak.player.ui.components.NivakModernIcons
+import com.nivak.player.ui.components.SOCIAL_AVATAR_PRESETS
+import com.nivak.player.ui.components.SocialUserAvatar
+import com.nivak.player.ui.components.encodeSocialAvatarBase64
+import com.nivak.player.ui.components.presenceStatusColor
 import com.nivak.player.util.FormatUtils
 import com.nivak.player.domain.model.AppSettings
 import com.nivak.player.domain.model.AppThemeMode
@@ -176,30 +189,9 @@ import com.nivak.player.ui.theme.NivakSwitch
 import com.nivak.player.ui.theme.NivakThemeTokens
 import com.nivak.player.ui.theme.pressableScale
 
-private enum class SettingsPage {
-    MAIN,
-    DOWNLOADS,
-    PLAYBACK,
-    AUTOMIX_PERFORMANCE,
-    CONTENT_PREFERENCES,
-    APPEARANCE,
-    LOCAL_MUSIC,
-    SPOTIFY_CANVAS,
-    STREAMING,
-    INTEGRATIONS,
-    DISCORD_RPC,
-    LASTFM,
-    ADDONS,
-    EQUALIZER,
-    BACKUP_RESTORE,
-    APP_UPDATE,
-    ANNOUNCEMENTS,
-    ABOUT
-}
-
 /**
- * Fully theme-aware Obsidian-style Settings Hub & Sub-screens.
- * Respects Dark Mode, Light Mode, and all 6 Color Profiles instantly across every row & dialog.
+ * Fully theme-aware Settings Hub & Sub-screens.
+ * Respects Dark Mode, Light Mode, and all Color Profiles across every row & dialog.
  */
 @Composable
 fun SettingsScreen(
@@ -299,15 +291,35 @@ fun SettingsScreen(
     onConfirmRestoreCsv: (Set<com.nivak.player.data.backup.BackupCategory>) -> Unit = {},
     onDismissPendingRestore: () -> Unit = {},
     onDismissBackupStatus: () -> Unit = {},
+    initialDestination: SettingsDestination = SettingsDestination.MAIN,
+    destinationNonce: Int = 0,
+    hasAddons: Boolean = addonsPageContent != null,
+    onToggleDefaultToAddonSearch: (Boolean) -> Unit = {},
+    onToggleDirectStreamFromAddons: (Boolean) -> Unit = {},
+    socialState: SocialUiState = SocialUiState(),
+    onUpdateSocialProfile: (String, String) -> Unit = { _, _ -> },
+    onSetSocialStatus: (FriendPresenceStatus) -> Unit = {},
+    onShowMessage: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val tokens = NivakThemeTokens.colors
-    var page by remember { mutableStateOf(if (openAnnouncementsNonce > 0) SettingsPage.ANNOUNCEMENTS else SettingsPage.MAIN) }
-    LaunchedEffect(openAnnouncementsNonce) {
-        if (openAnnouncementsNonce > 0) {
-            page = SettingsPage.ANNOUNCEMENTS
+    var page by remember {
+        mutableStateOf(
+            when {
+                destinationNonce > 0 -> initialDestination
+                openAnnouncementsNonce > 0 -> SettingsDestination.ANNOUNCEMENTS
+                else -> SettingsDestination.MAIN
+            }
+        )
+    }
+    LaunchedEffect(destinationNonce, openAnnouncementsNonce) {
+        if (destinationNonce > 0) {
+            page = initialDestination
+        } else if (openAnnouncementsNonce > 0) {
+            page = SettingsDestination.ANNOUNCEMENTS
         }
     }
+    var settingsSearchQuery by remember(page) { mutableStateOf("") }
     var showNameDialog by remember { mutableStateOf(false) }
     var showFolderDialog by remember { mutableStateOf(false) }
     var showLyricsStyleDialog by remember { mutableStateOf(false) }
@@ -321,18 +333,94 @@ fun SettingsScreen(
     var showThemeModeDialog by remember { mutableStateOf(false) }
     var showDefaultLibraryTabDialog by remember { mutableStateOf(false) }
 
-    BackHandler(enabled = page != SettingsPage.MAIN) {
+    BackHandler(enabled = page != SettingsDestination.MAIN) {
         page = when (page) {
-            SettingsPage.EQUALIZER -> SettingsPage.PLAYBACK
-            SettingsPage.AUTOMIX_PERFORMANCE -> SettingsPage.PLAYBACK
-            SettingsPage.SPOTIFY_CANVAS -> SettingsPage.APPEARANCE
-            SettingsPage.DISCORD_RPC, SettingsPage.LASTFM -> SettingsPage.INTEGRATIONS
-            else -> SettingsPage.MAIN
+            SettingsDestination.EQUALIZER, SettingsDestination.AUTOMIX_PERFORMANCE -> SettingsDestination.PLAYBACK
+            SettingsDestination.SPOTIFY_CANVAS -> SettingsDestination.APPEARANCE
+            SettingsDestination.DISCORD_RPC, SettingsDestination.LASTFM -> SettingsDestination.PROFILE
+            SettingsDestination.INTEGRATIONS -> SettingsDestination.PROFILE
+            else -> SettingsDestination.MAIN
         }
     }
 
     LaunchedEffect(page) {
-        if (page == SettingsPage.EQUALIZER || page == SettingsPage.PLAYBACK) onRefreshEq()
+        if (page == SettingsDestination.EQUALIZER || page == SettingsDestination.PLAYBACK) onRefreshEq()
+    }
+
+    val searchCallbacks = remember(
+        preferenceActions,
+        integrationsActions,
+        onDynamicColorChange,
+        onReducedEffectsChange,
+        onForceMaxRefreshRateChange,
+        onHideStatusBarChange,
+        onHapticsChange,
+        onAnimatedArtworkChange,
+        onAnimatedArtistCanvasChange,
+        onAnimatedArtworkMobileDataChange,
+        onLiveBackgroundChange,
+        onLrclibEnabledChange,
+        onBlurUnfocusedLyricsChange,
+        onAutoMixEnabledChange,
+        onGaplessChange,
+        onEqualizerEnabledChange,
+        onShowSpeedDialChange,
+        onTelegramEnabledChange,
+        onToggleDefaultToAddonSearch,
+        onToggleDirectStreamFromAddons
+    ) {
+        SettingsSearchCallbacks(
+            onDynamicColorChange = onDynamicColorChange,
+            onReducedEffectsChange = onReducedEffectsChange,
+            onForceMaxRefreshRateChange = onForceMaxRefreshRateChange,
+            onHideStatusBarChange = onHideStatusBarChange,
+            onHapticsChange = onHapticsChange,
+            onAnimatedArtworkChange = onAnimatedArtworkChange,
+            onAnimatedArtistCanvasChange = onAnimatedArtistCanvasChange,
+            onAnimatedArtworkMobileDataChange = onAnimatedArtworkMobileDataChange,
+            onLiveBackgroundChange = onLiveBackgroundChange,
+            onLrclibEnabledChange = onLrclibEnabledChange,
+            onBlurUnfocusedLyricsChange = onBlurUnfocusedLyricsChange,
+            onLoudnessNormalizationChange = preferenceActions.onLoudnessNormalizationChange,
+            onLoudnessDisableOnSpeakerChange = preferenceActions.onLoudnessDisableOnSpeakerChange,
+            onAutoMixEnabledChange = onAutoMixEnabledChange,
+            onAutoMixMixAlbumTracksChange = preferenceActions.onAutoMixMixAlbumTracksChange,
+            onAutoMixMiniPlayerArtTransitionChange = preferenceActions.onAutoMixMiniPlayerArtTransitionChange,
+            onSkipSilenceChange = preferenceActions.onSkipSilenceChange,
+            onSmartTrackBufferingChange = preferenceActions.onSmartTrackBufferingChange,
+            onFadeOutBeforePausingChange = preferenceActions.onFadeOutBeforePausingChange,
+            onAutoPlayOnBluetoothChange = preferenceActions.onAutoPlayOnBluetoothChange,
+            onAllowPlaybackDuringCallChange = preferenceActions.onAllowPlaybackDuringCallChange,
+            onGaplessChange = onGaplessChange,
+            onEqualizerEnabledChange = onEqualizerEnabledChange,
+            onShowSpeedDialChange = onShowSpeedDialChange,
+            onReplaceMusicVideosChange = preferenceActions.onReplaceMusicVideosChange,
+            onPodcastsEnabledChange = preferenceActions.onPodcastsEnabledChange,
+            onHideRecentsChange = preferenceActions.onHideRecentsChange,
+            onHideVideosFromHomeChange = preferenceActions.onHideVideosFromHomeChange,
+            onHideTopPicksChange = preferenceActions.onHideTopPicksChange,
+            onHideFindYourMoodChange = preferenceActions.onHideFindYourMoodChange,
+            onHideCategoryChipsChange = preferenceActions.onHideCategoryChipsChange,
+            onSquareVideoThumbnailsChange = preferenceActions.onSquareVideoThumbnailsChange,
+            onDownloadOverWifiOnlyChange = preferenceActions.onDownloadOverWifiOnlyChange,
+            onKeepPlaylistsUpdatedChange = preferenceActions.onKeepPlaylistsUpdatedChange,
+            onDownloadLikedSongsChange = preferenceActions.onDownloadLikedSongsChange,
+            onFilterNonMusicAudioChange = preferenceActions.onFilterNonMusicAudioChange,
+            onTelegramEnabledChange = onTelegramEnabledChange,
+            onDefaultToAddonSearchChange = onToggleDefaultToAddonSearch,
+            onDirectStreamFromAddonsChange = onToggleDirectStreamFromAddons,
+            onDiscordRpcEnabledChange = integrationsActions.onSetDiscordRpcEnabled,
+            onLastfmEnabledChange = integrationsActions.onSetLastfmEnabled
+        )
+    }
+
+    val settingsSearchHits = remember(settingsSearchQuery, settings, searchCallbacks, hasAddons) {
+        SettingsSearchCatalog.search(
+            query = settingsSearchQuery,
+            settings = settings,
+            callbacks = searchCallbacks,
+            hasAddons = hasAddons
+        )
     }
 
     Box(
@@ -351,7 +439,7 @@ fun SettingsScreen(
             label = "settings_page_nav"
         ) { currentPage ->
             when (currentPage) {
-                SettingsPage.MAIN -> {
+                SettingsDestination.MAIN -> {
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp)
@@ -382,17 +470,106 @@ fun SettingsScreen(
                                 )
                             }
                         }
-                        // Profile Pill Card
+                        // Search Settings bar
+                        item(key = "settings_search_bar") {
+                            OutlinedTextField(
+                                value = settingsSearchQuery,
+                                onValueChange = { settingsSearchQuery = it },
+                                placeholder = {
+                                    Text(
+                                        "Search settings, toggles, menus…",
+                                        color = tokens.textMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Search,
+                                        contentDescription = null,
+                                        tint = tokens.textMuted
+                                    )
+                                },
+                                trailingIcon = {
+                                    if (settingsSearchQuery.isNotEmpty()) {
+                                        IconButton(onClick = { settingsSearchQuery = "" }) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Close,
+                                                contentDescription = "Clear",
+                                                tint = tokens.textSecondary
+                                            )
+                                        }
+                                    }
+                                },
+                                singleLine = true,
+                                shape = RoundedCornerShape(999.dp),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedContainerColor = Color.Transparent,
+                                    unfocusedContainerColor = Color.Transparent,
+                                    focusedBorderColor = tokens.accent.copy(alpha = 0.7f),
+                                    unfocusedBorderColor = tokens.divider,
+                                    focusedTextColor = tokens.textPrimary,
+                                    unfocusedTextColor = tokens.textPrimary,
+                                    cursorColor = tokens.accent
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 14.dp)
+                            )
+                        }
+
+                        if (settingsSearchQuery.isNotBlank()) {
+                            if (settingsSearchHits.isEmpty()) {
+                                item(key = "settings_search_empty") {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 36.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally
+                                    ) {
+                                        Text(
+                                            text = "No matching settings",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = tokens.textPrimary
+                                        )
+                                        Spacer(modifier = Modifier.height(4.dp))
+                                        Text(
+                                            text = "Try searching \"automix\", \"backup\", \"discord\", or \"lyrics\"",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = tokens.textMuted,
+                                            textAlign = TextAlign.Center
+                                        )
+                                    }
+                                }
+                            } else {
+                                item(key = "settings_search_hdr") {
+                                    PreferenceGroupHeading(
+                                        title = "Matches (${settingsSearchHits.size})",
+                                        showTopDivider = false
+                                    )
+                                }
+                                itemsIndexed(settingsSearchHits, key = { _, hit -> hit.id }) { _, hit ->
+                                    SettingsSearchHitRow(
+                                        hit = hit,
+                                        onNavigate = { dest ->
+                                            settingsSearchQuery = ""
+                                            page = dest
+                                        }
+                                    )
+                                }
+                            }
+                            item { Spacer(modifier = Modifier.height(150.dp)) }
+                        } else {
+                        // Profile Row -> Opens Profile Details & Integrations
                         item {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(22.dp))
-                                    .background(tokens.surfaceElevated)
-                                    .border(0.75.dp, tokens.divider, RoundedCornerShape(22.dp))
-                                    .pressableScale(pressedScale = 0.97f)
-                                    .clickable(enabled = !ytSignedIn) { showNameDialog = true }
-                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .border(0.75.dp, tokens.divider, RoundedCornerShape(18.dp))
+                                    .pressableScale(pressedScale = 0.98f)
+                                    .clickable { page = SettingsDestination.PROFILE }
+                                    .padding(horizontal = 14.dp, vertical = 13.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 if (ytSignedIn && !ytAvatarUrl.isNullOrBlank()) {
@@ -439,74 +616,50 @@ fun SettingsScreen(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = if (ytSignedIn) {
-                                            ytAccountHandle.ifBlank { "YouTube Music • Connected" }
-                                        } else "@local-library",
+                                        text = buildString {
+                                            append(if (ytSignedIn) ytAccountHandle.ifBlank { "YouTube Music" } else "@local-library")
+                                            append(" • Profile & Integrations")
+                                        },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = tokens.textMuted,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
-                                if (ytSignedIn) {
-                                    IconButton(
-                                        onClick = onSignOutYt,
-                                        modifier = Modifier
-                                            .size(36.dp)
-                                            .clip(CircleShape)
-                                            .background(tokens.iconCircleBg)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.AutoMirrored.Rounded.ExitToApp,
-                                            contentDescription = "Sign out of YouTube Music",
-                                            tint = tokens.textPrimary,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
-                                } else {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Edit,
-                                        contentDescription = "Edit name",
-                                        tint = tokens.textSecondary,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                }
+                                Icon(
+                                    imageVector = Icons.Rounded.ChevronRight,
+                                    contentDescription = "Open Profile & Integrations",
+                                    tint = tokens.textMuted,
+                                    modifier = Modifier.size(20.dp)
+                                )
                             }
-                            Spacer(modifier = Modifier.height(16.dp))
                         }
 
-                        item { FlatNavRow("Appearance") { page = SettingsPage.APPEARANCE } }
-                        item { SubtleDivider() }
-                        item { FlatNavRow("Playback") { page = SettingsPage.PLAYBACK } }
-                        item { SubtleDivider() }
-                        item { FlatNavRow("Content Preferences") { page = SettingsPage.CONTENT_PREFERENCES } }
-                        item { SubtleDivider() }
-                        item { FlatNavRow("Streaming") { page = SettingsPage.STREAMING } }
-                        item { SubtleDivider() }
-                        item { FlatNavRow("Integrations") { page = SettingsPage.INTEGRATIONS } }
+                        item { PreferenceGroupHeading("Experience", showTopDivider = false, addTopSpacing = true) }
+                        item { FlatNavRow("Appearance") { page = SettingsDestination.APPEARANCE } }
+                        item { FlatNavRow("Playback") { page = SettingsDestination.PLAYBACK } }
+                        item { FlatNavRow("Content Preferences") { page = SettingsDestination.CONTENT_PREFERENCES } }
+                        item { FlatNavRow("Equalizer & DSP") { page = SettingsDestination.EQUALIZER } }
+
+                        item { PreferenceGroupHeading("Sources & Library", showTopDivider = false, addTopSpacing = true) }
+                        item { FlatNavRow("Streaming") { page = SettingsDestination.STREAMING } }
                         if (addonsPageContent != null) {
-                            item { SubtleDivider() }
-                            item { FlatNavRow("Sources & Addons") { page = SettingsPage.ADDONS } }
+                            item { FlatNavRow("Sources & Addons") { page = SettingsDestination.ADDONS } }
                         }
-                        item { SubtleDivider() }
-                        item { FlatNavRow("Local music") { page = SettingsPage.LOCAL_MUSIC } }
-                        item { SubtleDivider() }
-                        item { FlatNavRow("Downloads") { page = SettingsPage.DOWNLOADS } }
+                        item { FlatNavRow("Local music") { page = SettingsDestination.LOCAL_MUSIC } }
+                        item { FlatNavRow("Downloads") { page = SettingsDestination.DOWNLOADS } }
                         if (!ytSignedIn) {
-                            item { SubtleDivider() }
                             item {
                                 IconSettingRow(
                                     icon = Icons.Rounded.AccountCircle,
                                     title = "Sign in with Google",
-                                    subtitle = "Optional • Sync YouTube Music Home, Liked Songs & Playlists",
+                                    subtitle = "Sync YouTube Music Home, Liked Songs & Playlists",
                                     onClick = onOpenYtLogin
                                 )
                             }
                         }
-                        item { SubtleDivider() }
-                        item { FlatNavRow("Equalizer & DSP") { page = SettingsPage.EQUALIZER } }
 
-                        item { SectionCapHeader("YOUR DATA") }
+                        item { PreferenceGroupHeading("Data & Backup", showTopDivider = false, addTopSpacing = true) }
                         item {
                             IconSettingRow(
                                 icon = Icons.Rounded.Refresh,
@@ -525,17 +678,16 @@ fun SettingsScreen(
                                 onClick = onClearLyricsCache
                             )
                         }
-                        item { SubtleDivider() }
                         item {
                             IconSettingRow(
                                 icon = Icons.Rounded.Backup,
                                 title = "Backup & Restore",
                                 subtitle = "Export or restore settings, playlists, likes & addons via CSV",
-                                onClick = { page = SettingsPage.BACKUP_RESTORE }
+                                onClick = { page = SettingsDestination.BACKUP_RESTORE }
                             )
                         }
 
-                        item { SectionCapHeader("MORE") }
+                        item { PreferenceGroupHeading("Updates & Info", showTopDivider = false, addTopSpacing = true) }
                         item {
                             val updateSubtitle = when {
                                 updateUiState.isChecking -> "Checking GitHub Releases…"
@@ -549,7 +701,7 @@ fun SettingsScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(12.dp))
-                                    .clickable { page = SettingsPage.APP_UPDATE }
+                                    .clickable { page = SettingsDestination.APP_UPDATE }
                                     .padding(vertical = 12.dp, horizontal = 2.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -584,14 +736,13 @@ fun SettingsScreen(
                                 Icon(Icons.Rounded.ChevronRight, null, tint = tokens.textMuted, modifier = Modifier.size(18.dp))
                             }
                         }
-                        item { SubtleDivider() }
                         item {
                             val unread = announcementsUiState.unreadCount
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(12.dp))
-                                    .clickable { page = SettingsPage.ANNOUNCEMENTS }
+                                    .clickable { page = SettingsDestination.ANNOUNCEMENTS }
                                     .padding(vertical = 12.dp, horizontal = 2.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -627,78 +778,101 @@ fun SettingsScreen(
                                 Icon(Icons.Rounded.ChevronRight, null, tint = tokens.textMuted, modifier = Modifier.size(18.dp))
                             }
                         }
-                        item { SubtleDivider() }
                         item {
                             IconSettingRow(
                                 icon = Icons.Rounded.Info,
                                 title = "About Nivak",
                                 subtitle = "v${updateUiState.currentVersionName} • By Vaibhav",
-                                onClick = { page = SettingsPage.ABOUT }
+                                onClick = { page = SettingsDestination.ABOUT }
                             )
                         }
                         item { Spacer(modifier = Modifier.height(150.dp)) }
+                        }
                     }
                 }
 
-                SettingsPage.DOWNLOADS -> {
-                    DownloadsSettingsPage(
+                SettingsDestination.PROFILE -> {
+                    ProfileAndIntegrationsSubPage(
                         settings = settings,
-                        actions = preferenceActions,
-                        onBack = { page = SettingsPage.MAIN }
+                        userName = settings.userName,
+                        ytSignedIn = ytSignedIn,
+                        ytAccountLabel = ytAccountLabel,
+                        ytAccountHandle = ytAccountHandle,
+                        ytAvatarUrl = ytAvatarUrl,
+                        socialState = socialState,
+                        onUpdateSocialProfile = onUpdateSocialProfile,
+                        onSetSocialStatus = onSetSocialStatus,
+                        onShowMessage = onShowMessage,
+                        integrationsState = integrationsState,
+                        integrationsActions = integrationsActions,
+                        onEditUserName = { showNameDialog = true },
+                        onOpenYtLogin = onOpenYtLogin,
+                        onSignOutYt = onSignOutYt,
+                        onOpenDiscord = { page = SettingsDestination.DISCORD_RPC },
+                        onOpenLastfm = { page = SettingsDestination.LASTFM },
+                        onBack = { page = SettingsDestination.MAIN }
                     )
                 }
 
-                SettingsPage.PLAYBACK -> {
+                SettingsDestination.DOWNLOADS -> {
+                    DownloadsSettingsPage(
+                        settings = settings,
+                        actions = preferenceActions,
+                        onBack = { page = SettingsDestination.MAIN }
+                    )
+                }
+
+                SettingsDestination.PLAYBACK -> {
                     PlaybackBitChordPage(
                         settings = settings,
                         telemetry = audioPipelineTelemetry,
                         activeRouteLabel = activeRouteLabel,
                         floatConfigured = floatOutputConfigured,
                         actions = preferenceActions.copy(
-                            onOpenAutomixPerformance = { page = SettingsPage.AUTOMIX_PERFORMANCE }
+                            onOpenAutomixPerformance = { page = SettingsDestination.AUTOMIX_PERFORMANCE }
                         ),
                         onAutoMixEnabledChange = onAutoMixEnabledChange,
                         onOpenAutoMixStyleDialog = { showAutoMixDialog = true },
                         onGaplessChange = onGaplessChange,
                         onCrossfadeChange = onCrossfadeChange,
                         onHapticsChange = onHapticsChange,
-                        onOpenEqualizer = { page = SettingsPage.EQUALIZER },
-                        onBack = { page = SettingsPage.MAIN }
+                        onOpenEqualizer = { page = SettingsDestination.EQUALIZER },
+                        onBack = { page = SettingsDestination.MAIN }
                     )
                 }
 
-                SettingsPage.AUTOMIX_PERFORMANCE -> {
+                SettingsDestination.AUTOMIX_PERFORMANCE -> {
                     AutomixPerformancePage(
                         selectedMode = settings.autoMixPerformanceMode,
                         onSelectMode = { mode ->
                             preferenceActions.onAutoMixPerformanceChange(mode)
                         },
-                        onBack = { page = SettingsPage.PLAYBACK }
+                        onBack = { page = SettingsDestination.PLAYBACK }
                     )
                 }
 
-                SettingsPage.CONTENT_PREFERENCES -> {
+                SettingsDestination.CONTENT_PREFERENCES -> {
                     ContentPreferencesSettingsPage(
                         settings = settings,
                         actions = preferenceActions,
                         onShowSpeedDialChange = onShowSpeedDialChange,
-                        onBack = { page = SettingsPage.MAIN }
+                        onBack = { page = SettingsDestination.MAIN }
                     )
                 }
 
-                SettingsPage.LOCAL_MUSIC -> {
+                SettingsDestination.LOCAL_MUSIC -> {
                     LocalMusicSettingsPage(
                         settings = settings,
                         folders = folders,
                         actions = preferenceActions,
-                        onBack = { page = SettingsPage.MAIN }
+                        onBack = { page = SettingsDestination.MAIN }
                     )
                 }
 
-                SettingsPage.APPEARANCE -> {
-                    SubPageShell(title = "Appearance", onBack = { page = SettingsPage.MAIN }) {
+                SettingsDestination.APPEARANCE -> {
+                    SubPageShell(title = "Appearance", onBack = { page = SettingsDestination.MAIN }) {
                         // -- 1. APP COLORS & DISPLAY --
-                        item { SectionCapHeader("APP COLORS & DISPLAY") }
+                        item { PreferenceGroupHeading("App Colors & Display", showTopDivider = false) }
                         item {
                             IconValueRow(
                                 icon = Icons.Rounded.Palette,
@@ -783,7 +957,7 @@ fun SettingsScreen(
                         }
 
                         // -- 2. PLAYER --
-                        item { SectionCapHeader("PLAYER") }
+                        item { PreferenceGroupHeading("Player & Visuals", showTopDivider = true) }
                         item {
                             IconValueRow(
                                 icon = Icons.Rounded.Style,
@@ -837,7 +1011,7 @@ fun SettingsScreen(
                                 icon = NivakModernIcons.Spotify,
                                 title = "Spotify Canvas",
                                 subtitle = spotifyStatusText,
-                                onClick = { page = SettingsPage.SPOTIFY_CANVAS }
+                                onClick = { page = SettingsDestination.SPOTIFY_CANVAS }
                             )
                         }
                         item {
@@ -859,7 +1033,7 @@ fun SettingsScreen(
                         }
 
                         // -- 3. LYRICS --
-                        item { SectionCapHeader("LYRICS") }
+                        item { PreferenceGroupHeading("Lyrics", showTopDivider = true) }
                         item {
                             IconSettingRow(
                                 icon = Icons.AutoMirrored.Rounded.FormatListBulleted,
@@ -892,16 +1066,13 @@ fun SettingsScreen(
                                 onCheckedChange = onBlurUnfocusedLyricsChange
                             )
                         }
-                        item { SectionCapHeader("LYRICS BACKGROUND SELECTOR") }
+                        item { PreferenceGroupHeading("Lyrics Background", showTopDivider = true) }
                         item {
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(22.dp))
-                                    .background(tokens.surfaceElevated)
-                                    .border(0.75.dp, tokens.divider, RoundedCornerShape(22.dp))
-                                    .padding(horizontal = 10.dp, vertical = 10.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    .padding(vertical = 4.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
                                 LyricsBackgroundMode.entries.forEach { bgMode ->
                                     val isSelected = settings.lyricsBackgroundMode == bgMode
@@ -961,11 +1132,11 @@ fun SettingsScreen(
                     }
                 }
 
-                SettingsPage.SPOTIFY_CANVAS -> {
+                SettingsDestination.SPOTIFY_CANVAS -> {
                     SpotifyCanvasSubPage(
                         settings = settings,
                         authState = spotifyCanvasAuth,
-                        onBack = { page = SettingsPage.APPEARANCE },
+                        onBack = { page = SettingsDestination.APPEARANCE },
                         onDisableCanvasChange = onSpotifyCanvasDisabledChange,
                         onPrioritizeCanvasChange = onSpotifyCanvasPrioritizeChange,
                         onAutoHideControlsChange = onSpotifyCanvasAutoHideChange,
@@ -974,10 +1145,10 @@ fun SettingsScreen(
                     )
                 }
 
-                SettingsPage.APP_UPDATE -> {
+                SettingsDestination.APP_UPDATE -> {
                     AppUpdateSubPage(
                         state = updateUiState,
-                        onBack = { page = SettingsPage.MAIN },
+                        onBack = { page = SettingsDestination.MAIN },
                         onCheckForUpdates = onCheckForUpdates,
                         onSelectAsset = onSelectUpdateAsset,
                         onDownloadAndVerify = onDownloadAndVerifyUpdate,
@@ -986,17 +1157,17 @@ fun SettingsScreen(
                     )
                 }
 
-                SettingsPage.ANNOUNCEMENTS -> {
+                SettingsDestination.ANNOUNCEMENTS -> {
                     AnnouncementsSubPage(
                         state = announcementsUiState,
-                        onBack = { page = SettingsPage.MAIN },
+                        onBack = { page = SettingsDestination.MAIN },
                         onRefresh = onCheckAnnouncements,
                         onMarkRead = onMarkAnnouncementRead,
                         onMarkAllRead = onMarkAllAnnouncementsRead
                     )
                 }
 
-                SettingsPage.BACKUP_RESTORE -> {
+                SettingsDestination.BACKUP_RESTORE -> {
                     BackupRestoreSettingsPage(
                         state = backupRestoreState,
                         onCreateBackup = onCreateCsvBackup,
@@ -1004,19 +1175,19 @@ fun SettingsScreen(
                         onConfirmRestore = onConfirmRestoreCsv,
                         onDismissPendingRestore = onDismissPendingRestore,
                         onDismissStatus = onDismissBackupStatus,
-                        onBack = { page = SettingsPage.MAIN }
+                        onBack = { page = SettingsDestination.MAIN }
                     )
                 }
 
-                SettingsPage.ABOUT -> {
+                SettingsDestination.ABOUT -> {
                     AboutNivakSubPage(
                         versionName = updateUiState.currentVersionName,
-                        onBack = { page = SettingsPage.MAIN }
+                        onBack = { page = SettingsDestination.MAIN }
                     )
                 }
 
-                SettingsPage.EQUALIZER -> {
-                    SubPageShell(title = "Equalizer & DSP", onBack = { page = SettingsPage.PLAYBACK }) {
+                SettingsDestination.EQUALIZER -> {
+                    SubPageShell(title = "Equalizer & DSP", onBack = { page = SettingsDestination.PLAYBACK }) {
                         item {
                             IconToggleRow(
                                 icon = Icons.Rounded.Equalizer,
@@ -1102,11 +1273,11 @@ fun SettingsScreen(
                     }
                 }
 
-                SettingsPage.STREAMING -> {
+                SettingsDestination.STREAMING -> {
                     TelegramStreamingSubPage(
                         settings = settings,
                         uiState = telegramUiState,
-                        onBack = { page = SettingsPage.MAIN },
+                        onBack = { page = SettingsDestination.MAIN },
                         onEnabledChange = onTelegramEnabledChange,
                         onQualityChange = onTelegramQualityChange,
                         onConnect = onSaveTelegramCredentials,
@@ -1123,36 +1294,36 @@ fun SettingsScreen(
                     )
                 }
 
-                SettingsPage.ADDONS -> {
-                    addonsPageContent?.invoke { page = SettingsPage.MAIN }
+                SettingsDestination.ADDONS -> {
+                    addonsPageContent?.invoke { page = SettingsDestination.MAIN }
                 }
 
-                SettingsPage.INTEGRATIONS -> {
+                SettingsDestination.INTEGRATIONS -> {
                     IntegrationsHubPage(
                         settings = settings,
                         state = integrationsState,
                         actions = integrationsActions,
-                        onOpenDiscord = { page = SettingsPage.DISCORD_RPC },
-                        onOpenLastfm = { page = SettingsPage.LASTFM },
-                        onBack = { page = SettingsPage.MAIN }
+                        onOpenDiscord = { page = SettingsDestination.DISCORD_RPC },
+                        onOpenLastfm = { page = SettingsDestination.LASTFM },
+                        onBack = { page = SettingsDestination.PROFILE }
                     )
                 }
 
-                SettingsPage.DISCORD_RPC -> {
+                SettingsDestination.DISCORD_RPC -> {
                     DiscordSettingsPage(
                         settings = settings,
                         state = integrationsState,
                         actions = integrationsActions,
-                        onBack = { page = SettingsPage.INTEGRATIONS }
+                        onBack = { page = SettingsDestination.PROFILE }
                     )
                 }
 
-                SettingsPage.LASTFM -> {
+                SettingsDestination.LASTFM -> {
                     LastFmSettingsPage(
                         settings = settings,
                         state = integrationsState,
                         actions = integrationsActions,
-                        onBack = { page = SettingsPage.INTEGRATIONS }
+                        onBack = { page = SettingsDestination.PROFILE }
                     )
                 }
             }
@@ -1380,15 +1551,382 @@ private fun FlatNavRow(title: String, onClick: () -> Unit) {
 }
 
 @Composable
-private fun SectionCapHeader(text: String) {
+private fun SectionCapHeader(text: String, showTopDivider: Boolean = false) {
+    PreferenceGroupHeading(title = text, showTopDivider = showTopDivider, addTopSpacing = true)
+}
+
+@Composable
+fun SettingsSearchHitRow(
+    hit: SettingsSearchHit,
+    onNavigate: (SettingsDestination) -> Unit,
+    modifier: Modifier = Modifier
+) {
     val tokens = NivakThemeTokens.colors
-    Text(
-        text = text,
-        style = MaterialTheme.typography.labelMedium,
-        fontWeight = FontWeight.Bold,
-        color = tokens.textMuted,
-        modifier = Modifier.padding(top = 24.dp, bottom = 10.dp, start = 4.dp)
-    )
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .pressableScale(pressedScale = 0.98f)
+            .clickable { onNavigate(hit.destination) }
+            .padding(vertical = 12.dp, horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        CircularSettingIcon(hit.icon)
+        Spacer(modifier = Modifier.width(14.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = hit.title,
+                style = MaterialTheme.typography.titleSmall,
+                color = tokens.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            val hideToggleDesc = hit is SettingsSearchHit.ToggleHit && (
+                hit.destination == SettingsDestination.PLAYBACK ||
+                    hit.destination == SettingsDestination.CONTENT_PREFERENCES ||
+                    hit.destination == SettingsDestination.ADDONS
+                )
+            Text(
+                text = buildString {
+                    append(hit.categoryLabel)
+                    if (!hideToggleDesc && hit.subtitle.isNotBlank()) {
+                        append(" • ")
+                        append(hit.subtitle)
+                    }
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = tokens.textMuted,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Spacer(modifier = Modifier.width(10.dp))
+        when (hit) {
+            is SettingsSearchHit.ToggleHit -> {
+                NivakSwitch(
+                    checked = hit.checked,
+                    onCheckedChange = { if (hit.enabled) hit.onToggle(it) },
+                    enabled = hit.enabled
+                )
+            }
+            is SettingsSearchHit.MenuHit -> {
+                Icon(
+                    imageVector = Icons.Rounded.ChevronRight,
+                    contentDescription = "Open ${hit.title}",
+                    tint = tokens.textMuted,
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProfileAndIntegrationsSubPage(
+    settings: AppSettings,
+    userName: String,
+    ytSignedIn: Boolean,
+    ytAccountLabel: String,
+    ytAccountHandle: String,
+    ytAvatarUrl: String?,
+    socialState: SocialUiState,
+    onUpdateSocialProfile: (String, String) -> Unit,
+    onSetSocialStatus: (FriendPresenceStatus) -> Unit,
+    onShowMessage: (String) -> Unit,
+    integrationsState: IntegrationsUiState,
+    integrationsActions: IntegrationsActions,
+    onEditUserName: () -> Unit,
+    onOpenYtLogin: () -> Unit,
+    onSignOutYt: () -> Unit,
+    onOpenDiscord: () -> Unit,
+    onOpenLastfm: () -> Unit,
+    onBack: () -> Unit
+) {
+    val tokens = NivakThemeTokens.colors
+    val context = LocalContext.current
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+    val activeName = socialState.selfDisplayName
+        .ifBlank { if (ytSignedIn) ytAccountLabel else userName }
+        .ifBlank { "Listener" }
+    val activeAvatar = socialState.selfAvatar.ifBlank { ytAvatarUrl.orEmpty() }
+    val avatarPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            encodeSocialAvatarBase64(context, uri)?.let { encoded ->
+                onUpdateSocialProfile(activeName, encoded)
+                onShowMessage("Profile avatar updated")
+            }
+        }
+    }
+    SubPageShell(title = "Profile & Integrations", onBack = onBack) {
+        item {
+            PreferenceGroupHeading("Account Details", showTopDivider = false)
+        }
+        item {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 10.dp, horizontal = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                SocialUserAvatar(
+                    name = activeName,
+                    avatar = activeAvatar,
+                    size = 62.dp,
+                    status = socialState.effectiveStatus
+                )
+                Spacer(modifier = Modifier.width(16.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = activeName,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = tokens.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = if (ytSignedIn) ytAccountHandle.ifBlank { "YouTube Music • Signed in" } else "@local-library",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = tokens.textMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (socialState.selfFriendId.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(tokens.accent.copy(alpha = 0.14f))
+                                .clickable {
+                                    clipboard.setText(AnnotatedString(socialState.selfFriendId))
+                                    onShowMessage("Copied ID ${socialState.selfFriendId}")
+                                }
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Friend ID: ${socialState.selfFriendId}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = tokens.accent
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Copy",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = tokens.textSecondary
+                            )
+                        }
+                    } else if (ytSignedIn) {
+                        Text(
+                            text = "YouTube Music Home, Liked Songs & Playlists synced",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = tokens.accent
+                        )
+                    }
+                }
+            }
+        }
+        item {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "Avatar & Status",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = tokens.accent,
+                    fontWeight = FontWeight.SemiBold
+                )
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    itemsIndexed(SOCIAL_AVATAR_PRESETS) { idx, preset ->
+                        val token = "preset:$idx:${preset.emoji}"
+                        val picked = activeAvatar == token
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(Brush.linearGradient(preset.colors))
+                                .border(if (picked) 2.dp else 0.dp, if (picked) tokens.textPrimary else Color.Transparent, CircleShape)
+                                .clickable { onUpdateSocialProfile(activeName, token) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(preset.emoji, fontSize = 15.sp)
+                        }
+                    }
+                    item {
+                        OutlinedButton(
+                            onClick = {
+                                avatarPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                            },
+                            shape = RoundedCornerShape(999.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                            modifier = Modifier.height(34.dp)
+                        ) {
+                            Text("Photo", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    FriendPresenceStatus.entries.forEach { st ->
+                        val selected = socialState.preferredStatus == st
+                        val dotColor = presenceStatusColor(st)
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(if (selected) dotColor.copy(alpha = 0.16f) else Color.Transparent)
+                                .border(0.75.dp, if (selected) dotColor else tokens.divider, RoundedCornerShape(999.dp))
+                                .clickable { onSetSocialStatus(st) }
+                                .padding(horizontal = 6.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(dotColor)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = if (st == FriendPresenceStatus.DND) "DND" else st.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (selected) tokens.textPrimary else tokens.textMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        item {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (ytSignedIn) {
+                    OutlinedButton(
+                        onClick = onEditUserName,
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Rounded.Edit, null, modifier = Modifier.size(17.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Edit Name")
+                    }
+                    OutlinedButton(
+                        onClick = onSignOutYt,
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ExitToApp,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Sign Out")
+                    }
+                } else {
+                    Button(
+                        onClick = onOpenYtLogin,
+                        shape = RoundedCornerShape(999.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = tokens.accent, contentColor = tokens.onAccent),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Rounded.AccountCircle, null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Sign in with Google")
+                    }
+                    OutlinedButton(
+                        onClick = onEditUserName,
+                        shape = RoundedCornerShape(999.dp)
+                    ) {
+                        Icon(Icons.Rounded.Edit, null, modifier = Modifier.size(17.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Edit Name")
+                    }
+                }
+            }
+        }
+
+        item {
+            PreferenceGroupHeading("Integrations", showTopDivider = false, addTopSpacing = true)
+        }
+        item {
+            val discordStatus = when {
+                !integrationsState.hasDiscordToken -> "Tap to connect Discord Rich Presence"
+                !settings.discordRpcEnabled -> "Connected • Rich Presence off"
+                settings.discordUsername.isNotBlank() -> "Sharing as @${settings.discordUsername}"
+                else -> "Sharing listens on Discord"
+            }
+            IconSettingRow(
+                icon = DiscordMarkIcon,
+                title = "Discord Rich Presence",
+                subtitle = discordStatus,
+                onClick = onOpenDiscord
+            )
+        }
+        item {
+            val lastfmConnected = integrationsState.lastfmHasSession
+            val lastfmSubtitle = if (lastfmConnected && settings.lastfmUsername.isNotBlank()) {
+                "Signed in as ${settings.lastfmUsername}"
+            } else if (lastfmConnected) {
+                "Connected to Last.fm"
+            } else {
+                "Tap to sign in and scrobble listens"
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .pressableScale(pressedScale = 0.98f)
+                    .clickable(onClick = onOpenLastfm)
+                    .padding(vertical = 13.dp, horizontal = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                CircularSettingIcon(Icons.Rounded.History)
+                Spacer(modifier = Modifier.width(14.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Last.fm", style = MaterialTheme.typography.titleSmall, color = tokens.textPrimary)
+                    Text(
+                        lastfmSubtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = tokens.textMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Spacer(modifier = Modifier.width(10.dp))
+                NivakSwitch(
+                    checked = settings.lastfmEnabled && lastfmConnected,
+                    onCheckedChange = { enabled ->
+                        if (enabled && !lastfmConnected) {
+                            onOpenLastfm()
+                        } else {
+                            integrationsActions.onSetLastfmEnabled(enabled)
+                        }
+                    }
+                )
+            }
+        }
+        item { Spacer(modifier = Modifier.height(150.dp)) }
+    }
 }
 
 @Composable
@@ -1745,7 +2283,6 @@ private fun SpotifyCanvasSubPage(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(16.dp))
-                    .background(tokens.surfaceElevated)
                     .border(
                         width = 0.8.dp,
                         color = if (authState.loginExpired) MaterialTheme.colorScheme.error.copy(alpha = 0.55f) else tokens.divider,
@@ -1840,10 +2377,7 @@ private fun SpotifyCanvasSubPage(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(tokens.surfaceElevated)
-                    .border(0.75.dp, tokens.divider, RoundedCornerShape(16.dp))
-                    .padding(14.dp),
+                    .padding(vertical = 4.dp, horizontal = 2.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Text(
@@ -1941,11 +2475,7 @@ private fun TelegramStreamingSubPage(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(vertical = 8.dp)
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(tokens.surfaceElevated)
-                    .border(0.75.dp, tokens.divider, RoundedCornerShape(18.dp))
-                    .padding(14.dp),
+                    .padding(vertical = 8.dp, horizontal = 2.dp),
                 verticalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 Text(
@@ -2363,7 +2893,7 @@ private fun AppUpdateSubPage(
                 ) {
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
-                            text = "Installed v${state.currentVersionName}",
+                            text = "Installed v${state.currentVersionName} · Build ${state.currentVersionCode}",
                             style = MaterialTheme.typography.titleMedium,
                             color = tokens.textPrimary
                         )
@@ -2452,7 +2982,7 @@ private fun AppUpdateSubPage(
                             )
                         }
                     }
-                    HorizontalDivider(color = tokens.divider)
+                    Spacer(modifier = Modifier.height(6.dp))
                     CleanMarkdownContent(markdown = release.changelog)
                 }
             }
@@ -3001,9 +3531,7 @@ private fun AboutNivakSubPage(
             )
         }
 
-        Spacer(modifier = Modifier.height(8.dp))
-        HorizontalDivider(color = tokens.divider, thickness = 0.7.dp)
-        Spacer(modifier = Modifier.height(18.dp))
+        Spacer(modifier = Modifier.height(22.dp))
 
         Text(
             text = "Your ready-to-go YouTube Music client and local music player with hi-res lossless audio, synced lyrics, and seamless playback.",
@@ -3078,9 +3606,6 @@ private fun AnnouncementsSubPage(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(tokens.surfaceElevated)
-                        .border(0.75.dp, tokens.divider, RoundedCornerShape(16.dp))
                         .padding(18.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
@@ -3101,7 +3626,7 @@ private fun AnnouncementsSubPage(
                         .fillMaxWidth()
                         .padding(vertical = 5.dp)
                         .clip(RoundedCornerShape(16.dp))
-                        .background(if (isUnread) tokens.selectedRowBg else tokens.surfaceElevated)
+                        .background(if (isUnread) tokens.accent.copy(alpha = 0.08f) else Color.Transparent)
                         .border(
                             0.75.dp,
                             if (isUnread) tokens.accent.copy(alpha = 0.55f) else tokens.divider,

@@ -28,15 +28,22 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.AllInclusive
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.BluetoothAudio
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.BurstMode
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.rounded.ContentCut
+import androidx.compose.material.icons.rounded.CropSquare
+import androidx.compose.material.icons.rounded.DashboardCustomize
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DragHandle
 import androidx.compose.material.icons.rounded.Equalizer
@@ -44,28 +51,24 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.HighQuality
+import androidx.compose.material.icons.rounded.HistoryToggleOff
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
-import androidx.compose.material.icons.rounded.LinearScale
+import androidx.compose.material.icons.rounded.LabelOff
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Podcasts
 import androidx.compose.material.icons.rounded.RadioButtonChecked
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Restore
-import androidx.compose.material.icons.rounded.SpeakerGroup
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Sync
-import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material.icons.rounded.Vibration
-import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.VideocamOff
-import androidx.compose.material.icons.rounded.VisibilityOff
-import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -79,6 +82,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import com.nivak.player.ui.theme.NivakSwitch
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -131,6 +135,7 @@ data class SettingsPreferenceActions(
     val onDownloadLikedSongsChange: (Boolean) -> Unit = {},
     val onToggleLocalMusicFolder: (String) -> Unit = {},
     val onClearLocalMusicFolders: () -> Unit = {},
+    val onRefreshLocalFolders: () -> Unit = {},
     val onFilterNonMusicAudioChange: (Boolean) -> Unit = {},
     val onSaveHomeCustomization: (order: List<String>, hidden: Set<String>) -> Unit = { _, _ -> },
     val onResetHomeCustomization: () -> Unit = {},
@@ -163,7 +168,6 @@ internal fun DownloadsSettingsPage(
                     value = settings.downloadQuality.displayName,
                     onClick = { showQualityDialog = true }
                 )
-                HorizontalDivider(color = tokens.divider)
                 PreferenceToggleRow(
                     icon = Icons.Rounded.Wifi,
                     title = "Download over Wi-Fi only",
@@ -171,7 +175,6 @@ internal fun DownloadsSettingsPage(
                     checked = settings.downloadOverWifiOnly,
                     onCheckedChange = actions.onDownloadOverWifiOnlyChange
                 )
-                HorizontalDivider(color = tokens.divider)
                 PreferenceToggleRow(
                     icon = Icons.Rounded.Sync,
                     title = "Keep playlists updated",
@@ -179,7 +182,6 @@ internal fun DownloadsSettingsPage(
                     checked = settings.keepPlaylistsUpdated,
                     onCheckedChange = actions.onKeepPlaylistsUpdatedChange
                 )
-                HorizontalDivider(color = tokens.divider)
                 PreferenceToggleRow(
                     icon = Icons.Rounded.Favorite,
                     title = "Download liked songs",
@@ -273,10 +275,11 @@ internal fun PlaybackBitChordPage(
     val precisionSummary = "AudioTrack • $activeRouteLabel • $srLabel • $encLabel"
 
     PreferenceSubShell(title = "Playback", onBack = onBack) {
+        item { PreferenceGroupHeading("Audio Engine & Loudness", showTopDivider = false) }
         item {
             PreferenceCardGroup {
                 // Output precision header + 16-bit PCM | 32-bit float segmented pill
-                Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp)) {
+                Column(modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Rounded.GraphicEq, null, tint = tokens.textSecondary, modifier = Modifier.size(22.dp))
                         Spacer(modifier = Modifier.width(14.dp))
@@ -291,14 +294,13 @@ internal fun PlaybackBitChordPage(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(999.dp))
-                            .background(if (tokens.isDark) Color(0xFF1F2026) else tokens.surfaceHighest)
                             .border(0.75.dp, tokens.divider, RoundedCornerShape(999.dp))
                             .padding(3.dp)
                     ) {
                         OutputPrecisionMode.entries.forEach { mode ->
                             val selected = settings.outputPrecisionMode == mode
                             val pillBg by animateColorAsState(
-                                targetValue = if (selected) (if (tokens.isDark) Color(0xFF3A3C45) else tokens.surface) else Color.Transparent,
+                                targetValue = if (selected) tokens.chipActiveBg else Color.Transparent,
                                 animationSpec = tween(180),
                                 label = "prec_bg"
                             )
@@ -315,55 +317,50 @@ internal fun PlaybackBitChordPage(
                                     text = mode.displayName,
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                    color = if (selected) tokens.textPrimary else tokens.textMuted
+                                    color = if (selected) tokens.chipActiveFg else tokens.textMuted
                                 )
                             }
                         }
                     }
                 }
-                HorizontalDivider(color = tokens.divider)
                 PreferenceToggleRow(
-                    icon = Icons.Rounded.VolumeUp,
+                    icon = Icons.AutoMirrored.Rounded.VolumeUp,
                     title = "Loudness normalization",
-                    subtitle = "Levels every track to the same loudness",
                     checked = settings.loudnessNormalization,
                     onCheckedChange = actions.onLoudnessNormalizationChange
                 )
-                HorizontalDivider(color = tokens.divider)
                 PreferenceToggleRow(
                     icon = Icons.Rounded.PhoneAndroid,
                     title = "Disable on Phone Speaker",
-                    subtitle = "Skip loudness boost when playing on built-in speaker",
                     checked = settings.loudnessDisableOnSpeaker,
                     onCheckedChange = actions.onLoudnessDisableOnSpeakerChange
                 )
-                HorizontalDivider(color = tokens.divider)
+            }
+        }
+
+        item { PreferenceGroupHeading("AutoMix", showTopDivider = false, addTopSpacing = true) }
+        item {
+            PreferenceCardGroup {
                 PreferenceToggleRow(
                     icon = Icons.Rounded.AutoAwesome,
                     title = "Automix",
                     badgeText = "BETA",
-                    subtitle = "Times and blends every transition from the tracks themselves. Turn it off if the phone gets hot or playback stutters.",
                     checked = settings.autoMixEnabled,
                     onCheckedChange = onAutoMixEnabledChange
                 )
                 if (settings.autoMixEnabled) {
-                    HorizontalDivider(color = tokens.divider)
                     PreferenceToggleRow(
                         icon = Icons.Rounded.Album,
                         title = "Mix album tracks",
-                        subtitle = "Blend songs in a row from the same album too, instead of playing them gapless",
                         checked = settings.autoMixMixAlbumTracks,
                         onCheckedChange = actions.onAutoMixMixAlbumTracksChange
                     )
-                    HorizontalDivider(color = tokens.divider)
                     PreferenceToggleRow(
-                        icon = Icons.Rounded.Tune,
+                        icon = Icons.Rounded.BurstMode,
                         title = "Mini-player art transition",
-                        subtitle = "Shows artwork transitions in the mini-player during AutoMix",
                         checked = settings.autoMixMiniPlayerArtTransition,
                         onCheckedChange = actions.onAutoMixMiniPlayerArtTransitionChange
                     )
-                    HorizontalDivider(color = tokens.divider)
                     PreferenceValueRow(
                         icon = Icons.Rounded.Tune,
                         title = "Automix style",
@@ -371,7 +368,6 @@ internal fun PlaybackBitChordPage(
                         onClick = onOpenAutoMixStyleDialog
                     )
                 }
-                HorizontalDivider(color = tokens.divider)
                 PreferenceValueRow(
                     icon = Icons.Rounded.Speed,
                     title = "Automix performance",
@@ -379,69 +375,59 @@ internal fun PlaybackBitChordPage(
                     value = settings.autoMixPerformanceMode.displayName,
                     onClick = actions.onOpenAutomixPerformance
                 )
-                HorizontalDivider(color = tokens.divider)
+            }
+        }
+
+        item { PreferenceGroupHeading("Playback Behaviour", showTopDivider = false, addTopSpacing = true) }
+        item {
+            PreferenceCardGroup {
                 PreferenceToggleRow(
-                    icon = Icons.Rounded.LinearScale,
+                    icon = Icons.Rounded.ContentCut,
                     title = "Skip silence",
-                    subtitle = "Trim gaps longer than a second",
                     checked = settings.skipSilence,
                     onCheckedChange = actions.onSkipSilenceChange
                 )
-                HorizontalDivider(color = tokens.divider)
                 PreferenceToggleRow(
                     icon = Icons.Rounded.CloudDone,
                     title = "Smart track buffering",
-                    subtitle = "Stores the full track temporarily to prevent playback interruptions. Uses extra storage and data",
                     checked = settings.smartTrackBuffering,
                     onCheckedChange = actions.onSmartTrackBufferingChange
                 )
-                HorizontalDivider(color = tokens.divider)
-                PreferenceToggleRow(
-                    icon = Icons.Rounded.TouchApp,
-                    title = "Haptic feedback",
-                    subtitle = "Vibrates on controls and when playback pauses, resumes or changes track",
-                    checked = settings.hapticsEnabled,
-                    onCheckedChange = onHapticsChange
-                )
-                HorizontalDivider(color = tokens.divider)
                 PreferenceToggleRow(
                     icon = Icons.Rounded.Bedtime,
                     title = "Fade out before pausing",
-                    subtitle = "Gradually lowers volume over the last 30 seconds",
                     checked = settings.fadeOutBeforePausing,
                     onCheckedChange = actions.onFadeOutBeforePausingChange
                 )
-                HorizontalDivider(color = tokens.divider)
                 PreferenceToggleRow(
                     icon = Icons.Rounded.BluetoothAudio,
                     title = "Auto-play on Bluetooth connection",
-                    subtitle = "Resumes playback when Bluetooth headphones or a speaker connect, unless you paused it yourself",
                     checked = settings.autoPlayOnBluetoothConnection,
                     onCheckedChange = actions.onAutoPlayOnBluetoothChange
                 )
-                HorizontalDivider(color = tokens.divider)
                 PreferenceToggleRow(
                     icon = Icons.Rounded.Call,
                     title = "Allow playback on call",
-                    subtitle = "Keep music playing even during incoming or active phone calls",
                     checked = settings.allowPlaybackDuringCall,
                     onCheckedChange = actions.onAllowPlaybackDuringCallChange
                 )
-                HorizontalDivider(color = tokens.divider)
                 PreferenceToggleRow(
-                    icon = Icons.Rounded.LinearScale,
+                    icon = Icons.Rounded.AllInclusive,
                     title = "Gapless playback",
                     checked = settings.gaplessPlayback,
                     onCheckedChange = onGaplessChange
                 )
                 if (!settings.autoMixEnabled) {
-                    HorizontalDivider(color = tokens.divider)
-                    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-                        Text(
-                            "Manual Crossfade • ${if (settings.crossfadeSeconds == 0) "Off" else "${settings.crossfadeSeconds}s"}",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = tokens.textPrimary
-                        )
+                    Column(modifier = Modifier.padding(vertical = 12.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.SwapHoriz, null, tint = tokens.textSecondary, modifier = Modifier.size(22.dp))
+                            Spacer(modifier = Modifier.width(14.dp))
+                            Text(
+                                "Manual Crossfade • ${if (settings.crossfadeSeconds == 0) "Off" else "${settings.crossfadeSeconds}s"}",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = tokens.textPrimary
+                            )
+                        }
                         Slider(
                             value = settings.crossfadeSeconds.toFloat(),
                             onValueChange = { onCrossfadeChange(it.toInt()) },
@@ -455,7 +441,18 @@ internal fun PlaybackBitChordPage(
                         )
                     }
                 }
-                HorizontalDivider(color = tokens.divider)
+            }
+        }
+
+        item { PreferenceGroupHeading("Touch & Processing", showTopDivider = false, addTopSpacing = true) }
+        item {
+            PreferenceCardGroup {
+                PreferenceToggleRow(
+                    icon = Icons.Rounded.Vibration,
+                    title = "Haptic feedback",
+                    checked = settings.hapticsEnabled,
+                    onCheckedChange = onHapticsChange
+                )
                 PreferenceNavRow(
                     icon = Icons.Rounded.Equalizer,
                     title = "Equalizer",
@@ -479,7 +476,6 @@ internal fun AutomixPerformancePage(
         item {
             PreferenceCardGroup {
                 AutoMixPerformanceMode.entries.forEachIndexed { idx, mode ->
-                    if (idx > 0) HorizontalDivider(color = tokens.divider)
                     val selected = selectedMode == mode
                     Row(
                         modifier = Modifier
@@ -523,20 +519,26 @@ internal fun LocalMusicSettingsPage(
     val tokens = NivakThemeTokens.colors
     var showFolderPicker by remember { mutableStateOf(false) }
 
+    LaunchedEffect(Unit) {
+        actions.onRefreshLocalFolders()
+    }
+
     PreferenceSubShell(title = "Local music", onBack = onBack) {
         item {
             PreferenceCardGroup {
                 PreferenceNavRow(
                     icon = Icons.Rounded.FolderOpen,
-                    title = "Local music folder",
+                    title = "Local music folders",
                     subtitle = if (settings.localMusicFolders.isEmpty()) {
-                        "All audio folders"
+                        "None added (only manually added folders are scanned)"
                     } else {
                         "${settings.localMusicFolders.size} selected folder${if (settings.localMusicFolders.size == 1) "" else "s"}"
                     },
-                    onClick = { showFolderPicker = true }
+                    onClick = {
+                        actions.onRefreshLocalFolders()
+                        showFolderPicker = true
+                    }
                 )
-                HorizontalDivider(color = tokens.divider)
                 PreferenceToggleRow(
                     icon = Icons.Rounded.FilterList,
                     title = "Filter non-music audio",
@@ -557,46 +559,47 @@ internal fun LocalMusicSettingsPage(
             text = {
                 LazyColumn(modifier = Modifier.fillMaxWidth().height(320.dp)) {
                     item {
-                        val allSelected = settings.localMusicFolders.isEmpty()
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable { actions.onClearLocalMusicFolders() }
-                                .padding(horizontal = 8.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                if (allSelected) Icons.Rounded.RadioButtonChecked else Icons.Rounded.RadioButtonUnchecked,
-                                null,
-                                tint = if (allSelected) tokens.accent else tokens.textMuted,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Column {
-                                Text("All audio folders", style = MaterialTheme.typography.titleSmall, color = tokens.textPrimary)
-                                Text("Include every discovered music folder", style = MaterialTheme.typography.bodySmall, color = tokens.textMuted)
+                        Text(
+                            text = "Select the folders to include. Rescan Library scans only the folders turned on here.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = tokens.textMuted,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                        )
+                        if (settings.localMusicFolders.isNotEmpty()) {
+                            TextButton(onClick = { actions.onClearLocalMusicFolders() }) {
+                                Text("Clear all selected folders", color = tokens.accent)
                             }
                         }
                         HorizontalDivider(color = tokens.divider)
                     }
-                    items(folders, key = { it.path }) { folder ->
-                        val selected = folder.path in settings.localMusicFolders
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { actions.onToggleLocalMusicFolder(folder.path) }
-                                .padding(horizontal = 8.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(folder.name, style = MaterialTheme.typography.titleSmall, color = tokens.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text("${folder.songCount} tracks • ${folder.path}", style = MaterialTheme.typography.bodySmall, color = tokens.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                            NivakSwitch(
-                                checked = selected,
-                                onCheckedChange = { actions.onToggleLocalMusicFolder(folder.path) }
+                    if (folders.isEmpty()) {
+                        item {
+                            Text(
+                                text = "No audio folders found on this device (or grant audio permission first).",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = tokens.textMuted,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 14.dp)
                             )
+                        }
+                    } else {
+                        items(folders, key = { it.path }) { folder ->
+                            val selected = folder.path in settings.localMusicFolders
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { actions.onToggleLocalMusicFolder(folder.path) }
+                                    .padding(horizontal = 8.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(folder.name, style = MaterialTheme.typography.titleSmall, color = tokens.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text("${folder.songCount} tracks • ${folder.path}", style = MaterialTheme.typography.bodySmall, color = tokens.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                NivakSwitch(
+                                    checked = selected,
+                                    onCheckedChange = { actions.onToggleLocalMusicFolder(folder.path) }
+                                )
+                            }
                         }
                     }
                 }
@@ -619,81 +622,80 @@ internal fun ContentPreferencesSettingsPage(
     var showCustomizeDialog by remember { mutableStateOf(false) }
 
     PreferenceSubShell(title = "Content Preferences", onBack = onBack) {
+        item { PreferenceGroupHeading("Home Layout", showTopDivider = false) }
         item {
             PreferenceCardGroup {
                 PreferenceNavRow(
-                    icon = Icons.Rounded.GridView,
+                    icon = Icons.Rounded.DashboardCustomize,
                     title = "Customize Home",
                     subtitle = "Show, hide and reorder sections",
                     onClick = { showCustomizeDialog = true }
                 )
-                HorizontalDivider(color = tokens.divider)
                 PreferenceToggleRow(
-                    icon = Icons.Rounded.GridView,
+                    icon = Icons.Rounded.Bolt,
                     title = "Speed dial",
-                    subtitle = "Show YouTube's Listen again as a grid at the top of Home",
                     checked = settings.showSpeedDial,
                     onCheckedChange = onShowSpeedDialChange
                 )
-                HorizontalDivider(color = tokens.divider)
+            }
+        }
+
+        item { PreferenceGroupHeading("Media & Podcasts", showTopDivider = false, addTopSpacing = true) }
+        item {
+            PreferenceCardGroup {
                 PreferenceToggleRow(
-                    icon = Icons.Rounded.Videocam,
+                    icon = Icons.Rounded.MusicNote,
                     title = "Replace music videos with tracks",
-                    subtitle = "Play the audio track instead of the video. Installed addons are tried first, then the YouTube Music audio version; the next queue track is prepared ahead of time.",
                     checked = settings.replaceMusicVideosWithTracks,
                     onCheckedChange = actions.onReplaceMusicVideosChange
                 )
-                HorizontalDivider(color = tokens.divider)
                 PreferenceToggleRow(
-                    icon = Icons.Rounded.VisibilityOff,
+                    icon = Icons.Rounded.Podcasts,
+                    title = "Podcasts",
+                    checked = settings.podcastsEnabled,
+                    onCheckedChange = actions.onPodcastsEnabledChange
+                )
+                PreferenceToggleRow(
+                    icon = Icons.Rounded.CropSquare,
+                    title = "Square video thumbnails",
+                    checked = settings.squareVideoThumbnails,
+                    onCheckedChange = actions.onSquareVideoThumbnailsChange
+                )
+            }
+        }
+
+        item { PreferenceGroupHeading("Visibility", showTopDivider = false, addTopSpacing = true) }
+        item {
+            PreferenceCardGroup {
+                PreferenceToggleRow(
+                    icon = Icons.Rounded.HistoryToggleOff,
                     title = "Hide Recents",
                     checked = settings.hideRecents,
                     onCheckedChange = actions.onHideRecentsChange
                 )
-                HorizontalDivider(color = tokens.divider)
                 PreferenceToggleRow(
-                    icon = Icons.Rounded.VisibilityOff,
+                    icon = Icons.Rounded.VideocamOff,
                     title = "Hide videos from Home",
-                    subtitle = "Shelves of only videos go too. Search, artists and playlists still show them",
                     checked = settings.hideVideosFromHome,
                     onCheckedChange = actions.onHideVideosFromHomeChange
                 )
-                HorizontalDivider(color = tokens.divider)
                 PreferenceToggleRow(
                     icon = Icons.Rounded.AutoAwesome,
                     title = "Hide Top Picks for You",
                     checked = settings.hideTopPicks,
                     onCheckedChange = actions.onHideTopPicksChange
                 )
-                HorizontalDivider(color = tokens.divider)
                 PreferenceToggleRow(
                     icon = Icons.Rounded.Star,
                     title = "Hide Find Your Mood",
                     checked = settings.hideFindYourMood,
                     onCheckedChange = actions.onHideFindYourMoodChange
                 )
-                HorizontalDivider(color = tokens.divider)
                 PreferenceToggleRow(
-                    icon = Icons.Rounded.VisibilityOff,
+                    icon = Icons.Rounded.LabelOff,
                     title = "Hide Category Chips",
                     checked = settings.hideCategoryChips,
                     onCheckedChange = actions.onHideCategoryChipsChange
-                )
-                HorizontalDivider(color = tokens.divider)
-                PreferenceToggleRow(
-                    icon = Icons.Rounded.GridView,
-                    title = "Square video thumbnails",
-                    subtitle = "Show music videos as squares everywhere, including the player",
-                    checked = settings.squareVideoThumbnails,
-                    onCheckedChange = actions.onSquareVideoThumbnailsChange
-                )
-                HorizontalDivider(color = tokens.divider)
-                PreferenceToggleRow(
-                    icon = Icons.Rounded.Podcasts,
-                    title = "Podcasts",
-                    subtitle = "Enable podcast shows and episodes across home, search, and collections",
-                    checked = settings.podcastsEnabled,
-                    onCheckedChange = actions.onPodcastsEnabledChange
                 )
             }
         }
@@ -897,14 +899,36 @@ private fun PreferenceSubShell(
 }
 
 @Composable
-private fun PreferenceCardGroup(content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
+fun PreferenceGroupHeading(
+    title: String,
+    showTopDivider: Boolean = true,
+    addTopSpacing: Boolean = showTopDivider
+) {
     val tokens = NivakThemeTokens.colors
+    Column(modifier = Modifier.fillMaxWidth()) {
+        if (showTopDivider) {
+            Spacer(modifier = Modifier.height(16.dp))
+            HorizontalDivider(color = tokens.divider)
+            Spacer(modifier = Modifier.height(14.dp))
+        } else if (addTopSpacing) {
+            Spacer(modifier = Modifier.height(18.dp))
+        } else {
+            Spacer(modifier = Modifier.height(6.dp))
+        }
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = tokens.accent,
+            modifier = Modifier.padding(horizontal = 2.dp, vertical = 4.dp)
+        )
+    }
+}
+
+@Composable
+private fun PreferenceCardGroup(content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
     Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
-            .background(tokens.surfaceElevated)
-            .border(0.75.dp, tokens.divider, RoundedCornerShape(18.dp)),
+        modifier = Modifier.fillMaxWidth(),
         content = content
     )
 }
@@ -923,7 +947,7 @@ private fun PreferenceToggleRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable { onCheckedChange(!checked) }
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(horizontal = 2.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Icon(icon, null, tint = tokens.textSecondary, modifier = Modifier.size(22.dp))
@@ -969,7 +993,7 @@ private fun PreferenceValueRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
+            .padding(horizontal = 2.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Icon(icon, null, tint = tokens.textSecondary, modifier = Modifier.size(22.dp))
@@ -1000,7 +1024,7 @@ private fun PreferenceNavRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
+            .padding(horizontal = 2.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Icon(icon, null, tint = tokens.textSecondary, modifier = Modifier.size(22.dp))
@@ -1093,7 +1117,6 @@ internal fun BackupRestoreSettingsPage(
                     subtitle = "Export settings, playlists, liked songs, online library & addons with category toggles",
                     onClick = { if (!state.isBusy) showBackupOptionsDialog = true }
                 )
-                HorizontalDivider(color = tokens.divider)
                 PreferenceNavRow(
                     icon = Icons.Rounded.Restore,
                     title = "Restore from CSV",

@@ -170,7 +170,8 @@ class UpdatesAndAnnouncementsTest {
         val target = candidates.firstOrNull { it.exists() }
         assertNotNull("Expected announcements.json at repo root", target)
         val items = UpdateMetadataParser.parseAnnouncementsJson(target!!.readText(Charsets.UTF_8))
-        assertTrue("announcements.json should contain active hotfix announcement", items.isNotEmpty())
-        assertEquals("hotfix-2026-12-28-yt-playback", items.first().id)
+        assertTrue("announcements.json should contain active release announcement", items.isNotEmpty())
+        assertEquals("release-2.5.0-2026-12-29", items.first().id)
+        assertTrue(items.all { it.id.isNotBlank() && it.title.isNotBlank() && it.message.isNotBlank() })
     }
 }

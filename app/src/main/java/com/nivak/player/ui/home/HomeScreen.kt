@@ -14,6 +14,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -44,9 +45,12 @@ import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.Casino
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Group
+import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.LibraryMusic
+import androidx.compose.material.icons.rounded.People
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
@@ -71,7 +75,12 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
+import com.nivak.player.R
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -152,7 +161,12 @@ fun HomeScreen(
     onPlayYtItem: (YtMusicItem) -> Unit = {},
     onYtSongLongPress: (YtMusicItem) -> Unit = {},
     onOpenYtMood: (YtMusicMood) -> Unit = {},
-    unreadBadgeCount: Int = 0
+    unreadBadgeCount: Int = 0,
+    isInListenTogetherRoom: Boolean = false,
+    hasListenTogetherUnreadTag: Boolean = false,
+    onOpenListenTogether: () -> Unit = {},
+    friendsUnreadCount: Int = 0,
+    onOpenFriends: () -> Unit = {}
 ) {
     val tokens = NivakThemeTokens.colors
     val context = LocalContext.current
@@ -333,13 +347,37 @@ fun HomeScreen(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = FormatUtils.formatGreeting(userName),
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = tokens.textPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val logoTint = if (tokens.background.luminance() > 0.5f) Color.Black else Color.White
+                    Box(
+                        modifier = Modifier.size(32.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Image(
+                            painter = painterResource(id = R.drawable.ic_nivak_foreground),
+                            contentDescription = "Nivak Logo",
+                            contentScale = ContentScale.Fit,
+                            colorFilter = ColorFilter.tint(logoTint),
+                            modifier = Modifier
+                                .size(32.dp)
+                                .graphicsLayer {
+                                    scaleX = 1.7f
+                                    scaleY = 1.7f
+                                }
+                        )
+                    }
+                    Text(
+                        text = "Nivak",
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = tokens.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
                 if (scanProgress.isScanning) {
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
@@ -354,6 +392,64 @@ fun HomeScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                // Listen Together button next to Profile (shows dot when inside a room)
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(tokens.iconCircleBg)
+                        .pressableScale(pressedScale = 0.88f)
+                        .clickable(onClick = onOpenListenTogether),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Headphones,
+                        contentDescription = "Listen Together",
+                        tint = if (isInListenTogetherRoom) tokens.accent else tokens.textPrimary,
+                        modifier = Modifier.size(21.dp)
+                    )
+                    if (hasListenTogetherUnreadTag || isInListenTogetherRoom) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(top = 4.dp, end = 4.dp)
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (hasListenTogetherUnreadTag) Color(0xFFFF4D6D) else tokens.accent
+                                )
+                        )
+                    }
+                }
+
+                // Friends list button next to Listen Together & Profile
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(tokens.iconCircleBg)
+                        .pressableScale(pressedScale = 0.88f)
+                        .clickable(onClick = onOpenFriends),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.People,
+                        contentDescription = "Friends",
+                        tint = tokens.textPrimary,
+                        modifier = Modifier.size(21.dp)
+                    )
+                    if (friendsUnreadCount > 0) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(top = 4.dp, end = 4.dp)
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFFFF4D6D))
+                        )
+                    }
+                }
+
                 // Profile avatar opens Settings (with unread badge indicator if present)
                 Box(
                     modifier = Modifier

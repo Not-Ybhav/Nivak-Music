@@ -82,6 +82,7 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Gradient
+import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
@@ -282,7 +283,8 @@ fun FullPlayerScreen(
         hasActiveCanvas = settings.anyMotionArtworkEnabled && state.hasActiveCanvas && !isOriginalThumbnailForced,
         canUpgradeToCanvas = settings.anyMotionArtworkEnabled && isOriginalThumbnailForced,
         downloadingSongKeys = settings.downloadingSongKeys,
-        downloadedSongKeys = settings.downloadedSongKeys
+        downloadedSongKeys = settings.downloadedSongKeys,
+        isInListenTogetherRoom = settings.isInListenTogetherRoom
     )
 
     val touchSlop = LocalViewConfiguration.current.touchSlop
@@ -647,13 +649,14 @@ private fun rememberPlayerMenuActions(
     hasActiveCanvas: Boolean = false,
     canUpgradeToCanvas: Boolean = false,
     downloadingSongKeys: Set<String> = emptySet(),
-    downloadedSongKeys: Set<String> = emptySet()
+    downloadedSongKeys: Set<String> = emptySet(),
+    isInListenTogetherRoom: Boolean = false
 ): List<ContextMenuAction> {
     val context = LocalContext.current
     val isDownloadableOnline = song.id < 0L || song.folderPath.startsWith("bitchord://") || song.folderPath.startsWith("ytmusic://")
     val isDownloading = song.folderPath in downloadingSongKeys
     val isDownloaded = song.folderPath in downloadedSongKeys
-    return remember(song, context, playerTheme, hasActiveCanvas, canUpgradeToCanvas, isDownloading, isDownloaded) {
+    return remember(song, context, playerTheme, hasActiveCanvas, canUpgradeToCanvas, isDownloading, isDownloaded, isInListenTogetherRoom) {
         val canRevertToOriginal = song.id < 0L &&
             !song.contentUri.startsWith("tdlib://") &&
             !song.contentUri.startsWith(com.nivak.player.data.sources.SourceManager.LAZY_YT_SCHEME) &&
@@ -684,6 +687,9 @@ private fun rememberPlayerMenuActions(
             add(ContextMenuAction("Play next", Icons.AutoMirrored.Rounded.PlaylistPlay) { actions.onPlayNext(song) })
             add(ContextMenuAction("Add to queue", com.nivak.player.ui.components.NivakModernIcons.Queue) { actions.onAddToQueue(song) })
             add(ContextMenuAction("Start radio", Icons.Rounded.Radio) { actions.onStartRadio(song) })
+            if (isInListenTogetherRoom) {
+                add(ContextMenuAction("Suggest to room", Icons.Rounded.Group) { actions.onSuggestToRoom(song) })
+            }
             add(ContextMenuAction("Add to playlist", Icons.AutoMirrored.Rounded.PlaylistAdd) { actions.onAddToPlaylist(song) })
             if (isDownloadableOnline) {
                 add(
@@ -856,6 +862,9 @@ private fun FullPlayerContent(
                 onPrevious = { haptics.click(); actions.onPrevious() },
                 onToggleLike = { haptics.confirm(); actions.onToggleLike(song.id) },
                 onAddToPlaylist = { haptics.click(); actions.onAddToPlaylist(song) },
+                isInListenTogetherRoom = settings.isInListenTogetherRoom,
+                hasListenTogetherUnreadTag = settings.hasListenTogetherUnreadTag,
+                onOpenListenTogether = { haptics.click(); actions.onOpenListenTogether() },
                 onShowLyrics = { haptics.tick(); state.showLyrics = !state.showLyrics },
                 onShowQueue = { haptics.tick(); state.showQueueSheet = true },
                 onShowAudioOutput = { haptics.tick(); state.showAudioOutput = true },
@@ -1346,8 +1355,11 @@ private fun VinylStudioControlsDeck(
             hasLyrics = lyrics.hasLyrics,
             sleepActive = playbackState.sleepTimer.isActive,
             ink = ink,
+            isInListenTogetherRoom = settings.isInListenTogetherRoom,
+            hasListenTogetherUnreadTag = settings.hasListenTogetherUnreadTag,
             onShowLyrics = { state.showLyrics = true },
             onAddToPlaylist = { actions.onAddToPlaylist(song) },
+            onOpenListenTogether = { actions.onOpenListenTogether() },
             onShowQueue = { state.showQueueSheet = true },
             onShowSleep = { state.showSleepTimer = true }
         )
@@ -1510,8 +1522,11 @@ private fun VinylStudioUtilityRow(
     hasLyrics: Boolean,
     sleepActive: Boolean,
     ink: PlayerInkPalette,
+    isInListenTogetherRoom: Boolean,
+    hasListenTogetherUnreadTag: Boolean,
     onShowLyrics: () -> Unit,
     onAddToPlaylist: () -> Unit,
+    onOpenListenTogether: () -> Unit,
     onShowQueue: () -> Unit,
     onShowSleep: () -> Unit
 ) {
@@ -1532,6 +1547,28 @@ private fun VinylStudioUtilityRow(
             activeBg = ink.activeTint.copy(alpha = 0.24f),
             onClick = onShowLyrics
         )
+        Box(contentAlignment = Alignment.Center) {
+            CircularPlayerUtilityButton(
+                icon = Icons.Rounded.Group,
+                contentDescription = "Listen Together",
+                isActive = isInListenTogetherRoom,
+                bg = ink.glassBtnBg,
+                border = ink.glassBtnBorder,
+                fg = ink.primary,
+                activeBg = ink.activeTint.copy(alpha = 0.24f),
+                onClick = onOpenListenTogether
+            )
+            if (hasListenTogetherUnreadTag) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 3.dp, end = 3.dp)
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFFFF4D6D))
+                )
+            }
+        }
         CircularPlayerUtilityButton(
             icon = Icons.Rounded.Add,
             contentDescription = "Add to playlist",
@@ -1724,6 +1761,9 @@ private fun ImmersivePlayerLayout(
     onPrevious: () -> Unit,
     onToggleLike: () -> Unit,
     onAddToPlaylist: () -> Unit = {},
+    isInListenTogetherRoom: Boolean = false,
+    hasListenTogetherUnreadTag: Boolean = false,
+    onOpenListenTogether: () -> Unit = {},
     onShowLyrics: () -> Unit,
     onShowQueue: () -> Unit,
     onShowAudioOutput: () -> Unit,
@@ -2056,6 +2096,9 @@ private fun ImmersivePlayerLayout(
                         onPrevious = onPrevious,
                         onToggleLike = onToggleLike,
                         onAddToPlaylist = onAddToPlaylist,
+                        isInListenTogetherRoom = isInListenTogetherRoom,
+                        hasListenTogetherUnreadTag = hasListenTogetherUnreadTag,
+                        onOpenListenTogether = onOpenListenTogether,
                         onShowLyrics = onShowLyrics,
                         onShowQueue = onShowQueue,
                         onShowAudioOutput = onShowAudioOutput,
@@ -2439,6 +2482,9 @@ private fun ImmersivePlayerLayout(
                                     onPrevious = { canvasTouchNonce++; lyricsTouchNonce++; onPrevious() },
                                     onToggleLike = { canvasTouchNonce++; lyricsTouchNonce++; onToggleLike() },
                                     onAddToPlaylist = { canvasTouchNonce++; lyricsTouchNonce++; onAddToPlaylist() },
+                                    isInListenTogetherRoom = isInListenTogetherRoom,
+                                    hasListenTogetherUnreadTag = hasListenTogetherUnreadTag,
+                                    onOpenListenTogether = { canvasTouchNonce++; lyricsTouchNonce++; onOpenListenTogether() },
                                     onShowLyrics = {
                                         lyricsTouchNonce++
                                         onShowLyrics()
@@ -2819,6 +2865,9 @@ private fun ImmersiveControlsDeck(
     onPrevious: () -> Unit,
     onToggleLike: () -> Unit,
     onAddToPlaylist: () -> Unit = {},
+    isInListenTogetherRoom: Boolean = false,
+    hasListenTogetherUnreadTag: Boolean = false,
+    onOpenListenTogether: () -> Unit = {},
     onShowLyrics: () -> Unit,
     onShowLyricsSource: (Offset?) -> Unit = {},
     onShowQueue: () -> Unit,
@@ -2935,10 +2984,19 @@ private fun ImmersiveControlsDeck(
                 }
 
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.graphicsLayer { alpha = secondaryUiAlpha }
                 ) {
+                    ListenTogetherIconBadgeButton(
+                        isInRoom = isInListenTogetherRoom,
+                        hasUnreadTag = hasListenTogetherUnreadTag,
+                        tint = ink.copy(alpha = 0.88f),
+                        accentTint = NivakThemeTokens.colors.accent,
+                        buttonSize = 36.dp,
+                        iconSize = 21.dp,
+                        onClick = onOpenListenTogether
+                    )
                     Box(
                         modifier = Modifier
                             .size(36.dp)
@@ -4084,6 +4142,44 @@ private fun PlayerSleepTimerBar(
                     color = fgPrimary
                 )
             }
+        }
+    }
+}
+
+@Composable
+internal fun ListenTogetherIconBadgeButton(
+    isInRoom: Boolean,
+    hasUnreadTag: Boolean,
+    tint: Color,
+    accentTint: Color,
+    buttonSize: androidx.compose.ui.unit.Dp,
+    iconSize: androidx.compose.ui.unit.Dp,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier
+            .size(buttonSize)
+            .clip(CircleShape)
+            .pressableScale(pressedScale = 0.84f)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.Group,
+            contentDescription = "Listen Together",
+            tint = if (isInRoom) accentTint else tint,
+            modifier = Modifier.size(iconSize)
+        )
+        if (hasUnreadTag || isInRoom) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 2.dp, end = 2.dp)
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(if (hasUnreadTag) Color(0xFFFF4D6D) else accentTint)
+            )
         }
     }
 }

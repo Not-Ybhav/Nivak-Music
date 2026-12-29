@@ -37,6 +37,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.NorthWest
@@ -83,6 +84,7 @@ import com.nivak.player.data.ytmusic.YtMusicItem
 import com.nivak.player.data.ytmusic.YtMusicItemKind
 import com.nivak.player.data.ytmusic.YtMusicSearchResponse
 import com.nivak.player.domain.model.Album
+import com.nivak.player.domain.model.AppSettings
 import com.nivak.player.domain.model.Artist
 import com.nivak.player.domain.model.Playlist
 import com.nivak.player.domain.model.SearchResult
@@ -93,6 +95,10 @@ import com.nivak.player.ui.addons.SearchSection
 import com.nivak.player.ui.components.AlbumArt
 import com.nivak.player.ui.components.ContextMenuAction
 import com.nivak.player.ui.components.NivakContextMenu
+import com.nivak.player.ui.settings.SettingsDestination
+import com.nivak.player.ui.settings.SettingsSearchCallbacks
+import com.nivak.player.ui.settings.SettingsSearchCatalog
+import com.nivak.player.ui.settings.SettingsSearchHitRow
 import com.nivak.player.ui.theme.NivakThemeTokens
 import com.nivak.player.ui.theme.appSharedElement
 import com.nivak.player.ui.theme.pressableScale
@@ -168,7 +174,15 @@ fun SearchScreen(
     onPlayNextAddonTrack: (AddonSearchTrack) -> Unit = {},
     onAddToQueueAddonTrack: (AddonSearchTrack) -> Unit = {},
     onAddToPlaylistAddonTrack: (AddonSearchTrack) -> Unit = {},
-    podcastsEnabled: Boolean = false
+    podcastsEnabled: Boolean = false,
+    settings: AppSettings = AppSettings(),
+    settingsSearchCallbacks: SettingsSearchCallbacks = SettingsSearchCallbacks(),
+    hasAddons: Boolean = true,
+    onOpenSettingsDestination: (SettingsDestination) -> Unit = {},
+    isInListenTogetherRoom: Boolean = false,
+    onSuggestYtItemToRoom: (YtMusicItem) -> Unit = {},
+    onSuggestAddonTrackToRoom: (AddonSearchTrack) -> Unit = {},
+    onSuggestLocalSongToRoom: (Song) -> Unit = {}
 ) {
     val tokens = NivakThemeTokens.colors
     var localTab by remember { mutableStateOf(SearchTab.ALL) }
@@ -1127,32 +1141,41 @@ fun SearchScreen(
             is SearchMenuTarget.Yt -> Triple(
                 target.item.title,
                 target.anchor,
-                listOf(
-                    ContextMenuAction("Play next", Icons.AutoMirrored.Rounded.PlaylistPlay) { onPlayNextYtItem(target.item) },
-                    ContextMenuAction("Add to queue", Icons.AutoMirrored.Rounded.QueueMusic) { onAddToQueueYtItem(target.item) },
-                    ContextMenuAction("Add to playlist", Icons.AutoMirrored.Rounded.PlaylistAdd, dividerBefore = true) { onAddToPlaylistYtItem(target.item) },
-                    ContextMenuAction("Download", Icons.Rounded.Download) { onDownloadYtItem(target.item) }
-                )
+                buildList {
+                    add(ContextMenuAction("Play next", Icons.AutoMirrored.Rounded.PlaylistPlay) { onPlayNextYtItem(target.item) })
+                    add(ContextMenuAction("Add to queue", Icons.AutoMirrored.Rounded.QueueMusic) { onAddToQueueYtItem(target.item) })
+                    if (isInListenTogetherRoom) {
+                        add(ContextMenuAction("Suggest to room", Icons.Rounded.Group) { onSuggestYtItemToRoom(target.item) })
+                    }
+                    add(ContextMenuAction("Add to playlist", Icons.AutoMirrored.Rounded.PlaylistAdd, dividerBefore = true) { onAddToPlaylistYtItem(target.item) })
+                    add(ContextMenuAction("Download", Icons.Rounded.Download) { onDownloadYtItem(target.item) })
+                }
             )
             is SearchMenuTarget.Addon -> Triple(
                 target.track.title,
                 target.anchor,
-                listOf(
-                    ContextMenuAction("Play next", Icons.AutoMirrored.Rounded.PlaylistPlay) { onPlayNextAddonTrack(target.track) },
-                    ContextMenuAction("Add to queue", Icons.AutoMirrored.Rounded.QueueMusic) { onAddToQueueAddonTrack(target.track) },
-                    ContextMenuAction("Add to playlist", Icons.AutoMirrored.Rounded.PlaylistAdd, dividerBefore = true) { onAddToPlaylistAddonTrack(target.track) },
-                    ContextMenuAction("Download", Icons.Rounded.Download) { onDownloadOnlineTrack(target.track) }
-                )
+                buildList {
+                    add(ContextMenuAction("Play next", Icons.AutoMirrored.Rounded.PlaylistPlay) { onPlayNextAddonTrack(target.track) })
+                    add(ContextMenuAction("Add to queue", Icons.AutoMirrored.Rounded.QueueMusic) { onAddToQueueAddonTrack(target.track) })
+                    if (isInListenTogetherRoom) {
+                        add(ContextMenuAction("Suggest to room", Icons.Rounded.Group) { onSuggestAddonTrackToRoom(target.track) })
+                    }
+                    add(ContextMenuAction("Add to playlist", Icons.AutoMirrored.Rounded.PlaylistAdd, dividerBefore = true) { onAddToPlaylistAddonTrack(target.track) })
+                    add(ContextMenuAction("Download", Icons.Rounded.Download) { onDownloadOnlineTrack(target.track) })
+                }
             )
             is SearchMenuTarget.Local -> Triple(
                 target.song.title,
                 target.anchor,
-                listOf(
-                    ContextMenuAction("Play next", Icons.AutoMirrored.Rounded.PlaylistPlay) { onPlayNextLocalSong(target.song) },
-                    ContextMenuAction("Add to queue", Icons.AutoMirrored.Rounded.QueueMusic) { onAddToQueueLocalSong(target.song) },
-                    ContextMenuAction("Add to playlist", Icons.AutoMirrored.Rounded.PlaylistAdd, dividerBefore = true) { onAddToPlaylistLocalSong(target.song) },
-                    ContextMenuAction("More info", Icons.Rounded.MoreVert) { onSongMore(target.song) }
-                )
+                buildList {
+                    add(ContextMenuAction("Play next", Icons.AutoMirrored.Rounded.PlaylistPlay) { onPlayNextLocalSong(target.song) })
+                    add(ContextMenuAction("Add to queue", Icons.AutoMirrored.Rounded.QueueMusic) { onAddToQueueLocalSong(target.song) })
+                    if (isInListenTogetherRoom) {
+                        add(ContextMenuAction("Suggest to room", Icons.Rounded.Group) { onSuggestLocalSongToRoom(target.song) })
+                    }
+                    add(ContextMenuAction("Add to playlist", Icons.AutoMirrored.Rounded.PlaylistAdd, dividerBefore = true) { onAddToPlaylistLocalSong(target.song) })
+                    add(ContextMenuAction("More info", Icons.Rounded.MoreVert) { onSongMore(target.song) })
+                }
             )
         }
         NivakContextMenu(

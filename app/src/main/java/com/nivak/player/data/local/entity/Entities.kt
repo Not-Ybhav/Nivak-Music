@@ -82,3 +82,23 @@ data class PlayHistoryEntity(
     val playedAt: Long = System.currentTimeMillis(),
     val hourOfDay: Int
 )
+
+@Entity(
+    tableName = "listening_stats_log",
+    indices = [
+        Index("trackKey"),
+        Index("playedAtMs")
+    ]
+)
+data class ListeningStatsEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val trackKey: String,
+    val title: String,
+    val artist: String,
+    val album: String,
+    val genre: String = "",
+    val artworkUrl: String? = null,
+    val durationListenedMs: Long = 0L,
+    val playCountDelta: Int = 0,
+    val playedAtMs: Long = System.currentTimeMillis()
+)

@@ -35,8 +35,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -76,8 +79,24 @@ class PlaybackController @Inject constructor(
     private val onlineLibraryStore: com.nivak.player.data.repository.OnlineLibraryStore,
     private val widgetUpdater: com.nivak.player.widget.NivakWidgetUpdater,
     private val scrobbleManager: com.nivak.player.data.scrobbling.ScrobbleManager,
-    private val discordRpcManager: com.nivak.player.data.discord.DiscordRpcManager
+    private val discordRpcManager: com.nivak.player.data.discord.DiscordRpcManager,
+    private val listeningStatsRepository: com.nivak.player.data.stats.ListeningStatsRepository
 ) {
+    data class PlaybackContextInfo(
+        val contextType: String = "SONG",
+        val contextTitle: String = ""
+    )
+
+    private val _activePlaybackContext = MutableStateFlow(PlaybackContextInfo())
+    val activePlaybackContext: StateFlow<PlaybackContextInfo> = _activePlaybackContext.asStateFlow()
+
+    fun setPlaybackContext(contextType: String, contextTitle: String) {
+        _activePlaybackContext.value = PlaybackContextInfo(
+            contextType = contextType,
+            contextTitle = contextTitle.trim()
+        )
+    }
+
     private enum class QueueOrigin {
         PRIMARY,
         COLLECTION,
@@ -128,6 +147,10 @@ class PlaybackController @Inject constructor(
     private var lastSaveTimeMs: Long = 0L
     private var hasRestoredQueue = false
     private var consecutivePlaybackErrors: Int = 0
+    private var lastUserSeekSongId: Long = -1L
+    private var lastUserSeekPositionMs: Long = 0L
+    private var lastUserSeekElapsedMs: Long = 0L
+    private var retriedSeekNonceMs: Long = -1L
     @Volatile private var isManuallyPausedByUser: Boolean = false
     private var lastShownAddonQuotaMessage: String? = null
 
@@ -136,6 +159,28 @@ class PlaybackController @Inject constructor(
 
     private val _positionState = MutableStateFlow(PlaybackPositionState())
     val positionState: StateFlow<PlaybackPositionState> = _positionState.asStateFlow()
+
+    private val _exoPlaybackState = MutableStateFlow(Player.STATE_IDLE)
+    val exoPlaybackState: StateFlow<Int> = _exoPlaybackState.asStateFlow()
+
+    sealed interface RoomHostPlaybackEvent {
+        data class TrackChanged(
+            val song: Song,
+            val videoId: String?,
+            val queue: List<Pair<Song, String?>>
+        ) : RoomHostPlaybackEvent
+        data class PlayPauseChanged(val isPlaying: Boolean, val positionMs: Long) : RoomHostPlaybackEvent
+        data class SeekChanged(val positionMs: Long, val isPlaying: Boolean) : RoomHostPlaybackEvent
+        data object QueueChanged : RoomHostPlaybackEvent
+    }
+
+    private val _hostPlaybackEvents = MutableSharedFlow<RoomHostPlaybackEvent>(extraBufferCapacity = 32)
+    val hostPlaybackEvents: SharedFlow<RoomHostPlaybackEvent> = _hostPlaybackEvents.asSharedFlow()
+
+    @Volatile var isApplyingRemoteRoomSync: Boolean = false
+    @Volatile var interceptHostTrackForSyncStart: Boolean = false
+    @Volatile var isGuestInListenTogetherRoom: Boolean = false
+    @Volatile var onGuestLocalTogglePause: (() -> Unit)? = null
 
     private val songCache = mutableMapOf<Long, Song>()
 
@@ -328,6 +373,7 @@ class PlaybackController @Inject constructor(
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
+                _exoPlaybackState.value = playbackState
                 if (playbackState == Player.STATE_ENDED && _uiState.value.sleepTimer.isEndOfTrack) {
                     cancelSleepTimer()
                 }
@@ -372,6 +418,16 @@ class PlaybackController @Inject constructor(
                     recordPlayedTrackForHistory(current)
                     maybeTriggerQualityUpgrade(current)
                     resolveBestPartForSong(current)
+                    if (!isApplyingRemoteRoomSync && reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
+                        val queuePairs = _uiState.value.queue.map { it to resolveYtVideoIdAny(it) }
+                        _hostPlaybackEvents.tryEmit(
+                            RoomHostPlaybackEvent.TrackChanged(
+                                song = current,
+                                videoId = resolveYtVideoIdAny(current),
+                                queue = queuePairs
+                            )
+                        )
+                    }
                     scrobbleManager.onSongStart(
                         song = current,
                         isPlaying = mc.isPlaying || mc.playWhenReady,
@@ -417,6 +473,28 @@ class PlaybackController @Inject constructor(
                 curSong?.let { extractLazyVideoId(it) }?.let { sourceManager.invalidateBuiltInStream(it) }
 
                 val isOnline = PlaybackErrorPolicy.isOnlineMedia(curSong, uri)
+                val songId = failingId ?: curSong?.id ?: -1L
+                val nowElapsed = SystemClock.elapsedRealtime()
+                val canRecoverSeek = PlaybackErrorPolicy.shouldRetrySameSongSeek(
+                    isOnline = isOnline,
+                    songId = songId,
+                    lastSeekSongId = lastUserSeekSongId,
+                    elapsedSinceSeekMs = nowElapsed - lastUserSeekElapsedMs,
+                    alreadyRetried = retriedSeekNonceMs == lastUserSeekElapsedMs,
+                    isGuestInListenTogether = isGuestInListenTogetherRoom
+                )
+                if (canRecoverSeek && failingIndex in 0 until mc.mediaItemCount) {
+                    retriedSeekNonceMs = lastUserSeekElapsedMs
+                    val resumePos = lastUserSeekPositionMs.coerceAtLeast(0L)
+                    _uiState.update { it.copy(statusMessage = "Re-buffering stream…", isUpgradingQuality = false) }
+                    mc.seekTo(failingIndex, resumePos)
+                    mc.playWhenReady = true
+                    mc.prepare()
+                    mc.play()
+                    syncFromController(mc)
+                    return
+                }
+
                 consecutivePlaybackErrors++
                 val hasNextTrack = failingIndex >= 0 && failingIndex + 1 < mc.mediaItemCount
                 val decision = PlaybackErrorPolicy.decide(
@@ -510,11 +588,20 @@ class PlaybackController @Inject constructor(
                         persistState(mc, force = false)
                     }
                     if (isPlaying) {
+                        _uiState.value.currentSong?.let { cur ->
+                            listeningStatsRepository.onPlaybackTick(
+                                song = cur,
+                                deltaMs = 250L,
+                                resolvedYtVideoId = resolveYtVideoIdAny(cur)
+                            )
+                        }
                         widgetUpdater.scheduleUpdate(
                             _uiState.value.copy(positionMs = pos, durationMs = dur, isPlaying = true),
                             latestAllSongs,
                             latestRecentlyPlayed
                         )
+                    } else {
+                        listeningStatsRepository.flushCurrentSession()
                     }
                 }
                 delay(if (isPlaying) 250L else 1000L)
@@ -949,6 +1036,18 @@ class PlaybackController @Inject constructor(
 
         val baseQueue = if (queue.isEmpty()) listOf(song) else queue
         baseQueue.forEach { songCache[it.id] = it }
+        if (!isCollection || baseQueue.size <= 1) {
+            _activePlaybackContext.value = PlaybackContextInfo(contextType = "SONG", contextTitle = "")
+        } else {
+            val distinctAlbums = baseQueue.map { it.album.trim() }.filter {
+                it.isNotBlank() && !it.equals("YouTube Music", ignoreCase = true)
+            }.distinct()
+            if (distinctAlbums.size == 1) {
+                _activePlaybackContext.value = PlaybackContextInfo(contextType = "ALBUM", contextTitle = distinctAlbums.first())
+            } else {
+                _activePlaybackContext.value = PlaybackContextInfo(contextType = "PLAYLIST", contextTitle = "")
+            }
+        }
         val rawStartIndex = baseQueue.indexOfFirst { it.id == song.id }.coerceAtLeast(0)
         val activeSong = baseQueue[rawStartIndex]
 
@@ -981,8 +1080,9 @@ class PlaybackController @Inject constructor(
         val targetSongs = baseQueue.take(rawStartIndex) + activeSong + preservedPlayNext + baseQueue.drop(rawStartIndex + 1) + preservedAddToQueue
         val startIndex = beforeItems.size
 
+        val holdPausedForSyncStart = !isApplyingRemoteRoomSync && interceptHostTrackForSyncStart
         cancelActiveFadeAndRestoreVolume(mc)
-        sendManualPauseState(mc, false)
+        sendManualPauseState(mc, holdPausedForSyncStart)
         lastUpgradeCheckedKey = ""
         pendingDirection = 1
         if (activeSong.id != lastTransitionSongId) {
@@ -993,7 +1093,7 @@ class PlaybackController @Inject constructor(
                     currentSong = activeSong,
                     queue = targetSongs,
                     currentIndex = startIndex,
-                    isPlaying = true,
+                    isPlaying = !holdPausedForSyncStart,
                     positionMs = 0L,
                     durationMs = activeSong.durationMs,
                     positionUpdatedAtMs = SystemClock.elapsedRealtime(),
@@ -1003,7 +1103,7 @@ class PlaybackController @Inject constructor(
                 )
             }
         } else {
-            _uiState.update { it.copy(isPlaying = true, isUpgradingQuality = false) }
+            _uiState.update { it.copy(isPlaying = !holdPausedForSyncStart, isUpgradingQuality = false) }
         }
 
         activeCollectionMode = isCollection
@@ -1011,9 +1111,22 @@ class PlaybackController @Inject constructor(
         activeRadioSeedVideoId = resolveYtVideoIdAny(activeSong)
 
         mc.setMediaItems(targetMediaItems, startIndex, 0L)
-        mc.playWhenReady = true
+        mc.playWhenReady = !holdPausedForSyncStart
         mc.prepare()
-        mc.play()
+        if (holdPausedForSyncStart) {
+            mc.pause()
+        } else {
+            mc.play()
+        }
+        if (!isApplyingRemoteRoomSync) {
+            _hostPlaybackEvents.tryEmit(
+                RoomHostPlaybackEvent.TrackChanged(
+                    song = activeSong,
+                    videoId = resolveYtVideoIdAny(activeSong),
+                    queue = targetSongs.map { it to resolveYtVideoIdAny(it) }
+                )
+            )
+        }
         lastRecordedSongId = activeSong.id
         if (activeSong.id >= 0L) {
             scope.launch { musicRepository.recordPlay(activeSong.id) }
@@ -1546,17 +1659,22 @@ class PlaybackController @Inject constructor(
                 return
             }
         }
+        val holdPausedForSyncStart = !isApplyingRemoteRoomSync && interceptHostTrackForSyncStart
         cancelActiveFadeAndRestoreVolume(mc)
         consecutivePlaybackErrors = 0
-        sendManualPauseState(mc, false)
+        sendManualPauseState(mc, holdPausedForSyncStart)
         lastUpgradeCheckedKey = ""
         pendingDirection = if (index < mc.currentMediaItemIndex) -1 else 1
         mc.seekTo(index, 0L)
-        mc.playWhenReady = true
+        mc.playWhenReady = !holdPausedForSyncStart
         if (mc.playbackState == Player.STATE_IDLE) {
             mc.prepare()
         }
-        mc.play()
+        if (holdPausedForSyncStart) {
+            mc.pause()
+        } else {
+            mc.play()
+        }
         syncFromController(mc)
         val currentQueue = _uiState.value.queue
         val activeSong = currentQueue.getOrNull(index) ?: _uiState.value.currentSong
@@ -1564,6 +1682,15 @@ class PlaybackController @Inject constructor(
         activeSong?.let {
             recordPlayedTrackForHistory(it)
             maybeTriggerQualityUpgrade(it, resetKey = true)
+            if (!isApplyingRemoteRoomSync) {
+                _hostPlaybackEvents.tryEmit(
+                    RoomHostPlaybackEvent.TrackChanged(
+                        song = it,
+                        videoId = resolveYtVideoIdAny(it),
+                        queue = currentQueue.map { q -> q to resolveYtVideoIdAny(q) }
+                    )
+                )
+            }
         }
         maybeLoadMoreRadioIfNeeded(mc)
     }
@@ -1591,6 +1718,7 @@ class PlaybackController @Inject constructor(
         _uiState.update { it.copy(statusMessage = "Playing next: ${song.title}") }
         syncFromController(mc)
         persistState(mc, force = true)
+        if (!isApplyingRemoteRoomSync) _hostPlaybackEvents.tryEmit(RoomHostPlaybackEvent.QueueChanged)
     }
 
     fun addToQueue(song: Song) {
@@ -1613,6 +1741,7 @@ class PlaybackController @Inject constructor(
         _uiState.update { it.copy(statusMessage = "Added to queue: ${song.title}") }
         syncFromController(mc)
         persistState(mc, force = true)
+        if (!isApplyingRemoteRoomSync) _hostPlaybackEvents.tryEmit(RoomHostPlaybackEvent.QueueChanged)
     }
 
     fun moveQueueItem(fromIndex: Int, toIndex: Int) {
@@ -1622,6 +1751,7 @@ class PlaybackController @Inject constructor(
         mc.moveMediaItem(fromIndex, toIndex)
         syncFromController(mc)
         persistState(mc, force = true)
+        if (!isApplyingRemoteRoomSync) _hostPlaybackEvents.tryEmit(RoomHostPlaybackEvent.QueueChanged)
     }
 
     fun removeQueueItem(index: Int) {
@@ -1630,6 +1760,7 @@ class PlaybackController @Inject constructor(
         mc.removeMediaItem(index)
         syncFromController(mc)
         persistState(mc, force = true)
+        if (!isApplyingRemoteRoomSync) _hostPlaybackEvents.tryEmit(RoomHostPlaybackEvent.QueueChanged)
     }
 
     fun clearQueueExceptCurrent() {
@@ -1659,6 +1790,7 @@ class PlaybackController @Inject constructor(
         _uiState.update { it.copy(statusMessage = "Cleared queue") }
         syncFromController(mc)
         persistState(mc, force = true)
+        if (!isApplyingRemoteRoomSync) _hostPlaybackEvents.tryEmit(RoomHostPlaybackEvent.QueueChanged)
     }
 
     private fun sendManualPauseState(mc: MediaController, pausedByUser: Boolean) {
@@ -1670,6 +1802,10 @@ class PlaybackController @Inject constructor(
     }
 
     fun togglePlayPause() {
+        if (!isApplyingRemoteRoomSync && isGuestInListenTogetherRoom) {
+            onGuestLocalTogglePause?.invoke()
+            return
+        }
         val mc = controller ?: return
         val currentlyPlaying = mc.isPlaying || mc.playWhenReady
         // Optimistic immediate UI update & instant 0ms audio pause/play
@@ -1691,13 +1827,52 @@ class PlaybackController @Inject constructor(
             mc.playWhenReady = true
             mc.play()
         }
+        if (!isApplyingRemoteRoomSync) {
+            _hostPlaybackEvents.tryEmit(
+                RoomHostPlaybackEvent.PlayPauseChanged(
+                    isPlaying = !currentlyPlaying,
+                    positionMs = mc.currentPosition.coerceAtLeast(0L)
+                )
+            )
+        }
+    }
+
+    /** Pauses active playback for temporary full-screen audio previews (e.g. Replay story). */
+    fun pauseForOverlay(): Boolean {
+        val mc = controller ?: return false
+        val currentlyPlaying = mc.isPlaying || mc.playWhenReady
+        if (!currentlyPlaying) return false
+        _uiState.update { it.copy(isPlaying = false) }
+        cancelActiveFadeAndRestoreVolume(mc)
+        sendManualPauseState(mc, true)
+        mc.playWhenReady = false
+        mc.pause()
+        return true
+    }
+
+    /** Resumes playback only if it was paused by [pauseForOverlay]. */
+    fun resumeAfterOverlay() {
+        val mc = controller ?: return
+        consecutivePlaybackErrors = 0
+        sendManualPauseState(mc, false)
+        if (mc.playbackState == Player.STATE_IDLE && mc.mediaItemCount > 0) {
+            mc.prepare()
+        }
+        _uiState.update { it.copy(isPlaying = true) }
+        mc.playWhenReady = true
+        mc.play()
     }
 
     fun skipNext() {
+        if (!isApplyingRemoteRoomSync && isGuestInListenTogetherRoom) {
+            showStatusMessage("Host controls playback in Listen Together")
+            return
+        }
         val mc = controller ?: return
+        val holdPausedForSyncStart = !isApplyingRemoteRoomSync && interceptHostTrackForSyncStart
         consecutivePlaybackErrors = 0
         cancelActiveFadeAndRestoreVolume(mc)
-        sendManualPauseState(mc, false)
+        sendManualPauseState(mc, holdPausedForSyncStart)
         lastUpgradeCheckedKey = ""
         pendingDirection = 1
         val timeline = mc.currentTimeline
@@ -1718,7 +1893,7 @@ class PlaybackController @Inject constructor(
                 it.copy(
                     currentSong = nextSong,
                     currentIndex = targetIdx,
-                    isPlaying = true,
+                    isPlaying = !holdPausedForSyncStart,
                     positionMs = 0L,
                     durationMs = nextSong.durationMs,
                     positionUpdatedAtMs = nowElapsed,
@@ -1728,21 +1903,35 @@ class PlaybackController @Inject constructor(
                 )
             }
             maybeTriggerQualityUpgrade(nextSong, resetKey = true)
+            if (!isApplyingRemoteRoomSync) {
+                _hostPlaybackEvents.tryEmit(
+                    RoomHostPlaybackEvent.TrackChanged(
+                        song = nextSong,
+                        videoId = resolveYtVideoIdAny(nextSong),
+                        queue = queue.map { it to resolveYtVideoIdAny(it) }
+                    )
+                )
+            }
         }
         if (mc.hasNextMediaItem()) {
             mc.seekToNextMediaItem()
         } else if (mc.mediaItemCount > 0) {
             mc.seekTo(0, 0L)
         }
-        mc.playWhenReady = true
-        mc.play()
+        mc.playWhenReady = !holdPausedForSyncStart
+        if (holdPausedForSyncStart) mc.pause() else mc.play()
     }
 
     fun skipPrevious() {
+        if (!isApplyingRemoteRoomSync && isGuestInListenTogetherRoom) {
+            showStatusMessage("Host controls playback in Listen Together")
+            return
+        }
         val mc = controller ?: return
+        val holdPausedForSyncStart = !isApplyingRemoteRoomSync && interceptHostTrackForSyncStart
         consecutivePlaybackErrors = 0
         cancelActiveFadeAndRestoreVolume(mc)
-        sendManualPauseState(mc, false)
+        sendManualPauseState(mc, holdPausedForSyncStart)
         pendingDirection = -1
         if (mc.currentPosition > 3500L) {
             val nowElapsed = SystemClock.elapsedRealtime()
@@ -1754,6 +1943,9 @@ class PlaybackController @Inject constructor(
             mc.seekTo(0L)
             mc.playWhenReady = true
             mc.play()
+            if (!isApplyingRemoteRoomSync) {
+                _hostPlaybackEvents.tryEmit(RoomHostPlaybackEvent.SeekChanged(0L, isPlaying = true))
+            }
             return
         }
         lastUpgradeCheckedKey = ""
@@ -1774,7 +1966,7 @@ class PlaybackController @Inject constructor(
                 it.copy(
                     currentSong = prevSong,
                     currentIndex = targetIdx,
-                    isPlaying = true,
+                    isPlaying = !holdPausedForSyncStart,
                     positionMs = 0L,
                     durationMs = prevSong.durationMs,
                     positionUpdatedAtMs = nowElapsed,
@@ -1784,20 +1976,38 @@ class PlaybackController @Inject constructor(
                 )
             }
             maybeTriggerQualityUpgrade(prevSong, resetKey = true)
+            if (!isApplyingRemoteRoomSync) {
+                _hostPlaybackEvents.tryEmit(
+                    RoomHostPlaybackEvent.TrackChanged(
+                        song = prevSong,
+                        videoId = resolveYtVideoIdAny(prevSong),
+                        queue = queue.map { it to resolveYtVideoIdAny(it) }
+                    )
+                )
+            }
         }
         if (mc.hasPreviousMediaItem()) {
             mc.seekToPreviousMediaItem()
         } else {
             mc.seekTo(0L)
         }
-        mc.playWhenReady = true
-        mc.play()
+        mc.playWhenReady = !holdPausedForSyncStart
+        if (holdPausedForSyncStart) mc.pause() else mc.play()
     }
 
     fun seekTo(positionMs: Long) {
+        if (!isApplyingRemoteRoomSync && isGuestInListenTogetherRoom) {
+            showStatusMessage("Host controls playback in Listen Together")
+            return
+        }
         val mc = controller ?: return
         cancelActiveFadeAndRestoreVolume(mc)
         val clamped = positionMs.coerceAtLeast(0L)
+        if (!isApplyingRemoteRoomSync && !isGuestInListenTogetherRoom) {
+            lastUserSeekSongId = _uiState.value.currentSong?.id ?: -1L
+            lastUserSeekPositionMs = clamped
+            lastUserSeekElapsedMs = SystemClock.elapsedRealtime()
+        }
         mc.seekTo(clamped)
         val nowElapsed = SystemClock.elapsedRealtime()
         val dur = _positionState.value.durationMs.takeIf { it > 0L } ?: _uiState.value.durationMs
@@ -1810,6 +2020,14 @@ class PlaybackController @Inject constructor(
             it.copy(
                 positionMs = clamped,
                 positionUpdatedAtMs = nowElapsed
+            )
+        }
+        if (!isApplyingRemoteRoomSync) {
+            _hostPlaybackEvents.tryEmit(
+                RoomHostPlaybackEvent.SeekChanged(
+                    positionMs = clamped,
+                    isPlaying = mc.isPlaying || mc.playWhenReady
+                )
             )
         }
         _uiState.value.currentSong?.let { current ->
@@ -1996,6 +2214,131 @@ class PlaybackController @Inject constructor(
 
     fun getEqualizerInfo() = equalizerManager.getInfo()
 
+    // ── Listen Together Room Sync Helpers ──────────────────────────────────────
+
+    fun resolveVideoIdForRoom(song: Song): String? = resolveYtVideoIdAny(song)
+
+    fun getLocalPositionMs(): Long = controller?.currentPosition?.coerceAtLeast(0L) ?: _positionState.value.positionMs
+
+    fun getLocalPlayWhenReady(): Boolean = controller?.playWhenReady == true
+
+    fun isLocalMediaReady(): Boolean = controller?.playbackState == Player.STATE_READY
+
+    fun isControllerConnected(): Boolean = controller != null
+
+    fun getLocalPlaybackState(): Int = controller?.playbackState ?: Player.STATE_IDLE
+
+    fun getLocalMediaItemCount(): Int = controller?.mediaItemCount ?: 0
+
+    fun getLoadedMediaId(): String? = controller?.currentMediaItem?.mediaId
+
+    fun setRoomPlaybackSpeed(speed: Float) {
+        val mc = controller ?: return
+        val clamped = speed.coerceIn(0.85f, 1.15f)
+        runCatching { mc.setPlaybackSpeed(clamped) }
+    }
+
+    fun applySyncSeek(positionMs: Long) {
+        val mc = controller ?: return
+        val wasApplying = isApplyingRemoteRoomSync
+        isApplyingRemoteRoomSync = true
+        try {
+            val clamped = positionMs.coerceAtLeast(0L)
+            mc.seekTo(clamped)
+            val nowElapsed = SystemClock.elapsedRealtime()
+            val dur = _positionState.value.durationMs.takeIf { it > 0L } ?: _uiState.value.durationMs
+            _positionState.value = PlaybackPositionState(clamped, dur, nowElapsed)
+            _uiState.update { it.copy(positionMs = clamped, positionUpdatedAtMs = nowElapsed) }
+        } finally {
+            isApplyingRemoteRoomSync = wasApplying
+        }
+    }
+
+    fun setRoomPlaybackPlaying(playing: Boolean, seekToMs: Long? = null) {
+        val mc = controller ?: return
+        val wasApplying = isApplyingRemoteRoomSync
+        isApplyingRemoteRoomSync = true
+        try {
+            cancelActiveFadeAndRestoreVolume(mc)
+            if (seekToMs != null) {
+                mc.seekTo(seekToMs.coerceAtLeast(0L))
+            }
+            if (playing) {
+                sendManualPauseState(mc, false)
+                if (mc.playbackState == Player.STATE_IDLE && mc.mediaItemCount > 0) mc.prepare()
+                mc.playWhenReady = true
+                mc.play()
+            } else {
+                sendManualPauseState(mc, true)
+                mc.playWhenReady = false
+                mc.pause()
+            }
+            syncFromController(mc)
+        } finally {
+            isApplyingRemoteRoomSync = wasApplying
+        }
+    }
+
+    fun loadTrackForRoom(
+        song: Song,
+        nextSong: Song?,
+        startPosMs: Long,
+        autoPlay: Boolean
+    ) {
+        val mc = controller ?: return
+        val wasApplying = isApplyingRemoteRoomSync
+        isApplyingRemoteRoomSync = true
+        try {
+            val items = buildList {
+                songCache[song.id] = song
+                add(song)
+                if (nextSong != null && nextSong.id != song.id) {
+                    songCache[nextSong.id] = nextSong
+                    add(nextSong)
+                }
+            }
+            val mediaItems = items.mapIndexed { idx, s ->
+                s.toMediaItemWithOrigin(if (idx == 0) QueueOrigin.PRIMARY else QueueOrigin.COLLECTION)
+            }
+            cancelActiveFadeAndRestoreVolume(mc)
+            sendManualPauseState(mc, !autoPlay)
+            if (song.id != lastTransitionSongId) {
+                lastTransitionSongId = song.id
+                transitionNonceCounter++
+            }
+            val nowElapsed = SystemClock.elapsedRealtime()
+            _positionState.value = PlaybackPositionState(startPosMs.coerceAtLeast(0L), song.durationMs, nowElapsed)
+            _uiState.update {
+                it.copy(
+                    currentSong = song,
+                    queue = items,
+                    currentIndex = 0,
+                    isPlaying = autoPlay,
+                    positionMs = startPosMs.coerceAtLeast(0L),
+                    durationMs = song.durationMs,
+                    positionUpdatedAtMs = nowElapsed,
+                    transitionDirection = 1,
+                    transitionNonce = transitionNonceCounter
+                )
+            }
+            mc.setMediaItems(mediaItems, 0, startPosMs.coerceAtLeast(0L))
+            mc.setPlaybackSpeed(1.0f)
+            mc.playWhenReady = autoPlay
+            mc.prepare()
+            if (autoPlay) mc.play() else mc.pause()
+            warmAndPrefetchBuiltInStreams(song, items, 0)
+        } finally {
+            isApplyingRemoteRoomSync = wasApplying
+        }
+    }
+
+    fun warmNextTrackForRoom(videoId: String) {
+        if (videoId.length != 11) return
+        scope.launch(Dispatchers.IO) {
+            runCatching { sourceManager.resolveBuiltInStream(videoId) }
+        }
+    }
+
     private fun Int.toRepeatState(): RepeatModeState = when (this) {
         Player.REPEAT_MODE_ONE -> RepeatModeState.ONE
         Player.REPEAT_MODE_ALL -> RepeatModeState.ALL
@@ -2032,6 +2375,53 @@ internal object PlaybackErrorPolicy {
             checkUri.startsWith("http://") ||
             checkUri.startsWith("https://") ||
             checkUri.startsWith("tdlib://")
+    }
+
+    fun advanceOffsetAndLength(
+        position: Long,
+        length: Long,
+        bytesAlreadyRead: Long
+    ): Pair<Long, Long> {
+        val safeRead = bytesAlreadyRead.coerceAtLeast(0L)
+        val nextPos = position + safeRead
+        val nextLen = if (length == androidx.media3.common.C.LENGTH_UNSET.toLong()) {
+            androidx.media3.common.C.LENGTH_UNSET.toLong()
+        } else {
+            (length - safeRead).coerceAtLeast(0L)
+        }
+        return nextPos to nextLen
+    }
+
+    /**
+     * Computes a resumed [androidx.media3.datasource.DataSpec] starting at [spec.position + bytesAlreadyRead]
+     * so mid-stream retry opens never rewind back to byte 0 and corrupt active demuxer framing.
+     */
+    fun advanceDataSpecForRetry(
+        spec: androidx.media3.datasource.DataSpec,
+        bytesAlreadyRead: Long
+    ): androidx.media3.datasource.DataSpec {
+        val (nextPos, nextLen) = advanceOffsetAndLength(spec.position, spec.length, bytesAlreadyRead)
+        return spec.buildUpon()
+            .setPosition(nextPos)
+            .setLength(nextLen)
+            .build()
+    }
+
+    /**
+     * Allows a single same-song retry right after a user seek gesture so range-seek errors
+     * recover cleanly at the seeked timestamp instead of skipping across the queue.
+     */
+    fun shouldRetrySameSongSeek(
+        isOnline: Boolean,
+        songId: Long,
+        lastSeekSongId: Long,
+        elapsedSinceSeekMs: Long,
+        alreadyRetried: Boolean,
+        isGuestInListenTogether: Boolean
+    ): Boolean {
+        if (!isOnline || isGuestInListenTogether || alreadyRetried) return false
+        if (songId == -1L || songId != lastSeekSongId) return false
+        return elapsedSinceSeekMs in 0L..8_000L
     }
 
     fun decide(

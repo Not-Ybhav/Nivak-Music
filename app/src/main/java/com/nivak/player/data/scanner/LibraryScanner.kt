@@ -6,14 +6,18 @@ import android.net.Uri
 import android.provider.MediaStore
 import com.nivak.player.data.local.dao.SongDao
 import com.nivak.player.data.local.entity.SongEntity
+import com.nivak.player.data.preferences.SettingsDataStore
+import com.nivak.player.domain.model.FolderItem
 import com.nivak.player.domain.model.ScanProgress
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -21,7 +25,8 @@ import javax.inject.Singleton
 class LibraryScanner @Inject constructor(
     @ApplicationContext private val context: Context,
     private val songDao: SongDao,
-    private val metadataParser: AudioMetadataParser
+    private val metadataParser: AudioMetadataParser,
+    private val settingsDataStore: SettingsDataStore
 ) {
     private val _scanProgress = MutableStateFlow(ScanProgress())
     val scanProgress: StateFlow<ScanProgress> = _scanProgress.asStateFlow()
@@ -30,8 +35,80 @@ class LibraryScanner @Inject constructor(
         "mp3", "m4a", "aac", "opus", "ogg", "oga", "wav", "flac", "alac", "aiff", "aif"
     )
 
-    suspend fun scanLibrary(forceFullRescan: Boolean = false): Int = withContext(Dispatchers.IO) {
+    private fun normalizeFolderPath(raw: String): String =
+        raw.trim().replace('\\', '/').trimEnd('/').lowercase(Locale.ROOT)
+
+    private fun isFolderAllowed(folderPath: String, allowedRoots: Set<String>): Boolean {
+        if (allowedRoots.isEmpty()) return false
+        val norm = normalizeFolderPath(folderPath)
+        return allowedRoots.any { root -> norm == root || norm.startsWith("$root/") }
+    }
+
+    /**
+     * Lightweight MediaStore inspection that lists device folders containing audio
+     * without importing any tracks into the app database.
+     */
+    suspend fun discoverDeviceAudioFolders(): List<FolderItem> = withContext(Dispatchers.IO) {
+        val collection: Uri = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+        val projection = arrayOf(
+            MediaStore.Audio.Media.DATA,
+            MediaStore.Audio.Media.SIZE,
+            MediaStore.Audio.Media.DURATION
+        )
+        val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0 OR ${MediaStore.Audio.Media.MIME_TYPE} LIKE 'audio/%'"
+        val counts = LinkedHashMap<String, Pair<String, Int>>()
+        runCatching {
+            context.contentResolver.query(collection, projection, selection, null, null)?.use { c ->
+                val dataCol = c.getColumnIndexOrThrow(MediaStore.Audio.Media.DATA)
+                val sizeCol = c.getColumnIndexOrThrow(MediaStore.Audio.Media.SIZE)
+                val durCol = c.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
+                while (c.moveToNext()) {
+                    val filePath = c.getString(dataCol).orEmpty()
+                    val fileSize = c.getLong(sizeCol)
+                    val durMs = c.getLong(durCol)
+                    if (filePath.isBlank() || fileSize <= 0L || durMs in 1..4999) continue
+                    val ext = filePath.substringAfterLast('.', "").lowercase(Locale.ROOT)
+                    if (ext.isNotEmpty() && ext !in supportedExtensions) continue
+                    val parent = File(filePath).parentFile ?: continue
+                    val path = parent.absolutePath
+                    val prev = counts[path]
+                    counts[path] = (prev?.first ?: parent.name.ifBlank { "Music" }) to ((prev?.second ?: 0) + 1)
+                }
+            }
+        }
+        counts.entries.map { (path, pair) ->
+            FolderItem(
+                path = path,
+                name = pair.first,
+                songCount = pair.second,
+                totalPlays = 0,
+                artworkUri = null
+            )
+        }.sortedByDescending { it.songCount }
+    }
+
+    suspend fun scanLibrary(
+        forceFullRescan: Boolean = false,
+        extraFolders: Set<String> = emptySet()
+    ): Int = withContext(Dispatchers.IO) {
         if (_scanProgress.value.isScanning) return@withContext 0
+
+        val configuredFolders = settingsDataStore.settings.first().localMusicFolders
+        val allowedRoots = (configuredFolders + extraFolders)
+            .map { normalizeFolderPath(it) }
+            .filter { it.isNotBlank() }
+            .toSet()
+
+        // Never sweep the whole device automatically; only scan folders added by the user (or explicit download dir)
+        if (allowedRoots.isEmpty()) {
+            val existingLocal = songDao.getAllSongsOnce().filter { s ->
+                s.id >= 0L && !s.folderPath.contains("/Nivak", ignoreCase = true)
+            }
+            if (configuredFolders.isEmpty() && existingLocal.isNotEmpty()) {
+                existingLocal.forEach { songDao.deleteSongById(it.id) }
+            }
+            return@withContext 0
+        }
 
         _scanProgress.value = ScanProgress(isScanning = true, scanned = 0, total = 0)
         try {
@@ -113,6 +190,15 @@ class LibraryScanner @Inject constructor(
                         ).toString()
                     } else null
 
+                    val folderFile = if (filePath.isNotBlank()) File(filePath).parentFile else null
+                    val folderPath = folderFile?.absolutePath ?: "Unknown"
+                    val folderName = folderFile?.name ?: "Music"
+
+                    if (!isFolderAllowed(folderPath, allowedRoots)) {
+                        _scanProgress.value = ScanProgress(isScanning = true, scanned = count, total = total)
+                        continue
+                    }
+
                     val dateModifiedSec = c.getLong(dateModCol)
                     val existing = existingById[id]
                     discoveredIds.add(id)
@@ -133,10 +219,6 @@ class LibraryScanner @Inject constructor(
                     val rawAlbum = c.getString(albumCol)?.trim()
                         ?.takeIf { it.isNotEmpty() && it != "<unknown>" }
                         ?: "Unknown Album"
-
-                    val folderFile = if (filePath.isNotBlank()) File(filePath).parentFile else null
-                    val folderPath = folderFile?.absolutePath ?: "Unknown"
-                    val folderName = folderFile?.name ?: "Music"
 
                     val extracted = metadataParser.extract(
                         context = context,
@@ -199,15 +281,11 @@ class LibraryScanner @Inject constructor(
                 songDao.upsertSongs(entitiesToUpsert)
             }
 
-            if (discoveredIds.isEmpty()) {
-                songDao.deleteAllSongs()
-            } else if (discoveredIds.size < 999) {
-                songDao.deleteSongsNotIn(discoveredIds)
-            } else {
-                val idSet = discoveredIds.toHashSet()
-                val staleIds = existingById.keys.filter { it !in idSet }
-                staleIds.forEach { songDao.deleteSongById(it) }
-            }
+            val idSet = discoveredIds.toHashSet()
+            val staleIds = existingById.values
+                .filter { it.id >= 0L && it.id !in idSet && !it.folderPath.contains("/Nivak", ignoreCase = true) }
+                .map { it.id }
+            staleIds.forEach { songDao.deleteSongById(it) }
 
             discoveredIds.size
         } finally {

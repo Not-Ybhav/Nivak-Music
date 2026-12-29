@@ -697,6 +697,8 @@ class MusicService : MediaSessionService() {
                 private var activeLazyVideoId: String? = null
                 private var currentDataSpec: androidx.media3.datasource.DataSpec? = null
                 private var currentStreamUrl: String? = null
+                private var bytesReadFromCurrentSpec: Long = 0L
+                private var retryReadCount: Int = 0
                 private val failedStreamUrls = mutableSetOf<String>()
 
                 override fun addTransferListener(transferListener: androidx.media3.datasource.TransferListener) {
@@ -706,6 +708,8 @@ class MusicService : MediaSessionService() {
                 }
 
                 override fun open(dataSpec: androidx.media3.datasource.DataSpec): Long {
+                    bytesReadFromCurrentSpec = 0L
+                    retryReadCount = 0
                     val uri = dataSpec.uri
                     val scheme = uri.scheme
                     if (scheme == "tdlib") {
@@ -804,17 +808,24 @@ class MusicService : MediaSessionService() {
                 override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
                     val src = active ?: return C.RESULT_END_OF_INPUT
                     return try {
-                        src.read(buffer, offset, length)
+                        val read = src.read(buffer, offset, length)
+                        if (read > 0) bytesReadFromCurrentSpec += read
+                        read
                     } catch (e: java.io.IOException) {
                         val vid = activeLazyVideoId
                         val spec = currentDataSpec
-                        val code = extractHttpErrorCode(e)
-                        if (vid != null && spec != null && (code == 403 || code == 410)) {
+                        if (vid != null && spec != null && retryReadCount < 2 && isRetryableOpenFailure(e)) {
+                            retryReadCount++
                             runCatching { src.close() }
                             currentStreamUrl?.let { failedStreamUrls.add(it) }
                             sourceManager.invalidateBuiltInStream(vid)
-                            openResolvedLazy(vid, spec, attempt = 1)
-                            active?.read(buffer, offset, length) ?: C.RESULT_END_OF_INPUT
+                            val resumeSpec = PlaybackErrorPolicy.advanceDataSpecForRetry(spec, bytesReadFromCurrentSpec)
+                            currentDataSpec = resumeSpec
+                            bytesReadFromCurrentSpec = 0L
+                            openResolvedLazy(vid, resumeSpec, attempt = 1)
+                            val retryRead = active?.read(buffer, offset, length) ?: C.RESULT_END_OF_INPUT
+                            if (retryRead > 0) bytesReadFromCurrentSpec += retryRead
+                            retryRead
                         } else {
                             throw e
                         }

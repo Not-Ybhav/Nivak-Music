@@ -249,7 +249,10 @@ class AddonDownloadManager @Inject constructor(
                         )
                     }
                     runCatching {
-                        musicRepository.scanLibrary(forceFullRescan = false)
+                        val downloadParent = if (finalPath.startsWith("/")) {
+                            setOfNotNull(java.io.File(finalPath).parent)
+                        } else emptySet()
+                        musicRepository.scanLibrary(forceFullRescan = false, extraFolders = downloadParent)
                         if (targetPlaylistId != null) {
                             val titleKey = track.title.trim().lowercase()
                             val artistKey = track.artist.trim().lowercase()

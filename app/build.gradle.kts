@@ -8,14 +8,30 @@ plugins {
     alias(libs.plugins.hilt)
 }
 
+val gsRootFile = file("google-services.json")
+val gsHasDebugClient = file("src/debug/google-services.json").exists() ||
+    (gsRootFile.exists() && gsRootFile.readText().contains("\"com.nivak.player.debug\""))
+
+if (gsRootFile.exists() ||
+    file("src/debug/google-services.json").exists() ||
+    file("src/release/google-services.json").exists()
+) {
+    apply(plugin = "com.google.gms.google-services")
+    if (!gsHasDebugClient) {
+        tasks.matching { it.name == "processDebugGoogleServices" }.configureEach {
+            enabled = false
+        }
+    }
+}
+
 val keystorePropsFile = rootProject.file("keystore.properties")
 val keystoreProps = Properties().apply {
     if (keystorePropsFile.exists()) {
         keystorePropsFile.inputStream().use { load(it) }
     }
 }
-val propVersionCode = (project.findProperty("NIVAK_VERSION_CODE") as? String)?.toIntOrNull() ?: 2
-val propVersionName = (project.findProperty("NIVAK_VERSION_NAME") as? String)?.takeIf { it.isNotBlank() } ?: "1.0.1"
+val propVersionCode = (project.findProperty("NIVAK_VERSION_CODE") as? String)?.toIntOrNull() ?: 250
+val propVersionName = (project.findProperty("NIVAK_VERSION_NAME") as? String)?.takeIf { it.isNotBlank() } ?: "2.5.0"
 
 val localProps = Properties().apply {
     val f = rootProject.file("local.properties")
@@ -206,6 +222,12 @@ dependencies {
     // Coroutines
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.coroutines.guava)
+    implementation(libs.kotlinx.coroutines.play.services)
+
+    // Firebase Realtime Database & Anonymous Auth (Listen Together)
+    implementation(platform(libs.firebase.bom))
+    implementation(libs.firebase.auth)
+    implementation(libs.firebase.database)
 
     // Telegram TDLib (on-device MTProto streaming for large FLAC files, no 20 MB Bot API limit)
     implementation("io.github.tdlib-android:core:0.1.6")

@@ -5,6 +5,13 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.nivak.player.data.canvas.SpotifyCanvasAuthUiState
 import com.nivak.player.data.canvas.SpotifyCanvasRepository
+import com.nivak.player.data.listentogether.ListenTogetherManager
+import com.nivak.player.data.listentogether.ListenTogetherRoomTab
+import com.nivak.player.data.listentogether.ListenTogetherUiState
+import com.nivak.player.data.listentogether.ListenTrack
+import com.nivak.player.data.listentogether.RoomMember
+import com.nivak.player.data.listentogether.RoomMessage
+import com.nivak.player.data.listentogether.TrackSuggestion
 import com.nivak.player.data.updates.AnnouncementsUiState
 import com.nivak.player.data.updates.UpdateUiState
 import com.nivak.player.data.updates.UpdatesAndAnnouncementsRepository
@@ -14,8 +21,23 @@ import com.nivak.player.data.repository.MusicRepository
 import com.nivak.player.data.repository.OnlineLibraryStore
 import com.nivak.player.data.repository.PlaylistRepository
 import com.nivak.player.data.repository.PlaylistSyncManager
+import com.nivak.player.data.social.FriendNowPlaying
+import com.nivak.player.data.social.FriendPresenceStatus
+import com.nivak.player.data.social.FriendRequestRecord
+import com.nivak.player.data.social.RoomInviteRecord
+import com.nivak.player.data.social.SocialFriendsTab
+import com.nivak.player.data.social.SocialManager
+import com.nivak.player.data.social.SocialUiState
+import com.nivak.player.data.social.SocialUserProfile
+import com.nivak.player.data.sources.SourceManager
 import com.nivak.player.data.spotify.YtPlaylistPrivacy
+import com.nivak.player.data.stats.ListeningStatsRepository
+import com.nivak.player.data.stats.ListeningStatsSummary
+import com.nivak.player.data.stats.StatsTimeRange
+import com.nivak.player.data.ytmusic.OnlineSearchFilter
+import com.nivak.player.data.ytmusic.YtMusicClient
 import com.nivak.player.data.ytmusic.YtMusicItem
+import com.nivak.player.data.ytmusic.YtMusicItemKind
 import com.nivak.player.domain.model.AppSettings
 import com.nivak.player.domain.model.LyricsData
 import com.nivak.player.domain.model.LyricsSource
@@ -31,12 +53,14 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChangedBy
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 @HiltViewModel
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class MainViewModel @Inject constructor(
     private val settingsDataStore: SettingsDataStore,
     private val musicRepository: MusicRepository,
@@ -46,8 +70,27 @@ class MainViewModel @Inject constructor(
     private val playlistSyncManager: PlaylistSyncManager,
     private val onlineLibraryStore: OnlineLibraryStore,
     spotifyCanvasRepository: SpotifyCanvasRepository,
-    private val updatesRepo: UpdatesAndAnnouncementsRepository
+    private val updatesRepo: UpdatesAndAnnouncementsRepository,
+    private val listenTogetherManager: ListenTogetherManager,
+    private val listeningStatsRepository: ListeningStatsRepository,
+    private val socialManager: SocialManager,
+    private val ytMusicClient: YtMusicClient,
+    private val replayStoryAudioPlayer: com.nivak.player.player.ReplayStoryAudioPlayer
 ) : ViewModel() {
+
+    val listenTogetherState: StateFlow<ListenTogetherUiState> = listenTogetherManager.uiState
+    val socialState: StateFlow<SocialUiState> = socialManager.uiState
+
+    private val _statsTimeRange = MutableStateFlow(StatsTimeRange.LIFETIME)
+    val statsTimeRange: StateFlow<StatsTimeRange> = _statsTimeRange.asStateFlow()
+
+    val listeningStatsSummary: StateFlow<ListeningStatsSummary> = _statsTimeRange
+        .flatMapLatest { range -> listeningStatsRepository.observeSummary(range) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ListeningStatsSummary())
+
+    val allTimeStatsSummary: StateFlow<ListeningStatsSummary> = listeningStatsRepository
+        .observeSummary(StatsTimeRange.LIFETIME)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ListeningStatsSummary())
 
     val spotifyCanvasAuth: StateFlow<SpotifyCanvasAuthUiState> = spotifyCanvasRepository.authUiState
         .stateIn(viewModelScope, SharingStarted.Eagerly, SpotifyCanvasAuthUiState())
@@ -228,7 +271,7 @@ class MainViewModel @Inject constructor(
     fun completeOnboarding(name: String, onTriggerScan: Boolean) {
         viewModelScope.launch {
             settingsDataStore.completeOnboarding(name)
-            if (onTriggerScan) {
+            if (onTriggerScan && settings.value.localMusicFolders.isNotEmpty()) {
                 musicRepository.scanLibrary(forceFullRescan = false)
             }
         }
@@ -236,8 +279,13 @@ class MainViewModel @Inject constructor(
 
     fun triggerLibraryScan(forceFull: Boolean = false) {
         viewModelScope.launch {
+            val selected = settings.value.localMusicFolders
+            if (selected.isEmpty()) {
+                playbackController.showStatusMessage("Add folders in Settings > Local music first")
+                return@launch
+            }
             val found = musicRepository.scanLibrary(forceFull)
-            playbackController.showStatusMessage("Scanned $found tracks")
+            playbackController.showStatusMessage("Scanned $found tracks from ${selected.size} folder${if (selected.size == 1) "" else "s"}")
         }
     }
 
@@ -451,4 +499,200 @@ class MainViewModel @Inject constructor(
 
     fun showMessage(msg: String) = playbackController.showStatusMessage(msg)
     fun clearMessage() = playbackController.clearStatusMessage()
+
+    fun setListenTogetherProfile(displayName: String, avatar: String) {
+        listenTogetherManager.setProfile(displayName, avatar)
+        socialManager.updateSelfProfile(displayName, avatar)
+    }
+    fun createListenTogetherRoom(displayName: String?, avatar: String? = null, roomName: String? = null) =
+        listenTogetherManager.createRoom(displayName, avatar, roomName)
+    fun joinListenTogetherRoom(code: String, displayName: String?, avatar: String? = null) =
+        listenTogetherManager.joinRoom(code, displayName, avatar)
+    fun sendListenTogetherMessage(
+        text: String,
+        mentions: List<RoomMember> = emptyList(),
+        replyTo: RoomMessage? = null
+    ) = listenTogetherManager.sendMessage(text, mentions, replyTo = replyTo)
+    fun selectListenTogetherRoomTab(tab: ListenTogetherRoomTab) =
+        listenTogetherManager.selectRoomTab(tab)
+    fun setListenTogetherScreenVisible(visible: Boolean) =
+        listenTogetherManager.setScreenVisible(visible)
+    suspend fun searchListenTogetherRecommendSongs(query: String): List<ListenTrack> =
+        listenTogetherManager.searchTracksForRecommendation(query)
+    fun suggestTrackDirectlyToRoom(track: ListenTrack, note: String = "") =
+        listenTogetherManager.suggestTrackDirectly(track, noteText = note)
+    fun acceptListenTogetherChatTrack(track: ListenTrack, playNow: Boolean) =
+        listenTogetherManager.acceptChatTrack(track, playNow)
+    fun rejoinListenTogetherRoom() = listenTogetherManager.tryReconnectSavedRoom()
+    fun cancelListenTogetherApprovalWait() = listenTogetherManager.cancelWaitingApproval()
+    fun leaveListenTogetherRoom() = listenTogetherManager.leaveRoom()
+    fun toggleListenTogetherSyncStart(enabled: Boolean) = listenTogetherManager.toggleSyncStart(enabled)
+    fun toggleListenTogetherRequireApproval(enabled: Boolean) = listenTogetherManager.toggleRequireApproval(enabled)
+    fun startListenTogetherWithoutWaiting() = listenTogetherManager.startWithoutWaitingMembers()
+    fun approveListenTogetherJoinRequest(uid: String) = listenTogetherManager.approveJoinRequest(uid)
+    fun rejectListenTogetherJoinRequest(uid: String) = listenTogetherManager.rejectJoinRequest(uid)
+    fun kickListenTogetherMember(uid: String) = listenTogetherManager.kickMember(uid)
+    fun blockListenTogetherMember(uid: String) = listenTogetherManager.blockMember(uid)
+    fun transferListenTogetherHost(uid: String) = listenTogetherManager.transferHost(uid)
+    fun acceptListenTogetherSuggestion(sug: TrackSuggestion, playNow: Boolean) =
+        listenTogetherManager.acceptSuggestion(sug, playNow)
+    fun declineListenTogetherSuggestion(id: String) = listenTogetherManager.declineSuggestion(id)
+    fun toggleListenTogetherGuestLocalPause() = listenTogetherManager.toggleGuestLocalPause()
+    fun resyncListenTogetherGuest() = listenTogetherManager.resyncGuestNow()
+    fun setListenTogetherBluetoothOffsetMs(offsetMs: Int) = listenTogetherManager.setBluetoothOffsetMs(offsetMs)
+    fun clearListenTogetherMessage() = listenTogetherManager.clearBannerAndError()
+    fun suggestSongToListenTogether(song: Song, explicitVideoId: String? = null) =
+        listenTogetherManager.suggestSong(song, explicitVideoId)
+    fun inviteFriendToListenTogetherRoom(friend: SocialUserProfile) =
+        listenTogetherManager.inviteFriendToRoom(friend)
+    fun joinListenTogetherFromInvite(invite: RoomInviteRecord) =
+        listenTogetherManager.joinFromInvite(invite)
+    fun dismissListenTogetherInvite(inviteId: String) =
+        socialManager.clearRoomInvite(inviteId)
+
+    // ── Listening Stats & Replay ───────────────────────────────────────────────
+    private var pausedMainForReplayStory = false
+
+    fun setStatsTimeRange(range: StatsTimeRange) {
+        _statsTimeRange.value = range
+    }
+
+    fun onReplayStoryOpened() {
+        pausedMainForReplayStory = playbackController.pauseForOverlay()
+    }
+
+    fun playReplayStoryTrack(
+        current: com.nivak.player.data.stats.TopStatSong?,
+        preloadNext: com.nivak.player.data.stats.TopStatSong?
+    ) {
+        replayStoryAudioPlayer.playSlideTrack(current, preloadNext)
+    }
+
+    fun setReplayStoryPaused(paused: Boolean) {
+        replayStoryAudioPlayer.setPaused(paused)
+    }
+
+    fun setReplayStoryMuted(muted: Boolean) {
+        replayStoryAudioPlayer.setMuted(muted)
+    }
+
+    fun onReplayStoryClosed() {
+        replayStoryAudioPlayer.stopAndRelease()
+        if (pausedMainForReplayStory) {
+            pausedMainForReplayStory = false
+            playbackController.resumeAfterOverlay()
+        }
+    }
+
+    suspend fun saveReplayImageToGallery(summary: ListeningStatsSummary, accentColorInt: Int): Result<Uri> =
+        listeningStatsRepository.saveReplayCardToGallery(summary, accentColorInt)
+
+    suspend fun renderReplayShareUri(summary: ListeningStatsSummary, accentColorInt: Int): Result<Uri> =
+        listeningStatsRepository.renderReplayShareUri(summary, accentColorInt)
+
+    // ── Friends & Social Presence ──────────────────────────────────────────────
+    fun searchFriendById(rawId: String) = socialManager.searchUserByFriendId(rawId)
+    fun clearFriendSearch() = socialManager.clearSearch()
+    fun sendFriendRequest(targetId: String, targetUser: SocialUserProfile? = null) =
+        socialManager.sendFriendRequest(targetId, targetUser)
+    fun selectFriendsTab(tab: SocialFriendsTab) = socialManager.selectFriendsTab(tab)
+    fun acceptFriendRequest(request: FriendRequestRecord) = socialManager.acceptFriendRequest(request)
+    fun declineFriendRequest(fromId: String) = socialManager.declineFriendRequest(fromId)
+    fun cancelOutgoingFriendRequest(targetId: String) = socialManager.cancelOutgoingFriendRequest(targetId)
+    suspend fun lookupChatSenderProfile(
+        friendId: String,
+        ownerUid: String,
+        fallbackName: String,
+        fallbackAvatar: String
+    ): SocialUserProfile? = socialManager.lookupProfileByFriendIdOrUid(friendId, ownerUid, fallbackName, fallbackAvatar)
+    fun removeFriend(friendId: String) = socialManager.removeFriend(friendId)
+    fun setSocialStatusMode(status: FriendPresenceStatus) = socialManager.setStatusMode(status)
+    fun updateSocialProfile(displayName: String, avatar: String) {
+        socialManager.updateSelfProfile(displayName, avatar)
+        listenTogetherManager.setProfile(displayName, avatar)
+    }
+    fun clearSocialBanner() = socialManager.clearBannerAndError()
+
+    fun playFriendTrack(np: FriendNowPlaying) {
+        if (np.videoId.length == 11) {
+            val ytItem = YtMusicItem(
+                id = np.videoId,
+                title = np.title,
+                subtitle = np.artist,
+                artist = np.artist,
+                album = np.album,
+                artworkUrl = np.artworkUrl,
+                kind = YtMusicItemKind.SONG
+            )
+            val id = -(kotlin.math.abs(("yt:${np.videoId}").hashCode().toLong()).coerceAtLeast(1000L))
+            val song = Song(
+                id = id,
+                title = np.title,
+                artist = np.artist.ifBlank { "Unknown Artist" },
+                album = np.album.ifBlank { "YouTube Music" },
+                albumArtist = np.artist,
+                albumId = id,
+                genre = "",
+                year = 0,
+                trackNumber = 0,
+                durationMs = 0L,
+                contentUri = SourceManager.lazyStreamUri(np.videoId),
+                artworkUri = np.artworkUrl,
+                filePath = "ytmusic://${np.videoId}",
+                folderPath = "ytmusic://${np.videoId}",
+                folderName = "Friends",
+                fileSizeBytes = 0L,
+                dateAddedSec = System.currentTimeMillis() / 1000L,
+                codec = "OPUS",
+                bitrateKbps = 128,
+                sampleRateHz = 48000,
+                bitDepth = 16,
+                isLossless = false
+            )
+            playbackController.playOnlineSongWithRadio(song, ytItem)
+            return
+        }
+        viewModelScope.launch {
+            val resp = runCatching {
+                ytMusicClient.search("${np.title} ${np.artist}", filter = OnlineSearchFilter.SONGS, hideVideoSongs = true)
+            }.getOrNull()
+            val hit = resp?.topResult?.takeIf { it.id.length == 11 }
+                ?: resp?.songs?.firstOrNull { it.id.length == 11 }
+            if (hit != null) {
+                val id = -(kotlin.math.abs(("yt:${hit.id}").hashCode().toLong()).coerceAtLeast(1000L))
+                val song = Song(
+                    id = id,
+                    title = hit.title,
+                    artist = hit.artist.ifBlank { np.artist },
+                    album = hit.album.ifBlank { np.album },
+                    albumArtist = hit.artist.ifBlank { np.artist },
+                    albumId = id,
+                    genre = "",
+                    year = 0,
+                    trackNumber = 0,
+                    durationMs = hit.durationSec * 1000L,
+                    contentUri = hit.artworkUrl?.let { SourceManager.lazyStreamUri(hit.id) } ?: SourceManager.lazyStreamUri(hit.id),
+                    artworkUri = hit.artworkUrl ?: np.artworkUrl,
+                    filePath = "ytmusic://${hit.id}",
+                    folderPath = "ytmusic://${hit.id}",
+                    folderName = "Friends",
+                    fileSizeBytes = 0L,
+                    dateAddedSec = System.currentTimeMillis() / 1000L,
+                    codec = "OPUS",
+                    bitrateKbps = 128,
+                    sampleRateHz = 48000,
+                    bitDepth = 16,
+                    isLossless = false
+                )
+                playbackController.playOnlineSongWithRadio(song, hit)
+            } else {
+                playbackController.showStatusMessage("Could not find stream for \"${np.title}\"")
+            }
+        }
+    }
+
+    override fun onCleared() {
+        replayStoryAudioPlayer.stopAndRelease()
+        super.onCleared()
+    }
 }

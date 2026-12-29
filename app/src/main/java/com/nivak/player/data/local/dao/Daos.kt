@@ -6,6 +6,7 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Transaction
 import androidx.room.Update
+import com.nivak.player.data.local.entity.ListeningStatsEntity
 import com.nivak.player.data.local.entity.PlayHistoryEntity
 import com.nivak.player.data.local.entity.PlaylistEntity
 import com.nivak.player.data.local.entity.PlaylistSongCrossRef
@@ -207,4 +208,25 @@ interface SearchDao {
 
     @Query("DELETE FROM recent_searches")
     suspend fun clearAllRecentSearches()
+}
+
+@Dao
+interface ListeningStatsDao {
+    @Insert
+    suspend fun insert(entry: ListeningStatsEntity)
+
+    @Insert
+    suspend fun insertAll(entries: List<ListeningStatsEntity>)
+
+    @Query("SELECT * FROM listening_stats_log ORDER BY playedAtMs DESC")
+    fun observeAll(): Flow<List<ListeningStatsEntity>>
+
+    @Query("SELECT * FROM listening_stats_log ORDER BY playedAtMs DESC")
+    suspend fun getAllOnce(): List<ListeningStatsEntity>
+
+    @Query("SELECT MIN(playedAtMs) FROM listening_stats_log")
+    suspend fun getEarliestPlayedAtMs(): Long?
+
+    @Query("SELECT COUNT(*) FROM listening_stats_log WHERE trackKey = :trackKey AND playedAtMs = :playedAtMs")
+    suspend fun countExactMatch(trackKey: String, playedAtMs: Long): Int
 }

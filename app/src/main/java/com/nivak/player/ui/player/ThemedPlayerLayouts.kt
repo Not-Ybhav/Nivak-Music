@@ -743,6 +743,19 @@ internal fun SupernovaPlayerLayout(
                     )
                 }
             }
+            ListenTogetherIconBadgeButton(
+                isInRoom = settings.isInListenTogetherRoom,
+                hasUnreadTag = settings.hasListenTogetherUnreadTag,
+                tint = Color.White.copy(alpha = 0.86f),
+                accentTint = NivakThemeTokens.colors.accent,
+                buttonSize = 30.dp,
+                iconSize = 20.dp,
+                onClick = {
+                    haptics.click()
+                    actions.onOpenListenTogether()
+                }
+            )
+            Spacer(modifier = Modifier.width(8.dp))
             Box(
                 modifier = Modifier
                     .size(30.dp)
@@ -2641,6 +2654,19 @@ internal fun CassettePlayerLayout(
                     )
                 }
             }
+            Spacer(modifier = Modifier.width(8.dp))
+            ListenTogetherIconBadgeButton(
+                isInRoom = settings.isInListenTogetherRoom,
+                hasUnreadTag = settings.hasListenTogetherUnreadTag,
+                tint = inkPrimary.copy(alpha = 0.82f),
+                accentTint = NivakThemeTokens.colors.accent,
+                buttonSize = 30.dp,
+                iconSize = 20.dp,
+                onClick = {
+                    haptics.click()
+                    actions.onOpenListenTogether()
+                }
+            )
             Spacer(modifier = Modifier.width(8.dp))
             Box(
                 modifier = Modifier

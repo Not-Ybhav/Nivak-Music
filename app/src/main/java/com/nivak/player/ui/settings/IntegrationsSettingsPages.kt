@@ -242,19 +242,13 @@ internal fun IntegrationsHubPage(
             IntegrationSectionLabel("RICH PRESENCE")
         }
         item {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(tokens.surfaceElevated)
-                    .border(0.75.dp, tokens.divider, RoundedCornerShape(18.dp))
-            ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .pressableScale(pressedScale = 0.98f)
                         .clickable(onClick = onOpenDiscord)
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                        .padding(horizontal = 2.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Box(
@@ -311,19 +305,13 @@ internal fun IntegrationsHubPage(
             IntegrationSectionLabel("SCROBBLING")
         }
         item {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(tokens.surfaceElevated)
-                    .border(0.75.dp, tokens.divider, RoundedCornerShape(18.dp))
-            ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .pressableScale(pressedScale = 0.98f)
                         .clickable(onClick = onOpenLastfm)
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                        .padding(horizontal = 2.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Box(
@@ -407,13 +395,7 @@ internal fun LastFmSettingsPage(
         item { IntegrationsPageHeader(title = "Last.fm", onBack = onBack) }
 
         item {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(tokens.surfaceElevated)
-                    .border(0.75.dp, tokens.divider, RoundedCornerShape(18.dp))
-            ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -426,7 +408,7 @@ internal fun LastFmSettingsPage(
                                 showApiKeyDialog = true
                             }
                         }
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                        .padding(horizontal = 2.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Box(
@@ -479,13 +461,7 @@ internal fun LastFmSettingsPage(
         if (true) {
             item { IntegrationSectionLabel("SCROBBLING") }
             item {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(tokens.surfaceElevated)
-                        .border(0.75.dp, tokens.divider, RoundedCornerShape(18.dp))
-                ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
                     IntegrationSwitchRow(
                         icon = Icons.Rounded.GraphicEq,
                         title = "Scrobble tracks",
@@ -493,7 +469,6 @@ internal fun LastFmSettingsPage(
                         checked = settings.lastfmScrobbleEnabled,
                         onCheckedChange = actions.onSetLastfmScrobbleEnabled
                     )
-                    HorizontalDivider(color = tokens.divider)
                     IntegrationSwitchRow(
                         icon = Icons.Rounded.GraphicEq,
                         title = "Primary artist only",
@@ -501,7 +476,6 @@ internal fun LastFmSettingsPage(
                         checked = settings.lastfmPrimaryArtistOnly,
                         onCheckedChange = actions.onSetLastfmPrimaryArtistOnly
                     )
-                    HorizontalDivider(color = tokens.divider)
                     IntegrationSwitchRow(
                         icon = Icons.Rounded.GraphicEq,
                         title = "Now playing",
@@ -517,9 +491,6 @@ internal fun LastFmSettingsPage(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(tokens.surfaceElevated)
-                        .border(0.75.dp, tokens.divider, RoundedCornerShape(18.dp))
                         .padding(vertical = 6.dp)
                 ) {
                     IntegrationSliderRow(
@@ -531,7 +502,6 @@ internal fun LastFmSettingsPage(
                         steps = 20,
                         onValueChange = { actions.onSetScrobbleMinDurationSec(it.roundToInt()) }
                     )
-                    HorizontalDivider(color = tokens.divider)
                     IntegrationSliderRow(
                         title = "Scrobble delay",
                         subtitle = "Percentage of track played before scrobbling",
@@ -541,7 +511,6 @@ internal fun LastFmSettingsPage(
                         steps = 8,
                         onValueChange = actions.onSetScrobbleDelayPercent
                     )
-                    HorizontalDivider(color = tokens.divider)
                     IntegrationSliderRow(
                         title = "Max delay",
                         subtitle = "Maximum seconds before a long track scrobbles",
@@ -753,20 +722,17 @@ internal fun DiscordSettingsPage(
     ) {
         item { IntegrationsPageHeader(title = "Discord", onBack = onBack) }
 
-        // 1. Account Card
+        // 1. Account Row
         item {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(tokens.surfaceElevated)
-                    .border(0.75.dp, tokens.divider, RoundedCornerShape(18.dp))
                     .pressableScale(pressedScale = 0.98f)
                     .clickable {
                         actions.onClearDiscordError()
                         showWebLogin = true
                     }
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                    .padding(horizontal = 2.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 if (hasAccount && settings.discordAvatarUrl.isNotBlank()) {
@@ -827,16 +793,13 @@ internal fun DiscordSettingsPage(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(tokens.surfaceElevated)
-                    .border(0.75.dp, tokens.divider, RoundedCornerShape(18.dp))
                     .pressableScale(pressedScale = 0.98f)
                     .clickable {
                         actions.onClearDiscordError()
                         tokenInput = ""
                         showTokenDialog = true
                     }
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                    .padding(horizontal = 2.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(
@@ -875,13 +838,7 @@ internal fun DiscordSettingsPage(
         // 3. RICH PRESENCE toggles
         item { IntegrationSectionLabel("RICH PRESENCE") }
         item {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(tokens.surfaceElevated)
-                    .border(0.75.dp, tokens.divider, RoundedCornerShape(18.dp))
-            ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
                 IntegrationSwitchRow(
                     icon = DiscordMarkIcon,
                     title = "Show what I am playing",
@@ -890,7 +847,6 @@ internal fun DiscordSettingsPage(
                     enabled = hasAccount,
                     onCheckedChange = actions.onSetDiscordRpcEnabled
                 )
-                HorizontalDivider(color = tokens.divider)
                 IntegrationSwitchRow(
                     icon = Icons.Rounded.Label,
                     title = "Lead with the song",
@@ -898,7 +854,6 @@ internal fun DiscordSettingsPage(
                     checked = settings.discordUseDetails,
                     onCheckedChange = actions.onSetDiscordUseDetails
                 )
-                HorizontalDivider(color = tokens.divider)
                 IntegrationSwitchRow(
                     icon = Icons.Rounded.GraphicEq,
                     title = "Show audio quality",
@@ -906,7 +861,6 @@ internal fun DiscordSettingsPage(
                     checked = settings.discordShowAudioQuality,
                     onCheckedChange = actions.onSetDiscordShowAudioQuality
                 )
-                HorizontalDivider(color = tokens.divider)
                 IntegrationSwitchRow(
                     icon = Icons.Rounded.Tune,
                     title = "Customize the card",
@@ -932,27 +886,19 @@ internal fun DiscordSettingsPage(
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     IntegrationSectionLabel("PRESENCE")
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(tokens.surfaceElevated)
-                            .border(0.75.dp, tokens.divider, RoundedCornerShape(18.dp))
-                    ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
                         IntegrationValueRow(
                             icon = Icons.Rounded.RadioButtonChecked,
                             title = "Status",
                             value = activeStatus.label,
                             onClick = { showStatusPicker = true }
                         )
-                        HorizontalDivider(color = tokens.divider)
                         IntegrationValueRow(
                             icon = Icons.Rounded.Tune,
                             title = "Activity",
                             value = activeType.label,
                             onClick = { showActivityPicker = true }
                         )
-                        HorizontalDivider(color = tokens.divider)
                         IntegrationValueRow(
                             icon = Icons.Rounded.Label,
                             title = "Name",
@@ -963,13 +909,7 @@ internal fun DiscordSettingsPage(
                     }
 
                     IntegrationSectionLabel("BUTTONS")
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(tokens.surfaceElevated)
-                            .border(0.75.dp, tokens.divider, RoundedCornerShape(18.dp))
-                    ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
                         IntegrationSwitchNavRow(
                             icon = Icons.Rounded.TouchApp,
                             title = "First button",
@@ -978,7 +918,6 @@ internal fun DiscordSettingsPage(
                             onCheckedChange = actions.onSetDiscordButton1Visible,
                             onRowClick = { showButton1Editor = true }
                         )
-                        HorizontalDivider(color = tokens.divider)
                         IntegrationSwitchNavRow(
                             icon = Icons.Rounded.TouchApp,
                             title = "Second button",
@@ -1705,13 +1644,11 @@ private fun IntegrationsPageHeader(title: String, onBack: () -> Unit) {
 
 @Composable
 private fun IntegrationSectionLabel(title: String) {
-    val tokens = NivakThemeTokens.colors
-    Text(
-        text = title,
-        style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.8.sp),
-        fontWeight = FontWeight.Bold,
-        color = tokens.textMuted,
-        modifier = Modifier.padding(start = 4.dp, top = 6.dp)
+    PreferenceGroupHeading(
+        title = title.lowercase().split(' ')
+            .joinToString(" ") { w -> w.replaceFirstChar { it.uppercase() } },
+        showTopDivider = false,
+        addTopSpacing = true
     )
 }
 
@@ -1730,7 +1667,7 @@ private fun IntegrationSwitchRow(
             .fillMaxWidth()
             .alpha(if (enabled) 1f else 0.48f)
             .clickable(enabled = enabled) { onCheckedChange(!checked) }
-            .padding(horizontal = 16.dp, vertical = 13.dp),
+            .padding(horizontal = 2.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Icon(icon, null, tint = tokens.textSecondary, modifier = Modifier.size(20.dp))
@@ -1762,7 +1699,7 @@ private fun IntegrationValueRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
+            .padding(horizontal = 2.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Icon(icon, null, tint = tokens.textSecondary, modifier = Modifier.size(20.dp))

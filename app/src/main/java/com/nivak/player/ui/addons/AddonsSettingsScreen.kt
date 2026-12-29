@@ -227,27 +227,16 @@ fun AddonsSettingsScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .obsidianGlass(
-                            RoundedCornerShape(20.dp),
-                            tintColor = tokens.surfaceElevated,
-                            alpha = if (tokens.isDark) 0.72f else 0.92f,
-                            borderAlpha = 0.14f
-                        )
                         .clickable { onToggleDefaultToAddonSearch(!defaultToAddonSearch) }
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                        .padding(horizontal = 2.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "Default to Addon Search",
                             style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
+                            fontWeight = FontWeight.SemiBold,
                             color = tokens.textPrimary
-                        )
-                        Text(
-                            text = "Open Search directly in Addons mode to stream & download Hi-Res tracks",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = tokens.textMuted
                         )
                     }
                     Spacer(modifier = Modifier.width(12.dp))
@@ -265,33 +254,18 @@ fun AddonsSettingsScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .alpha(if (hasAddons) 1f else 0.45f)
-                        .obsidianGlass(
-                            RoundedCornerShape(20.dp),
-                            tintColor = tokens.surfaceElevated,
-                            alpha = if (tokens.isDark) 0.72f else 0.92f,
-                            borderAlpha = 0.14f
-                        )
                         .clickable(enabled = hasAddons) {
                             onToggleDirectStreamFromAddons(!directStreamFromAddons)
                         }
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                        .padding(horizontal = 2.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "Direct stream from addons",
                             style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
+                            fontWeight = FontWeight.SemiBold,
                             color = tokens.textPrimary
-                        )
-                        Text(
-                            text = if (hasAddons) {
-                                "Prioritize loading Hi-Res audio from addons first instead of starting with YouTube Music standard quality"
-                            } else {
-                                "Add an addon below to enable direct Hi-Res streaming"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = tokens.textMuted
                         )
                     }
                     Spacer(modifier = Modifier.width(12.dp))
@@ -303,18 +277,17 @@ fun AddonsSettingsScreen(
                 }
             }
 
-            // ── Optional Google / YouTube Music Account Card ──
+            // ── Optional Google / YouTube Music Account ──
             item(key = "yt_account_card") {
+                com.nivak.player.ui.settings.PreferenceGroupHeading(
+                    "YouTube Music Account",
+                    showTopDivider = false,
+                    addTopSpacing = true
+                )
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .obsidianGlass(
-                            RoundedCornerShape(20.dp),
-                            tintColor = tokens.surfaceElevated,
-                            alpha = if (tokens.isDark) 0.72f else 0.92f,
-                            borderAlpha = 0.14f
-                        )
-                        .padding(14.dp),
+                        .padding(vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -382,13 +355,12 @@ fun AddonsSettingsScreen(
                 }
             }
 
-            // ── Ordered Sources List (BitChord Screenshot Layout) ──
+            // ── Ordered Sources List ──
             item(key = "sources_header") {
-                Text(
-                    text = "SOURCES, TRIED IN THIS ORDER",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = tokens.textMuted,
-                    modifier = Modifier.padding(start = 4.dp, top = 4.dp)
+                com.nivak.player.ui.settings.PreferenceGroupHeading(
+                    "Sources, tried in this order",
+                    showTopDivider = false,
+                    addTopSpacing = true
                 )
             }
 
@@ -396,13 +368,7 @@ fun AddonsSettingsScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .obsidianGlass(
-                            RoundedCornerShape(22.dp),
-                            tintColor = tokens.surfaceElevated,
-                            alpha = if (tokens.isDark) 0.72f else 0.94f,
-                            borderAlpha = 0.14f
-                        )
-                        .padding(vertical = 4.dp)
+                        .padding(vertical = 2.dp)
                 ) {
                     addons.forEachIndexed { index, addon ->
                         SourceAddonRow(
@@ -417,10 +383,6 @@ fun AddonsSettingsScreen(
                                 onClearConnectionTest()
                                 editingAddon = addon
                             }
-                        )
-                        HorizontalDivider(
-                            color = tokens.divider,
-                            modifier = Modifier.padding(horizontal = 16.dp)
                         )
                     }
 
@@ -467,10 +429,6 @@ fun AddonsSettingsScreen(
                             enabled = false
                         )
                     }
-                    HorizontalDivider(
-                        color = tokens.divider,
-                        modifier = Modifier.padding(horizontal = 16.dp)
-                    )
 
                     // Bottom "+ Add an addon" row matching screenshot
                     Row(
@@ -518,24 +476,17 @@ fun AddonsSettingsScreen(
 
             // ── Source Matching Slider (Track Length Tolerance) ──
             item(key = "matching_hdr") {
-                Text(
-                    text = "SOURCE MATCHING",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = tokens.textMuted,
-                    modifier = Modifier.padding(start = 4.dp, top = 6.dp)
+                com.nivak.player.ui.settings.PreferenceGroupHeading(
+                    "Source matching",
+                    showTopDivider = false,
+                    addTopSpacing = true
                 )
             }
             item(key = "matching_card") {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .obsidianGlass(
-                            RoundedCornerShape(20.dp),
-                            tintColor = tokens.surfaceElevated,
-                            alpha = if (tokens.isDark) 0.72f else 0.92f,
-                            borderAlpha = 0.14f
-                        )
-                        .padding(16.dp),
+                        .padding(horizontal = 2.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -587,16 +538,15 @@ fun AddonsSettingsScreen(
 
             // ── Download Folder (SAF Custom Path) ──
             item(key = "download_folder") {
+                com.nivak.player.ui.settings.PreferenceGroupHeading(
+                    "Download folder",
+                    showTopDivider = false,
+                    addTopSpacing = true
+                )
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .obsidianGlass(
-                            RoundedCornerShape(20.dp),
-                            tintColor = tokens.surfaceElevated,
-                            alpha = if (tokens.isDark) 0.72f else 0.92f,
-                            borderAlpha = 0.14f
-                        )
-                        .padding(14.dp),
+                        .padding(horizontal = 2.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {

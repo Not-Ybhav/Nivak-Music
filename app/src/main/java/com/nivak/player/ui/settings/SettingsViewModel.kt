@@ -159,8 +159,23 @@ class SettingsViewModel @Inject constructor(
     val settings: StateFlow<AppSettings> = settingsDataStore.settings
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppSettings())
 
-    val folders: StateFlow<List<FolderItem>> = musicRepository.allFolders
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    private val _discoveredFolders = MutableStateFlow<List<FolderItem>>(emptyList())
+
+    val folders: StateFlow<List<FolderItem>> = combine(
+        musicRepository.allFolders,
+        _discoveredFolders
+    ) { scanned, discovered ->
+        val merged = LinkedHashMap<String, FolderItem>()
+        scanned.forEach { merged[it.path] = it }
+        discovered.forEach { merged.putIfAbsent(it.path, it) }
+        merged.values.sortedByDescending { it.songCount }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    fun refreshDeviceAudioFolders() {
+        viewModelScope.launch {
+            _discoveredFolders.value = musicRepository.discoverDeviceAudioFolders()
+        }
+    }
 
     val scanProgress: StateFlow<ScanProgress> = musicRepository.scanProgress
 
@@ -219,6 +234,12 @@ class SettingsViewModel @Inject constructor(
 
     fun rescanLibrary() {
         viewModelScope.launch {
+            val selected = settings.value.localMusicFolders
+            if (selected.isEmpty()) {
+                playbackController.showStatusMessage("Add folders in Settings > Local music first")
+                refreshDeviceAudioFolders()
+                return@launch
+            }
             val count = musicRepository.scanLibrary(forceFullRescan = true)
             playbackController.showStatusMessage("Library refreshed • $count tracks")
         }
@@ -794,11 +815,24 @@ class SettingsViewModel @Inject constructor(
     }
 
     fun toggleLocalMusicFolder(path: String) {
-        viewModelScope.launch { settingsDataStore.toggleLocalMusicFolder(path) }
+        viewModelScope.launch {
+            settingsDataStore.toggleLocalMusicFolder(path)
+            val count = musicRepository.scanLibrary(forceFullRescan = false)
+            val selected = settings.value.localMusicFolders.size
+            if (selected == 0) {
+                playbackController.showStatusMessage("Local folder cleared")
+            } else {
+                playbackController.showStatusMessage("Synced $count tracks from selected folders")
+            }
+        }
     }
 
     fun clearLocalMusicFolders() {
-        viewModelScope.launch { settingsDataStore.setLocalMusicFolders(emptySet()) }
+        viewModelScope.launch {
+            settingsDataStore.setLocalMusicFolders(emptySet())
+            musicRepository.scanLibrary(forceFullRescan = false)
+            playbackController.showStatusMessage("Cleared selected local folders")
+        }
     }
 
     fun setFilterNonMusicAudio(enabled: Boolean) {
@@ -1119,16 +1153,28 @@ class SettingsViewModel @Inject constructor(
             _backupRestoreState.value = BackupRestoreUiState(isBusy = true, statusMessage = "Restoring selected data…")
             backupAndRestoreRepository.restoreFromUri(uri, selectedCategories).fold(
                 onSuccess = { sum ->
-                    val summaryMsg = "Restored ${sum.restoredPlaylistsCount} playlists, " +
-                        "${sum.restoredLikedCount} liked songs, " +
-                        "${sum.restoredSettingsCount} settings & " +
-                        "${sum.restoredAddonsCount} addons."
+                    val summaryMsg = buildString {
+                        append("Restored ${sum.restoredPlaylistsCount} playlists, ")
+                        append("${sum.restoredLikedCount} liked songs, ")
+                        append("${sum.restoredSettingsCount} settings & ")
+                        append("${sum.restoredAddonsCount} addons")
+                        if (sum.restoredStatsCount > 0) {
+                            append(", plus ${sum.restoredStatsCount} listening logs")
+                        }
+                        append(".")
+                        if (!sum.statsBlockedReason.isNullOrBlank()) {
+                            append("\n")
+                            append(sum.statsBlockedReason)
+                        }
+                    }
                     _backupRestoreState.value = BackupRestoreUiState(
                         isBusy = false,
-                        isError = false,
+                        isError = !sum.statsBlockedReason.isNullOrBlank() && sum.totalRestored == 0,
                         statusMessage = summaryMsg
                     )
-                    playbackController.showStatusMessage("Backup restored")
+                    playbackController.showStatusMessage(
+                        if (!sum.statsBlockedReason.isNullOrBlank()) "Restored (stats blocked: ID mismatch)" else "Backup restored"
+                    )
                 },
                 onFailure = { err ->
                     _backupRestoreState.value = BackupRestoreUiState(

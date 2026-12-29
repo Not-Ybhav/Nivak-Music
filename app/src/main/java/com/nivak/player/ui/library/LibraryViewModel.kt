@@ -1590,6 +1590,10 @@ class LibraryViewModel @Inject constructor(
 
     fun rescanLibrary() {
         viewModelScope.launch {
+            val selected = settingsDataStore.settings.first().localMusicFolders
+            if (selected.isEmpty()) {
+                return@launch
+            }
             musicRepository.scanLibrary(forceFullRescan = false)
         }
     }

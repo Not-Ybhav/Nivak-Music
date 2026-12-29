@@ -189,6 +189,11 @@ fun NivakApp(
     val spotifyCanvasAuth by mainViewModel.spotifyCanvasAuth.collectAsState()
     val updateUiState by mainViewModel.updateUiState.collectAsState()
     val announcementsUiState by mainViewModel.announcementsUiState.collectAsState()
+    val listenTogetherState by mainViewModel.listenTogetherState.collectAsState()
+    val socialState by mainViewModel.socialState.collectAsState()
+    val statsTimeRange by mainViewModel.statsTimeRange.collectAsState()
+    val listeningStatsSummary by mainViewModel.listeningStatsSummary.collectAsState()
+    val allTimeStatsSummary by mainViewModel.allTimeStatsSummary.collectAsState()
     val playbackState by mainViewModel.playbackState.collectAsState()
     val playlists by mainViewModel.playlists.collectAsState()
     val scanProgress by mainViewModel.scanProgress.collectAsState()
@@ -260,8 +265,9 @@ fun NivakApp(
 
         if (!settings.onboardingCompleted) {
             OnboardingScreen(
-                onFinished = { name, audioGranted ->
-                    mainViewModel.completeOnboarding(name, onTriggerScan = audioGranted)
+                onFinished = { name, _ ->
+                    // Never auto-scan the whole device on install; users add folders in Settings > Local music
+                    mainViewModel.completeOnboarding(name, onTriggerScan = false)
                 }
             )
             return@NivakTheme
@@ -392,6 +398,17 @@ fun NivakApp(
             }
         }
 
+        var initialSettingsDest by remember {
+            mutableStateOf(com.nivak.player.ui.settings.SettingsDestination.MAIN)
+        }
+        var settingsDestNonce by remember { mutableStateOf(0) }
+        val openSettingsDestination: (com.nivak.player.ui.settings.SettingsDestination) -> Unit = { dest ->
+            initialSettingsDest = dest
+            settingsDestNonce++
+            navController.navigate("settings") {
+                launchSingleTop = true
+            }
+        }
         LaunchedEffect(openAnnouncementsNonce) {
             if (openAnnouncementsNonce > 0 && currentRoute != "settings") {
                 navController.navigate("settings") {
@@ -615,7 +632,16 @@ fun NivakApp(
                                             onPlayYtItem = addonViewModel::playYtMusicItem,
                                             onYtSongLongPress = addonViewModel::openYtSongMenu,
                                             onOpenYtMood = addonViewModel::openYtMood,
-                                            unreadBadgeCount = announcementsUiState.unreadCount + if (updateUiState.isUpdateAvailable) 1 else 0
+                                            unreadBadgeCount = announcementsUiState.unreadCount + if (updateUiState.isUpdateAvailable) 1 else 0,
+                                            isInListenTogetherRoom = listenTogetherState.isInRoom,
+                                            hasListenTogetherUnreadTag = listenTogetherState.hasUnreadMention || socialState.pendingRoomInvites.isNotEmpty(),
+                                            onOpenListenTogether = {
+                                                navController.navigate("listen_together") { launchSingleTop = true }
+                                            },
+                                            friendsUnreadCount = socialState.unreadSocialDotCount,
+                                            onOpenFriends = {
+                                                navController.navigate("friends") { launchSingleTop = true }
+                                            }
                                         )
                                     }
 
@@ -628,6 +654,55 @@ fun NivakApp(
                                             prefersReducedMotion = prefersReducedMotion
                                         ) {
                                             val searchViewModel: SearchViewModel = hiltViewModel()
+                                            val rootSettingsOwner = remember(navController) { navController.getBackStackEntry("tabs_root") }
+                                            val sharedSettingsViewModel: SettingsViewModel = hiltViewModel(rootSettingsOwner)
+                                            val st by sharedSettingsViewModel.settings.collectAsState()
+                                            val addonsList by addonViewModel.addons.collectAsState()
+                                            val searchSettingsCallbacks = remember(sharedSettingsViewModel, addonViewModel) {
+                                                com.nivak.player.ui.settings.SettingsSearchCallbacks(
+                                                    onDynamicColorChange = sharedSettingsViewModel::setDynamicColor,
+                                                    onReducedEffectsChange = sharedSettingsViewModel::setReducedEffects,
+                                                    onForceMaxRefreshRateChange = sharedSettingsViewModel::setForceMaxRefreshRate,
+                                                    onHideStatusBarChange = sharedSettingsViewModel::setHideStatusBar,
+                                                    onHapticsChange = sharedSettingsViewModel::setHapticsEnabled,
+                                                    onAnimatedArtworkChange = sharedSettingsViewModel::setAnimatedArtworkEnabled,
+                                                    onAnimatedArtistCanvasChange = sharedSettingsViewModel::setAnimatedArtistCanvasEnabled,
+                                                    onAnimatedArtworkMobileDataChange = sharedSettingsViewModel::setAnimatedArtworkOnMobileData,
+                                                    onLiveBackgroundChange = sharedSettingsViewModel::setLiveBackground,
+                                                    onLrclibEnabledChange = sharedSettingsViewModel::setLrclibEnabled,
+                                                    onBlurUnfocusedLyricsChange = sharedSettingsViewModel::setBlurUnfocusedLyrics,
+                                                    onLoudnessNormalizationChange = sharedSettingsViewModel::setLoudnessNormalization,
+                                                    onLoudnessDisableOnSpeakerChange = sharedSettingsViewModel::setLoudnessDisableOnSpeaker,
+                                                    onAutoMixEnabledChange = sharedSettingsViewModel::setAutoMixEnabled,
+                                                    onAutoMixMixAlbumTracksChange = sharedSettingsViewModel::setAutoMixMixAlbumTracks,
+                                                    onAutoMixMiniPlayerArtTransitionChange = sharedSettingsViewModel::setAutoMixMiniPlayerArtTransition,
+                                                    onSkipSilenceChange = sharedSettingsViewModel::setSkipSilence,
+                                                    onSmartTrackBufferingChange = sharedSettingsViewModel::setSmartTrackBuffering,
+                                                    onFadeOutBeforePausingChange = sharedSettingsViewModel::setFadeOutBeforePausing,
+                                                    onAutoPlayOnBluetoothChange = sharedSettingsViewModel::setAutoPlayOnBluetoothConnection,
+                                                    onAllowPlaybackDuringCallChange = sharedSettingsViewModel::setAllowPlaybackDuringCall,
+                                                    onGaplessChange = sharedSettingsViewModel::setGaplessPlayback,
+                                                    onEqualizerEnabledChange = sharedSettingsViewModel::setEqualizerEnabled,
+                                                    onShowSpeedDialChange = sharedSettingsViewModel::setShowSpeedDial,
+                                                    onReplaceMusicVideosChange = sharedSettingsViewModel::setReplaceMusicVideosWithTracks,
+                                                    onPodcastsEnabledChange = sharedSettingsViewModel::setPodcastsEnabled,
+                                                    onHideRecentsChange = sharedSettingsViewModel::setHideRecents,
+                                                    onHideVideosFromHomeChange = sharedSettingsViewModel::setHideVideosFromHome,
+                                                    onHideTopPicksChange = sharedSettingsViewModel::setHideTopPicks,
+                                                    onHideFindYourMoodChange = sharedSettingsViewModel::setHideFindYourMood,
+                                                    onHideCategoryChipsChange = sharedSettingsViewModel::setHideCategoryChips,
+                                                    onSquareVideoThumbnailsChange = sharedSettingsViewModel::setSquareVideoThumbnails,
+                                                    onDownloadOverWifiOnlyChange = sharedSettingsViewModel::setDownloadOverWifiOnly,
+                                                    onKeepPlaylistsUpdatedChange = sharedSettingsViewModel::setKeepPlaylistsUpdated,
+                                                    onDownloadLikedSongsChange = sharedSettingsViewModel::setDownloadLikedSongs,
+                                                    onFilterNonMusicAudioChange = sharedSettingsViewModel::setFilterNonMusicAudio,
+                                                    onTelegramEnabledChange = sharedSettingsViewModel::setTelegramEnabled,
+                                                    onDefaultToAddonSearchChange = addonViewModel::setDefaultToAddonSearch,
+                                                    onDirectStreamFromAddonsChange = addonViewModel::setDirectStreamFromAddons,
+                                                    onDiscordRpcEnabledChange = sharedSettingsViewModel::setDiscordRpcEnabled,
+                                                    onLastfmEnabledChange = sharedSettingsViewModel::setLastfmEnabled
+                                                )
+                                            }
                                             val query by searchViewModel.query.collectAsState()
                                             val results by searchViewModel.results.collectAsState()
                                             val isSearching by searchViewModel.isSearching.collectAsState()
@@ -707,6 +782,25 @@ fun NivakApp(
                                                 onAddToQueueAddonTrack = addonViewModel::addToQueueAddonTrack,
                                                 onAddToPlaylistAddonTrack = { track ->
                                                     mainViewModel.openAddToPlaylistSheet(addonViewModel.placeholderSongForTrack(track))
+                                                },
+                                                settings = st,
+                                                settingsSearchCallbacks = searchSettingsCallbacks,
+                                                hasAddons = addonsList.isNotEmpty(),
+                                                onOpenSettingsDestination = openSettingsDestination,
+                                                isInListenTogetherRoom = listenTogetherState.isInRoom,
+                                                onSuggestYtItemToRoom = { item ->
+                                                    mainViewModel.suggestSongToListenTogether(
+                                                        addonViewModel.placeholderSongFor(item),
+                                                        item.id
+                                                    )
+                                                },
+                                                onSuggestAddonTrackToRoom = { track ->
+                                                    mainViewModel.suggestSongToListenTogether(
+                                                        addonViewModel.placeholderSongForTrack(track)
+                                                    )
+                                                },
+                                                onSuggestLocalSongToRoom = { song ->
+                                                    mainViewModel.suggestSongToListenTogether(song)
                                                 },
                                                 podcastsEnabled = settings.podcastsEnabled
                                             )
@@ -961,7 +1055,11 @@ fun NivakApp(
                                                     )
                                                 },
                                                 onCancelYouTubeImport = libraryViewModel::cancelYouTubeImport,
-                                                onResetYouTubeImport = libraryViewModel::resetYouTubeImport
+                                                onResetYouTubeImport = libraryViewModel::resetYouTubeImport,
+                                                statsSummary = allTimeStatsSummary,
+                                                onOpenListeningStats = { section ->
+                                                    navController.navigate("listening_stats?section=${section.name}") { launchSingleTop = true }
+                                                }
                                             )
                                         }
                                     }
@@ -969,9 +1067,121 @@ fun NivakApp(
                             }
                         }
 
+                        composable("friends") {
+                            com.nivak.player.ui.friends.FriendsScreen(
+                                state = socialState,
+                                onSelectTab = mainViewModel::selectFriendsTab,
+                                onSearchById = mainViewModel::searchFriendById,
+                                onClearSearch = mainViewModel::clearFriendSearch,
+                                onSendFriendRequest = mainViewModel::sendFriendRequest,
+                                onAcceptFriendRequest = mainViewModel::acceptFriendRequest,
+                                onDeclineFriendRequest = mainViewModel::declineFriendRequest,
+                                onCancelOutgoingRequest = mainViewModel::cancelOutgoingFriendRequest,
+                                onRemoveFriend = mainViewModel::removeFriend,
+                                onSetStatus = mainViewModel::setSocialStatusMode,
+                                onPlayFriendTrack = { np -> mainViewModel.playFriendTrack(np) },
+                                onJoinRoomInvite = { inv ->
+                                    mainViewModel.joinListenTogetherFromInvite(inv)
+                                    navController.navigate("listen_together") { launchSingleTop = true }
+                                },
+                                onDismissRoomInvite = mainViewModel::dismissListenTogetherInvite,
+                                onLookupProfile = mainViewModel::lookupChatSenderProfile,
+                                onOpenProfileSettings = {
+                                    openSettingsDestination(com.nivak.player.ui.settings.SettingsDestination.PROFILE)
+                                },
+                                onClearBanner = mainViewModel::clearSocialBanner,
+                                onShowMessage = mainViewModel::showMessage,
+                                onBack = { navController.popBackStack() },
+                                modifier = Modifier.statusBarsPadding()
+                            )
+                        }
+
+                        composable(
+                            route = "listening_stats?section={section}",
+                            arguments = listOf(navArgument("section") { defaultValue = "TOP" })
+                        ) { backStackEntry ->
+                            val rawSec = backStackEntry.arguments?.getString("section") ?: "TOP"
+                            val initialSection = runCatching {
+                                com.nivak.player.ui.stats.StatsJumpSection.valueOf(rawSec)
+                            }.getOrDefault(com.nivak.player.ui.stats.StatsJumpSection.TOP)
+                            com.nivak.player.ui.stats.ListeningStatsScreen(
+                                summary = listeningStatsSummary,
+                                selectedRange = statsTimeRange,
+                                initialSection = initialSection,
+                                onSelectRange = mainViewModel::setStatsTimeRange,
+                                onReplayStoryOpened = mainViewModel::onReplayStoryOpened,
+                                onPlayStorySlideTrack = mainViewModel::playReplayStoryTrack,
+                                onSetStoryPaused = mainViewModel::setReplayStoryPaused,
+                                onSetStoryMuted = mainViewModel::setReplayStoryMuted,
+                                onReplayStoryClosed = mainViewModel::onReplayStoryClosed,
+                                onSaveReplayImage = mainViewModel::saveReplayImageToGallery,
+                                onShareReplayImage = mainViewModel::renderReplayShareUri,
+                                onShowMessage = mainViewModel::showMessage,
+                                onBack = { navController.popBackStack() },
+                                modifier = Modifier.statusBarsPadding()
+                            )
+                        }
+
+                        composable("listen_together") {
+                            val ltActions = remember(mainViewModel) {
+                                com.nivak.player.ui.listentogether.ListenTogetherActions(
+                                    onUpdateProfile = mainViewModel::setListenTogetherProfile,
+                                    onCreateRoom = mainViewModel::createListenTogetherRoom,
+                                    onJoinRoom = mainViewModel::joinListenTogetherRoom,
+                                    onJoinFromInvite = mainViewModel::joinListenTogetherFromInvite,
+                                    onDismissInvite = mainViewModel::dismissListenTogetherInvite,
+                                    onInviteFriend = mainViewModel::inviteFriendToListenTogetherRoom,
+                                    onRejoinLastRoom = mainViewModel::rejoinListenTogetherRoom,
+                                    onCancelApprovalWait = mainViewModel::cancelListenTogetherApprovalWait,
+                                    onLeaveRoom = mainViewModel::leaveListenTogetherRoom,
+                                    onToggleSyncStart = mainViewModel::toggleListenTogetherSyncStart,
+                                    onToggleRequireApproval = mainViewModel::toggleListenTogetherRequireApproval,
+                                    onStartWithoutWaiting = mainViewModel::startListenTogetherWithoutWaiting,
+                                    onApproveJoinRequest = mainViewModel::approveListenTogetherJoinRequest,
+                                    onRejectJoinRequest = mainViewModel::rejectListenTogetherJoinRequest,
+                                    onKickMember = mainViewModel::kickListenTogetherMember,
+                                    onBlockMember = mainViewModel::blockListenTogetherMember,
+                                    onTransferHost = mainViewModel::transferListenTogetherHost,
+                                    onAcceptSuggestion = mainViewModel::acceptListenTogetherSuggestion,
+                                    onDeclineSuggestion = mainViewModel::declineListenTogetherSuggestion,
+                                    onSendMessage = mainViewModel::sendListenTogetherMessage,
+                                    onAcceptChatTrack = mainViewModel::acceptListenTogetherChatTrack,
+                                    onSelectRoomTab = mainViewModel::selectListenTogetherRoomTab,
+                                    onSetScreenVisible = mainViewModel::setListenTogetherScreenVisible,
+                                    onSearchTracksToSuggest = mainViewModel::searchListenTogetherRecommendSongs,
+                                    onSuggestTrack = mainViewModel::suggestTrackDirectlyToRoom,
+                                    onToggleGuestLocalPause = mainViewModel::toggleListenTogetherGuestLocalPause,
+                                    onResyncGuest = mainViewModel::resyncListenTogetherGuest,
+                                    onSetBluetoothOffsetMs = mainViewModel::setListenTogetherBluetoothOffsetMs,
+                                    onClearMessage = mainViewModel::clearListenTogetherMessage,
+                                    onOpenFullPlayer = {
+                                        navController.popBackStack("tabs_root", inclusive = false)
+                                        animatePlayerExpanded(true, 0f)
+                                    },
+                                    onLookupUserProfile = mainViewModel::lookupChatSenderProfile,
+                                    onAddFriend = { profile ->
+                                        mainViewModel.sendFriendRequest(profile.friendId, profile)
+                                    },
+                                    onRemoveFriend = mainViewModel::removeFriend,
+                                    onShowMessage = mainViewModel::showMessage
+                                )
+                            }
+                            com.nivak.player.ui.listentogether.ListenTogetherScreen(
+                                state = listenTogetherState,
+                                socialState = socialState,
+                                defaultDisplayName = settings.userName,
+                                currentSongArtworkUrl = playbackState.currentSong?.artworkUri,
+                                actions = ltActions,
+                                onBack = { navController.popBackStack() },
+                                modifier = Modifier.statusBarsPadding()
+                            )
+                        }
+
                         composable("settings") {
-                            val settingsViewModel: SettingsViewModel = hiltViewModel()
+                            val rootSettingsOwner = remember(navController) { navController.getBackStackEntry("tabs_root") }
+                            val settingsViewModel: SettingsViewModel = hiltViewModel(rootSettingsOwner)
                             val st by settingsViewModel.settings.collectAsState()
+                            val addonsList by addonViewModel.addons.collectAsState()
                             val flds by settingsViewModel.folders.collectAsState()
                             val prog by settingsViewModel.scanProgress.collectAsState()
                             val eq by settingsViewModel.eqInfo.collectAsState()
@@ -1037,6 +1247,7 @@ fun NivakApp(
                                     onDownloadLikedSongsChange = settingsViewModel::setDownloadLikedSongs,
                                     onToggleLocalMusicFolder = settingsViewModel::toggleLocalMusicFolder,
                                     onClearLocalMusicFolders = settingsViewModel::clearLocalMusicFolders,
+                                    onRefreshLocalFolders = settingsViewModel::refreshDeviceAudioFolders,
                                     onFilterNonMusicAudioChange = settingsViewModel::setFilterNonMusicAudio,
                                     onSaveHomeCustomization = settingsViewModel::saveHomeCustomization,
                                     onResetHomeCustomization = settingsViewModel::resetHomeCustomization,
@@ -1057,6 +1268,11 @@ fun NivakApp(
                                 scanProgress = prog,
                                 eqInfo = eq,
                                 openAnnouncementsNonce = openAnnouncementsNonce,
+                                initialDestination = initialSettingsDest,
+                                destinationNonce = settingsDestNonce,
+                                hasAddons = addonsList.isNotEmpty(),
+                                onToggleDefaultToAddonSearch = addonViewModel::setDefaultToAddonSearch,
+                                onToggleDirectStreamFromAddons = addonViewModel::setDirectStreamFromAddons,
                                 updateUiState = updState,
                                 audioPipelineTelemetry = audioTelemetry,
                                 activeRouteLabel = activeRouteLabel,
@@ -1070,6 +1286,10 @@ fun NivakApp(
                                 onConfirmRestoreCsv = settingsViewModel::confirmRestoreCsv,
                                 onDismissPendingRestore = settingsViewModel::dismissPendingRestore,
                                 onDismissBackupStatus = settingsViewModel::dismissBackupStatus,
+                                socialState = socialState,
+                                onUpdateSocialProfile = mainViewModel::updateSocialProfile,
+                                onSetSocialStatus = mainViewModel::setSocialStatusMode,
+                                onShowMessage = mainViewModel::showMessage,
                                 onCheckForUpdates = settingsViewModel::checkForUpdates,
                                 onSelectUpdateAsset = settingsViewModel::selectUpdateAsset,
                                 onDownloadAndVerifyUpdate = settingsViewModel::downloadAndVerifyUpdate,
@@ -1669,7 +1889,7 @@ fun NivakApp(
                         playbackState.audioPipeline.audioSessionId,
                         settings.equalizerEnabled
                     ) { mainViewModel.getEqualizerPresetNames() }
-                    val playerSettings = remember(settings, spotifyCanvasAuth, downloadingKeys, downloadedKeys, presetNames) {
+                    val playerSettings = remember(settings, spotifyCanvasAuth, downloadingKeys, downloadedKeys, presetNames, listenTogetherState.isInRoom, listenTogetherState.hasUnreadMention, socialState.pendingRoomInvites.size) {
                         PlayerSettings(
                             playerTheme = settings.playerTheme,
                             lyricsStyle = settings.lyricsStyle,
@@ -1691,7 +1911,9 @@ fun NivakApp(
                             dspSettings = settings,
                             equalizerPresetNames = presetNames,
                             downloadingSongKeys = downloadingKeys,
-                            downloadedSongKeys = downloadedKeys
+                            downloadedSongKeys = downloadedKeys,
+                            isInListenTogetherRoom = listenTogetherState.isInRoom,
+                            hasListenTogetherUnreadTag = listenTogetherState.hasUnreadMention || socialState.pendingRoomInvites.isNotEmpty()
                         )
                     }
                     val playerActions = remember(mainViewModel, addonViewModel, navController) {
@@ -1733,6 +1955,11 @@ fun NivakApp(
                             onPlayNext = mainViewModel::playNext,
                             onAddToQueue = mainViewModel::addToQueue,
                             onStartRadio = mainViewModel::startRadioForSong,
+                            onSuggestToRoom = { song -> mainViewModel.suggestSongToListenTogether(song) },
+                            onOpenListenTogether = {
+                                animatePlayerExpanded(false, 0f)
+                                navController.navigate("listen_together") { launchSingleTop = true }
+                            },
                             onAddToPlaylist = mainViewModel::openAddToPlaylistSheet,
                             onShareSong = mainViewModel::shareSongAsYtMusicLink,
                             onShowSongInfo = mainViewModel::openSongInfo,

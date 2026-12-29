@@ -56,7 +56,9 @@ data class PlayerSettings(
     val dspSettings: AppSettings? = null,
     val equalizerPresetNames: List<String> = emptyList(),
     val downloadingSongKeys: Set<String> = emptySet(),
-    val downloadedSongKeys: Set<String> = emptySet()
+    val downloadedSongKeys: Set<String> = emptySet(),
+    val isInListenTogetherRoom: Boolean = false,
+    val hasListenTogetherUnreadTag: Boolean = false
 ) {
     val anyMotionArtworkEnabled: Boolean
         get() = animatedArtworkEnabled || spotifyCanvasEnabled
@@ -91,6 +93,8 @@ data class PlayerActions(
     val onPlayNext: (Song) -> Unit,
     val onAddToQueue: (Song) -> Unit,
     val onStartRadio: (Song) -> Unit = {},
+    val onSuggestToRoom: (Song) -> Unit = {},
+    val onOpenListenTogether: () -> Unit = {},
     val onAddToPlaylist: (Song) -> Unit,
     val onShareSong: (Song) -> Unit = {},
     val onShowSongInfo: (Song) -> Unit,

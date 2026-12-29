@@ -1,5 +1,12 @@
 [
   {
+    "id": "release-2.5.0-2026-12-29",
+    "title": "Nivak 2.5.0 Update Available",
+    "message": "Major update featuring redesigned Replay & Listening Stats with interactive Best-Part story mode, Friends & Listen Together invite/chat improvements, 24-hour room/chat cleanup, opt-in local music folder scanning, adaptive font/screen scaling, and smoother playback across all devices.",
+    "date": "2026-12-29",
+    "link": "https://github.com/Not-Ybhav/Nivak-Music/releases/latest"
+  },
+  {
     "id": "release-1.0.2-2026-12-29",
     "title": "Nivak 1.0.2 Update Available",
     "message": "Your short announcement message here.",

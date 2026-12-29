@@ -109,8 +109,11 @@ import androidx.compose.ui.unit.dp
 import com.nivak.player.data.spotify.ImportLanguagePreference
 import com.nivak.player.data.spotify.SpotifyTrackItem
 import com.nivak.player.data.spotify.YtPlaylistPrivacy
+import com.nivak.player.data.stats.ListeningStatsSummary
 import com.nivak.player.domain.model.FolderItem
 import com.nivak.player.domain.model.Song
+import com.nivak.player.ui.stats.LibraryListeningStatsCarousel
+import com.nivak.player.ui.stats.StatsJumpSection
 import kotlinx.coroutines.launch
 import com.nivak.player.ui.components.AlbumArt
 import com.nivak.player.ui.components.ContextMenuAction
@@ -185,7 +188,9 @@ fun LibraryScreen(
     youtubeImportState: YouTubeImportUiState = YouTubeImportUiState(),
     onStartYouTubeImport: (String, YtPlaylistPrivacy, Boolean) -> Unit = { _, _, _ -> },
     onCancelYouTubeImport: () -> Unit = {},
-    onResetYouTubeImport: () -> Unit = {}
+    onResetYouTubeImport: () -> Unit = {},
+    statsSummary: ListeningStatsSummary = ListeningStatsSummary(),
+    onOpenListeningStats: (StatsJumpSection) -> Unit = {}
 ) {
     val tokens = NivakThemeTokens.colors
     val context = LocalContext.current
@@ -412,9 +417,16 @@ fun LibraryScreen(
                         contentPadding = PaddingValues(top = 6.dp, bottom = 156.dp),
                         verticalArrangement = Arrangement.spacedBy(20.dp)
                     ) {
-                        // 1. Liked Songs, Downloads & Import Spotify as rounded square boxes
-                        val showSpotifyQuickTile = selectedMode == LibraryMode.ONLINE
-                        if (sectionsState.likedSongs.isNotEmpty() || sectionsState.downloadedSongs.isNotEmpty() || showSpotifyQuickTile) {
+                        // Top Listening Recap Carousel
+                        item(key = "listening_recap_carousel") {
+                            LibraryListeningStatsCarousel(
+                                summary = statsSummary,
+                                onOpenDetails = onOpenListeningStats
+                            )
+                        }
+
+                        // Liked Songs & Downloads as rounded square boxes (Import Spotify & YouTube live under header '+')
+                        if (sectionsState.likedSongs.isNotEmpty() || sectionsState.downloadedSongs.isNotEmpty()) {
                             item(key = "quick_access_group") {
                                 LazyRow(
                                     contentPadding = PaddingValues(horizontal = 20.dp),
@@ -441,34 +453,6 @@ fun LibraryScreen(
                                                 iconTint = tokens.textPrimary,
                                                 boxColor = if (tokens.isDark) Color(0xFF1A1A22) else tokens.surfaceElevated,
                                                 onClick = onOpenDownloads
-                                            )
-                                        }
-                                    }
-                                    if (showSpotifyQuickTile) {
-                                        item(key = "quick_sq_spotify") {
-                                            LibraryQuickSquareTile(
-                                                title = "Import Spotify",
-                                                subtitle = "Playlist link",
-                                                icon = NivakModernIcons.Spotify,
-                                                iconTint = Color(0xFF1DB954),
-                                                boxColor = if (tokens.isDark) Color(0xFF121F18) else Color(0xFFE7F7EC),
-                                                onClick = {
-                                                    onResetSpotifyImport()
-                                                    showImportSpotifyDialog = true
-                                                }
-                                            )
-                                        }
-                                        item(key = "quick_sq_youtube") {
-                                            LibraryQuickSquareTile(
-                                                title = "Import YouTube",
-                                                subtitle = "Playlist link",
-                                                icon = Icons.Rounded.PlayCircleFilled,
-                                                iconTint = Color(0xFFFF0033),
-                                                boxColor = if (tokens.isDark) Color(0xFF211216) else Color(0xFFFFEBEB),
-                                                onClick = {
-                                                    onResetYouTubeImport()
-                                                    showImportYouTubeDialog = true
-                                                }
                                             )
                                         }
                                     }

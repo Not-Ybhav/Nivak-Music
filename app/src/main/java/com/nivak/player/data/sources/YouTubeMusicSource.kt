@@ -237,22 +237,15 @@ class YouTubeMusicSource @Inject constructor(
         }
 
         val result = try {
-            val verifyUrls = excludedUrls.isNotEmpty()
-            // Primary path: NewPipeExtractor (deobfuscates n-param & signature timestamps so full multi-chunk playback succeeds cleanly)
-            val npResult = resolveViaNewPipeOnly(
-                videoId = videoId,
-                excludedUrls = excludedUrls,
-                verifyReachability = verifyUrls
-            )
-            if (npResult.isSuccess) {
-                npResult
-            } else {
-                // Fallback path: InnerTube direct clients verified across both range & full stream reads
+            val isRecoveryRetry = excludedUrls.isNotEmpty() || forceRefresh
+            if (isRecoveryRetry) {
+                // On stream open/seek recovery retries, prefer verified direct InnerTube clients first
+                // so carrier/CDN range rejections switch away from the failing stream family cleanly.
                 val direct = runCatching {
                     ytMusicClient.resolveDirectAudioStream(videoId, excludedUrls = excludedUrls, verifyFullStream = true)
                 }.getOrNull()
                 if (direct != null) {
-                    val fastStream = ResolvedAudioStream(
+                    val directStream = ResolvedAudioStream(
                         trackId = videoId,
                         sourceId = id,
                         sourceName = displayName,
@@ -265,10 +258,48 @@ class YouTubeMusicSource @Inject constructor(
                         expiresAtMs = parseExpiresAtMs(direct.url),
                         headers = direct.headers
                     )
-                    cacheStream(videoId, fastStream)
-                    Result.success(fastStream)
+                    cacheStream(videoId, directStream)
+                    Result.success(directStream)
                 } else {
+                    resolveViaNewPipeOnly(
+                        videoId = videoId,
+                        excludedUrls = excludedUrls,
+                        verifyReachability = true
+                    )
+                }
+            } else {
+                // Primary path: NewPipeExtractor (deobfuscates n-param & signature timestamps cleanly)
+                val npResult = resolveViaNewPipeOnly(
+                    videoId = videoId,
+                    excludedUrls = excludedUrls,
+                    verifyReachability = false
+                )
+                if (npResult.isSuccess) {
                     npResult
+                } else {
+                    // Fallback path: InnerTube direct clients verified across both range & full stream reads
+                    val direct = runCatching {
+                        ytMusicClient.resolveDirectAudioStream(videoId, excludedUrls = excludedUrls, verifyFullStream = true)
+                    }.getOrNull()
+                    if (direct != null) {
+                        val fastStream = ResolvedAudioStream(
+                            trackId = videoId,
+                            sourceId = id,
+                            sourceName = displayName,
+                            url = direct.url,
+                            mimeType = direct.mimeType,
+                            codec = direct.codec,
+                            bitrateKbps = direct.bitrateKbps,
+                            sampleRateHz = direct.sampleRateHz,
+                            isLossless = false,
+                            expiresAtMs = parseExpiresAtMs(direct.url),
+                            headers = direct.headers
+                        )
+                        cacheStream(videoId, fastStream)
+                        Result.success(fastStream)
+                    } else {
+                        npResult
+                    }
                 }
             }
         } catch (t: Throwable) {

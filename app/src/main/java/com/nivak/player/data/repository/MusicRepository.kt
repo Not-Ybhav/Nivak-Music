@@ -142,8 +142,12 @@ class MusicRepository @Inject constructor(
         return ids.mapNotNull { map[it]?.toDomain() }
     }
 
-    suspend fun scanLibrary(forceFullRescan: Boolean = false): Int {
-        return libraryScanner.scanLibrary(forceFullRescan)
+    suspend fun discoverDeviceAudioFolders(): List<FolderItem> {
+        return libraryScanner.discoverDeviceAudioFolders()
+    }
+
+    suspend fun scanLibrary(forceFullRescan: Boolean = false, extraFolders: Set<String> = emptySet()): Int {
+        return libraryScanner.scanLibrary(forceFullRescan, extraFolders)
     }
 
     suspend fun toggleLike(songId: Long) {

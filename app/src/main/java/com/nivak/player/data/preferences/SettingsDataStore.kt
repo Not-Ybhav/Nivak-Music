@@ -155,6 +155,17 @@ class SettingsDataStore @Inject constructor(
         val DISCORD_BUTTON_1_VISIBLE = booleanPreferencesKey("discord_button_1_visible")
         val DISCORD_BUTTON_2_TEXT = stringPreferencesKey("discord_button_2_text")
         val DISCORD_BUTTON_2_VISIBLE = booleanPreferencesKey("discord_button_2_visible")
+        val LISTEN_TOGETHER_BT_OFFSET_MS = intPreferencesKey("listen_together_bt_offset_ms")
+        val LISTEN_TOGETHER_LAST_ROOM = stringPreferencesKey("listen_together_last_room")
+        val LISTEN_TOGETHER_DISPLAY_NAME = stringPreferencesKey("listen_together_display_name")
+        val LISTEN_TOGETHER_AVATAR = stringPreferencesKey("listen_together_avatar")
+        val LISTEN_TOGETHER_CREATE_TIMESTAMPS = stringPreferencesKey("listen_together_create_timestamps")
+        val LISTEN_TOGETHER_COOLDOWN_UNTIL_MS = stringPreferencesKey("listen_together_cooldown_until_ms")
+        val SOCIAL_FRIEND_ID = stringPreferencesKey("social_friend_id")
+        val SOCIAL_DISPLAY_NAME = stringPreferencesKey("social_display_name")
+        val SOCIAL_AVATAR = stringPreferencesKey("social_avatar")
+        val SOCIAL_STATUS_MODE = stringPreferencesKey("social_status_mode")
+        val MEMBER_SINCE_MS = stringPreferencesKey("member_since_ms")
     }
 
     val settings: Flow<AppSettings> = context.settingsDataStore.data.map { prefs ->
@@ -330,7 +341,21 @@ class SettingsDataStore @Inject constructor(
             discordButton1Text = prefs[Keys.DISCORD_BUTTON_1_TEXT] ?: "Listen on YouTube Music",
             discordButton1Visible = prefs[Keys.DISCORD_BUTTON_1_VISIBLE] ?: true,
             discordButton2Text = prefs[Keys.DISCORD_BUTTON_2_TEXT] ?: "Visit Nivak",
-            discordButton2Visible = prefs[Keys.DISCORD_BUTTON_2_VISIBLE] ?: true
+            discordButton2Visible = prefs[Keys.DISCORD_BUTTON_2_VISIBLE] ?: true,
+            listenTogetherBluetoothOffsetMs = (prefs[Keys.LISTEN_TOGETHER_BT_OFFSET_MS] ?: 0).coerceIn(-500, 500),
+            listenTogetherLastRoomCode = prefs[Keys.LISTEN_TOGETHER_LAST_ROOM] ?: "",
+            listenTogetherDisplayName = prefs[Keys.LISTEN_TOGETHER_DISPLAY_NAME] ?: "",
+            listenTogetherAvatar = prefs[Keys.LISTEN_TOGETHER_AVATAR] ?: "",
+            listenTogetherCreateTimestamps = prefs[Keys.LISTEN_TOGETHER_CREATE_TIMESTAMPS]
+                ?.split(',')
+                ?.mapNotNull { it.trim().toLongOrNull() }
+                ?: emptyList(),
+            listenTogetherCooldownUntilMs = prefs[Keys.LISTEN_TOGETHER_COOLDOWN_UNTIL_MS]?.toLongOrNull() ?: 0L,
+            socialFriendId = prefs[Keys.SOCIAL_FRIEND_ID] ?: "",
+            socialDisplayName = prefs[Keys.SOCIAL_DISPLAY_NAME] ?: "",
+            socialAvatar = prefs[Keys.SOCIAL_AVATAR] ?: "",
+            socialStatusMode = prefs[Keys.SOCIAL_STATUS_MODE] ?: "ONLINE",
+            memberSinceMs = prefs[Keys.MEMBER_SINCE_MS]?.toLongOrNull() ?: 0L
         )
     }
 
@@ -875,6 +900,59 @@ class SettingsDataStore @Inject constructor(
         context.settingsDataStore.edit { it[Keys.DISCORD_BUTTON_2_VISIBLE] = visible }
     }
 
+    suspend fun setListenTogetherBluetoothOffsetMs(offsetMs: Int) {
+        context.settingsDataStore.edit { it[Keys.LISTEN_TOGETHER_BT_OFFSET_MS] = offsetMs.coerceIn(-500, 500) }
+    }
+
+    suspend fun setListenTogetherLastRoomCode(roomCode: String) {
+        context.settingsDataStore.edit { it[Keys.LISTEN_TOGETHER_LAST_ROOM] = roomCode.trim().uppercase() }
+    }
+
+    suspend fun setListenTogetherProfile(displayName: String, avatar: String) {
+        context.settingsDataStore.edit {
+            it[Keys.LISTEN_TOGETHER_DISPLAY_NAME] = displayName.trim().take(28)
+            it[Keys.LISTEN_TOGETHER_AVATAR] = avatar
+        }
+    }
+
+    suspend fun setListenTogetherCooldownState(timestampsMs: List<Long>, cooldownUntilMs: Long) {
+        context.settingsDataStore.edit {
+            it[Keys.LISTEN_TOGETHER_CREATE_TIMESTAMPS] = timestampsMs.joinToString(",")
+            it[Keys.LISTEN_TOGETHER_COOLDOWN_UNTIL_MS] = cooldownUntilMs.toString()
+        }
+    }
+
+    suspend fun setSocialFriendId(friendId: String) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.SOCIAL_FRIEND_ID] = friendId.trim()
+            if ((prefs[Keys.MEMBER_SINCE_MS]?.toLongOrNull() ?: 0L) <= 0L) {
+                prefs[Keys.MEMBER_SINCE_MS] = System.currentTimeMillis().toString()
+            }
+        }
+    }
+
+    suspend fun setSocialProfile(displayName: String, avatar: String) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.SOCIAL_DISPLAY_NAME] = displayName.trim().take(28)
+            prefs[Keys.SOCIAL_AVATAR] = avatar
+            if ((prefs[Keys.MEMBER_SINCE_MS]?.toLongOrNull() ?: 0L) <= 0L) {
+                prefs[Keys.MEMBER_SINCE_MS] = System.currentTimeMillis().toString()
+            }
+        }
+    }
+
+    suspend fun setSocialStatusMode(mode: String) {
+        context.settingsDataStore.edit { it[Keys.SOCIAL_STATUS_MODE] = mode }
+    }
+
+    suspend fun ensureMemberSinceRecorded() {
+        context.settingsDataStore.edit { prefs ->
+            if ((prefs[Keys.MEMBER_SINCE_MS]?.toLongOrNull() ?: 0L) <= 0L) {
+                prefs[Keys.MEMBER_SINCE_MS] = System.currentTimeMillis().toString()
+            }
+        }
+    }
+
     data class ExportedPrefEntry(
         val key: String,
         val type: String,
@@ -889,7 +967,8 @@ class SettingsDataStore @Inject constructor(
         Keys.LASTFM_USERNAME.name,
         Keys.DISCORD_USERNAME.name,
         Keys.DISCORD_DISPLAY_NAME.name,
-        Keys.DISCORD_AVATAR_URL.name
+        Keys.DISCORD_AVATAR_URL.name,
+        Keys.SOCIAL_FRIEND_ID.name
     )
 
     private val addonPreferenceKeyNames: Set<String> = setOf(
