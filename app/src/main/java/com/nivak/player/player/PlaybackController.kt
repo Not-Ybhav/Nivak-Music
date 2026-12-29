@@ -497,11 +497,13 @@ class PlaybackController @Inject constructor(
 
                 consecutivePlaybackErrors++
                 val hasNextTrack = failingIndex >= 0 && failingIndex + 1 < mc.mediaItemCount
+                val errorDetail = PlaybackErrorPolicy.formatErrorDetail(error)
                 val decision = PlaybackErrorPolicy.decide(
                     isOnline = isOnline,
                     consecutiveErrors = consecutivePlaybackErrors,
                     hasMoreTracksAfterFailing = hasNextTrack,
-                    title = title
+                    title = title,
+                    errorDetail = errorDetail
                 )
 
                 _uiState.update { it.copy(statusMessage = decision.message, isUpgradingQuality = false) }
@@ -2424,23 +2426,40 @@ internal object PlaybackErrorPolicy {
         return elapsedSinceSeekMs in 0L..8_000L
     }
 
+    fun formatErrorDetail(error: PlaybackException): String {
+        var cur: Throwable? = error
+        var httpCode: Int? = null
+        var depth = 0
+        while (cur != null && depth < 6) {
+            if (cur is androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException) {
+                httpCode = cur.responseCode
+                break
+            }
+            cur = cur.cause
+            depth++
+        }
+        return if (httpCode != null) "HTTP $httpCode" else error.errorCodeName
+    }
+
     fun decide(
         isOnline: Boolean,
         consecutiveErrors: Int,
         hasMoreTracksAfterFailing: Boolean,
-        title: String
+        title: String,
+        errorDetail: String? = null
     ): Decision {
         val safeTitle = title.ifBlank { "Track" }
+        val suffix = errorDetail?.trim()?.takeIf { it.isNotEmpty() }?.let { " ($it)" }.orEmpty()
         return if (isOnline) {
             if (consecutiveErrors < 2 && hasMoreTracksAfterFailing) {
                 Decision(
                     action = Action.REMOVE_AND_ADVANCE,
-                    message = "Could not stream \"$safeTitle\" — trying next track"
+                    message = "Could not stream \"$safeTitle\"$suffix — trying next track"
                 )
             } else {
                 Decision(
                     action = Action.PAUSE_AND_NOTIFY,
-                    message = "Unable to stream \"$safeTitle\". Check internet connection or tap Play to retry."
+                    message = "Unable to stream \"$safeTitle\"$suffix. Check internet connection or tap Play to retry."
                 )
             }
         } else {

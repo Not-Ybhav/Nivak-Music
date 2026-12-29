@@ -172,4 +172,103 @@ class PlaybackErrorPolicyAndStreamFallbackTest {
             )
         )
     }
+
+    @Test
+    fun `stream player client matches googlevideo url params and origin rules`() {
+        val vrHeaders = com.nivak.player.data.ytmusic.StreamPlayerClient
+            .forStreamUrl("https://rr1---sn.googlevideo.com/videoplayback?c=ANDROID_VR&cver=1.65.10")
+            .mediaHeaders()
+        assertTrue(vrHeaders["User-Agent"].orEmpty().contains("youtube.vr.oculus/1.65.10"))
+        assertFalse(vrHeaders.containsKey("Origin"))
+        assertFalse(vrHeaders.containsKey("Referer"))
+
+        val iosHeaders = com.nivak.player.data.ytmusic.StreamPlayerClient
+            .forStreamUrl("https://rr1---sn.googlevideo.com/videoplayback?c=IOS&cver=21.26.4")
+            .mediaHeaders()
+        assertTrue(iosHeaders["User-Agent"].orEmpty().contains("com.google.ios.youtube/21.26.4"))
+        assertFalse(iosHeaders.containsKey("Origin"))
+
+        val visionClient = com.nivak.player.data.ytmusic.StreamPlayerClient
+            .forStreamUrl("https://rr1---sn.googlevideo.com/videoplayback?c=VISIONOS&cver=0.1")
+        assertEquals("VISIONOS", visionClient.clientName)
+        assertFalse(visionClient.mediaHeaders().containsKey("Origin"))
+
+        val tvHeaders = com.nivak.player.data.ytmusic.StreamPlayerClient
+            .forStreamUrl("https://rr1---sn.googlevideo.com/videoplayback?c=TVHTML5&cver=7.20260707.07.00")
+            .mediaHeaders()
+        assertEquals("https://www.youtube.com", tvHeaders["Origin"])
+        assertEquals("https://www.youtube.com/", tvHeaders["Referer"])
+
+        val webRemixHeaders = com.nivak.player.data.ytmusic.StreamPlayerClient
+            .forStreamUrl("https://rr1---sn.googlevideo.com/videoplayback?c=WEB_REMIX&cver=1.20260707.12.00")
+            .mediaHeaders()
+        assertEquals("https://music.youtube.com", webRemixHeaders["Origin"])
+    }
+
+    @Test
+    fun `stream player client max range bytes limits vr and tvhtml5 simply to 512kb`() {
+        assertEquals(
+            512L * 1024L,
+            com.nivak.player.data.ytmusic.StreamPlayerClient.maxRangeBytesFor(
+                "https://rr1---sn.googlevideo.com/videoplayback?c=ANDROID_VR"
+            )
+        )
+        assertEquals(
+            1024L * 1024L,
+            com.nivak.player.data.ytmusic.StreamPlayerClient.maxRangeBytesFor(
+                "https://rr1---sn.googlevideo.com/videoplayback?c=VISIONOS"
+            )
+        )
+        assertEquals(
+            Long.MAX_VALUE,
+            com.nivak.player.data.ytmusic.StreamPlayerClient.maxRangeBytesFor(
+                "https://cdn.example.com/track.flac"
+            )
+        )
+    }
+
+    @Test
+    fun `youtube address family guard pins youtube hosts to ipv4 only during trial and respects cooldown`() {
+        val guard = com.nivak.player.data.ytmusic.YouTubeAddressFamilyGuard
+        guard.resetForTest()
+        try {
+            val v4 = java.net.InetAddress.getByName("142.250.190.46")
+            val v6 = java.net.InetAddress.getByName("2607:f8b0:4009:816::200e")
+            val both = listOf(v6, v4)
+
+            assertEquals(both, guard.filterAddresses("rr1.googlevideo.com", both))
+            assertTrue(guard.beginIpv4Trial(nowMs = 1_000L))
+            assertEquals(listOf(v4), guard.filterAddresses("rr1.googlevideo.com", both))
+            assertEquals(both, guard.filterAddresses("lrclib.net", both))
+
+            guard.endIpv4Trial(succeeded = false, nowMs = 2_000L)
+            assertFalse(guard.isIpv4Pinned())
+            assertFalse(guard.beginIpv4Trial(nowMs = 3_000L))
+            assertTrue(guard.beginIpv4Trial(nowMs = 2_000L + 21 * 60 * 1000L))
+        } finally {
+            guard.resetForTest()
+        }
+    }
+
+    @Test
+    fun `patched newpipe utils url encodes and decodes utf8 without api 33 overloads`() {
+        val raw = "Arijit Singh & Shreya Ghoshal — हिंदी"
+        val encoded = org.schabi.newpipe.extractor.utils.Utils.encodeUrlUtf8(raw)
+        assertEquals(raw, org.schabi.newpipe.extractor.utils.Utils.decodeUrlUtf8(encoded))
+        assertTrue(org.schabi.newpipe.extractor.utils.Utils.isBlank(" \t\n "))
+        assertFalse(org.schabi.newpipe.extractor.utils.Utils.isBlank("a"))
+    }
+
+    @Test
+    fun `error policy appends diagnostic detail when present`() {
+        val decision = PlaybackErrorPolicy.decide(
+            isOnline = true,
+            consecutiveErrors = 2,
+            hasMoreTracksAfterFailing = false,
+            title = "Positions",
+            errorDetail = "HTTP 403"
+        )
+        assertEquals(PlaybackErrorPolicy.Action.PAUSE_AND_NOTIFY, decision.action)
+        assertTrue(decision.message.contains("(HTTP 403)"))
+    }
 }

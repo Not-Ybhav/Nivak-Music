@@ -161,6 +161,27 @@ ksp {
     arg("room.schemaLocation", "$projectDir/schemas")
 }
 
+// Strip upstream NewPipeExtractor Utils.class so our API 26+ compatible replacement
+// (app/src/main/java/org/schabi/newpipe/extractor/utils/Utils.java) is the sole definition
+// during release R8/D8 merging, preventing NoSuchMethodError on Android 8-12 devices.
+val newPipeExtractorRaw: Configuration by configurations.creating {
+    isTransitive = false
+    isCanBeConsumed = false
+}
+
+dependencies {
+    newPipeExtractorRaw(libs.newpipe.extractor)
+}
+
+val newPipeExtractorStripped = tasks.register<org.gradle.api.tasks.bundling.Jar>("stripNewPipeExtractorUtils") {
+    archiveFileName.set("NewPipeExtractor-v0.26.3-noutils.jar")
+    destinationDirectory.set(layout.buildDirectory.dir("stripped-libs"))
+    from(provider { newPipeExtractorRaw.map { zipTree(it) } }) {
+        exclude("org/schabi/newpipe/extractor/utils/Utils.class")
+        exclude("org/schabi/newpipe/extractor/utils/Utils\$*.class")
+    }
+}
+
 dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.profileinstaller)
@@ -215,8 +236,14 @@ dependencies {
     implementation(libs.androidx.glance.material3)
     implementation(libs.androidx.graphics.shapes)
 
-    // Built-in YouTube Music source (NewPipeExtractor + OkHttp)
-    implementation(libs.newpipe.extractor)
+    // Built-in YouTube Music source (NewPipeExtractor w/ API 26-32 Utils patch + OkHttp)
+    implementation(files(newPipeExtractorStripped))
+    implementation("com.github.TeamNewPipe:nanojson:e9d656ddb49a412a5a0a5d5ef20ca7ef09549996")
+    implementation("org.jsoup:jsoup:1.22.2")
+    implementation("com.google.code.findbugs:jsr305:3.0.2")
+    implementation("com.google.protobuf:protobuf-javalite:4.35.0")
+    implementation("org.mozilla:rhino:1.8.1")
+    implementation("org.mozilla:rhino-engine:1.8.1")
     implementation(libs.okhttp)
 
     // Coroutines

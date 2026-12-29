@@ -66,7 +66,7 @@ class NewPipeOkHttpDownloader(
     companion object {
         private const val CHROME_USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
-                "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+                "(KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36"
 
         private const val EMPTY_NEXT_RESPONSE =
             """{"responseContext":{},"contents":{},"currentVideoEndpoint":{},"trackingParams":""}"""

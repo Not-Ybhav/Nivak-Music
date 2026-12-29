@@ -10,6 +10,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
 import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -195,75 +196,139 @@ data class YtMusicArtistPage(
 class YtMusicClient @Inject constructor(
     private val authStore: YtMusicAuthStore
 ) {
+    private val connectionEvictor = java.util.concurrent.Executors.newSingleThreadExecutor { task ->
+        Thread(task, "Nivak-connection-evictor").apply { isDaemon = true }
+    }
+
+    private val sharedDispatcher = Dispatcher().apply {
+        maxRequestsPerHost = 16
+    }
+
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
+        .dispatcher(sharedDispatcher)
         .connectionPool(ConnectionPool(8, 2, TimeUnit.MINUTES))
         .pingInterval(15, TimeUnit.SECONDS)
         .connectTimeout(5, TimeUnit.SECONDS)
         .readTimeout(8, TimeUnit.SECONDS)
         .callTimeout(10, TimeUnit.SECONDS)
+        .dns(YouTubeAddressFamilyGuard.dns)
+        .addInterceptor(YouTubeAddressFamilyGuard.connectGuard)
         .retryOnConnectionFailure(true)
         .build()
 
     /** Pooled OkHttp client for long-lived media streams (no per-call deadline). */
     val streamingHttpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectionPool(ConnectionPool(8, 2, TimeUnit.MINUTES))
+        .dispatcher(sharedDispatcher)
+        .connectionPool(ConnectionPool(12, 2, TimeUnit.MINUTES))
         .pingInterval(15, TimeUnit.SECONDS)
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .followRedirects(true)
         .followSslRedirects(true)
+        .dns(YouTubeAddressFamilyGuard.dns)
+        .addInterceptor(YouTubeAddressFamilyGuard.connectGuard)
         .retryOnConnectionFailure(true)
         .build()
 
     private val probeHttpClient: OkHttpClient = streamingHttpClient.newBuilder()
-        .connectTimeout(3, TimeUnit.SECONDS)
-        .readTimeout(3, TimeUnit.SECONDS)
-        .callTimeout(4, TimeUnit.SECONDS)
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(5, TimeUnit.SECONDS)
+        .callTimeout(6, TimeUnit.SECONDS)
         .build()
+
+    init {
+        YouTubeAddressFamilyGuard.installConnectionEvictor(::evictConnections)
+    }
+
+    /**
+     * Builds an OkHttp client for NewPipeExtractor sharing DNS/IP-family routing
+     * while isolating its watch-page connection pool so stale sockets never stall extraction.
+     */
+    fun createNewPipeHttpClient(): OkHttpClient = streamingHttpClient.newBuilder()
+        .connectionPool(ConnectionPool(4, 30, TimeUnit.SECONDS))
+        .pingInterval(5, TimeUnit.SECONDS)
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(10, TimeUnit.SECONDS)
+        .callTimeout(10, TimeUnit.SECONDS)
+        .build()
+
+    fun evictConnections() {
+        connectionEvictor.execute {
+            runCatching { httpClient.connectionPool.evictAll() }
+            runCatching { streamingHttpClient.connectionPool.evictAll() }
+        }
+    }
+
+    enum class StreamProbeResult {
+        OK,
+        REFUSED,
+        UNREACHABLE
+    }
 
     @Volatile
     private var preferredStreamClientKey: String? = null
 
-    /** Quick full/chunk probe so fallback retries never hand a 403-trapped URL to ExoPlayer. */
-    fun isStreamReachable(url: String, headers: Map<String, String> = emptyMap()): Boolean {
-        if (!url.startsWith("http")) return false
-        return runCatching {
+    /** Quick media-byte probe so dead/403-trapped URLs are rejected before handing them to ExoPlayer. */
+    fun probeStream(url: String, headers: Map<String, String> = emptyMap()): StreamProbeResult {
+        if (!url.startsWith("http")) return StreamProbeResult.REFUSED
+        return try {
+            val isGoogleVideo = url.contains("googlevideo.com", ignoreCase = true)
+            val parsed = url.toHttpUrlOrNull()
+            val totalLen = parsed?.queryParameter("clen")?.toLongOrNull()
+            val effectiveHeaders = if (headers.isEmpty() && isGoogleVideo) {
+                StreamPlayerClient.forStreamUrl(url).mediaHeaders()
+            } else {
+                headers
+            }
+            val start = if (isGoogleVideo && totalLen != null && totalLen > PROBE_AUTH_BOUNDARY_BYTES + PROBE_READ_BYTES) {
+                PROBE_AUTH_BOUNDARY_BYTES
+            } else {
+                0L
+            }
+            val maxWindow = if (isGoogleVideo) StreamPlayerClient.maxRangeBytesFor(url) else Long.MAX_VALUE
+            val rangeHeader = when {
+                maxWindow != Long.MAX_VALUE -> {
+                    val end = (minOf(start + maxWindow, totalLen ?: Long.MAX_VALUE) - 1L).coerceAtLeast(start)
+                    "bytes=$start-$end"
+                }
+                totalLen != null && totalLen > 0L -> "bytes=$start-${(totalLen - 1L).coerceAtLeast(start)}"
+                else -> "bytes=$start-${start + PROBE_FALLBACK_WINDOW_BYTES - 1L}"
+            }
             val req = Request.Builder()
                 .url(url)
                 .get()
-                .header("Range", "bytes=0-1")
-                .apply {
-                    headers.forEach { (k, v) -> header(k, v) }
+                .header("Range", rangeHeader)
+                .apply { effectiveHeaders.forEach { (k, v) -> header(k, v) } }
+                .build()
+            probeHttpClient.newCall(req).execute().use { resp ->
+                when {
+                    resp.code == 403 || resp.code == 404 || resp.code == 410 -> StreamProbeResult.REFUSED
+                    resp.code !in 200..299 && resp.code != 416 -> StreamProbeResult.UNREACHABLE
+                    resp.code == 416 -> StreamProbeResult.OK
+                    else -> {
+                        val contentType = resp.header("Content-Type").orEmpty()
+                        if (isGoogleVideo && contentType.isNotBlank() && !contentType.startsWith("audio/", ignoreCase = true)) {
+                            StreamProbeResult.REFUSED
+                        } else {
+                            val bytesNeeded = if (totalLen != null && totalLen < PROBE_READ_BYTES) {
+                                totalLen.coerceAtLeast(1L)
+                            } else {
+                                PROBE_READ_BYTES
+                            }
+                            val gotBytes = resp.body?.source()?.request(bytesNeeded) == true
+                            if (gotBytes) StreamProbeResult.OK else StreamProbeResult.UNREACHABLE
+                        }
+                    }
                 }
-                .build()
-            val okHead = probeHttpClient.newCall(req).execute().use { resp ->
-                resp.code == 200 || resp.code == 206
             }
-            if (!okHead) return@runCatching false
-            if (!url.contains("googlevideo.com", ignoreCase = true)) return@runCatching true
-            // Verify un-throttled body access past 512 KB (or clean GET) so PoToken-gated 403 traps are rejected
-            val tailReq = Request.Builder()
-                .url(url)
-                .get()
-                .header("Range", "bytes=524288-524289")
-                .apply { headers.forEach { (k, v) -> header(k, v) } }
-                .build()
-            val midOk = probeHttpClient.newCall(tailReq).execute().use { resp ->
-                resp.code == 200 || resp.code == 206 || resp.code == 416
-            }
-            if (!midOk) return@runCatching false
-            // Verify high-byte forward seeks (~1.5 MB; 416 means shorter audio EOF, still valid)
-            val seekReq = Request.Builder()
-                .url(url)
-                .get()
-                .header("Range", "bytes=1572864-1572865")
-                .apply { headers.forEach { (k, v) -> header(k, v) } }
-                .build()
-            probeHttpClient.newCall(seekReq).execute().use { resp ->
-                resp.code == 200 || resp.code == 206 || resp.code == 416
-            }
-        }.getOrDefault(false)
+        } catch (_: Throwable) {
+            StreamProbeResult.UNREACHABLE
+        }
     }
+
+    /** Convenience boolean wrapper around [probeStream]. */
+    fun isStreamReachable(url: String, headers: Map<String, String> = emptyMap()): Boolean =
+        probeStream(url, headers) == StreamProbeResult.OK
 
     suspend fun warmVisitorData() {
         withContext(Dispatchers.IO) { resolveAnonVisitorData() }
@@ -1129,6 +1194,7 @@ class YtMusicClient @Inject constructor(
         verifyFullStream: Boolean = false
     ): YtMusicDirectStream? = withContext(Dispatchers.IO) {
         if (videoId.isBlank()) return@withContext null
+        val visionOsClient = StreamPlayerClient.visionOs()
         val orderedClients = listOf(
             PlayerClientSpec(
                 key = "ANDROID_VR_165",
@@ -1136,7 +1202,7 @@ class YtMusicClient @Inject constructor(
                 version = "1.65.10",
                 clientId = "28",
                 host = YOUTUBE_ORIGIN,
-                userAgent = "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+                userAgent = StreamPlayerClient.ANDROID_VR_165.userAgent,
                 sdkVersion = 32,
                 deviceMake = "Oculus",
                 deviceModel = "Quest 3",
@@ -1149,10 +1215,48 @@ class YtMusicClient @Inject constructor(
                 version = "20.10.38",
                 clientId = "3",
                 host = YOUTUBE_ORIGIN,
-                userAgent = "com.google.android.youtube/20.10.38 (Linux; U; Android 14; gzip)",
+                userAgent = StreamPlayerClient.ANDROID_20.userAgent,
                 sdkVersion = 34,
                 osName = "Android",
                 osVersion = "14"
+            ),
+            PlayerClientSpec(
+                key = "VISIONOS_0_1",
+                name = "VISIONOS",
+                version = visionOsClient.clientVersion,
+                clientId = "101",
+                host = YOUTUBE_ORIGIN,
+                userAgent = visionOsClient.userAgent,
+                deviceMake = "Apple",
+                deviceModel = "RealityDevice14,1",
+                osName = "visionOS",
+                osVersion = "1.3.21O771"
+            ),
+            PlayerClientSpec(
+                key = "ANDROID_MUSIC_8",
+                name = "ANDROID_MUSIC",
+                version = StreamPlayerClient.ANDROID_MUSIC.clientVersion,
+                clientId = "21",
+                host = MUSIC_ORIGIN,
+                userAgent = StreamPlayerClient.ANDROID_MUSIC.userAgent,
+                sdkVersion = 35,
+                deviceMake = "Google",
+                deviceModel = "Pixel 9 Pro",
+                osName = "Android",
+                osVersion = "15"
+            ),
+            PlayerClientSpec(
+                key = "ANDROID_21",
+                name = "ANDROID",
+                version = StreamPlayerClient.ANDROID_21.clientVersion,
+                clientId = "3",
+                host = YOUTUBE_ORIGIN,
+                userAgent = StreamPlayerClient.ANDROID_21.userAgent,
+                sdkVersion = 35,
+                deviceMake = "Google",
+                deviceModel = "Pixel 9 Pro",
+                osName = "Android",
+                osVersion = "15"
             ),
             PlayerClientSpec(
                 key = "ANDROID_VR_143",
@@ -1160,7 +1264,7 @@ class YtMusicClient @Inject constructor(
                 version = "1.43.32",
                 clientId = "28",
                 host = YOUTUBE_ORIGIN,
-                userAgent = "com.google.android.apps.youtube.vr.oculus/1.43.32 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+                userAgent = StreamPlayerClient.ANDROID_VR_143.userAgent,
                 sdkVersion = 32,
                 deviceMake = "Oculus",
                 deviceModel = "Quest 3",
@@ -1168,28 +1272,37 @@ class YtMusicClient @Inject constructor(
                 osVersion = "12L"
             ),
             PlayerClientSpec(
-                key = "IOS_2010",
+                key = "IOS_21",
                 name = "IOS",
-                version = "20.10.4",
+                version = StreamPlayerClient.IOS_21.clientVersion,
                 clientId = "5",
                 host = YOUTUBE_ORIGIN,
-                userAgent = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+                userAgent = StreamPlayerClient.IOS_21.userAgent,
                 deviceMake = "Apple",
                 deviceModel = "iPhone16,2",
                 osName = "iPhone",
                 osVersion = "18.3.2.22D82"
             ),
             PlayerClientSpec(
-                key = "IOS_2003",
+                key = "IOS_2010",
                 name = "IOS",
-                version = "20.03.02",
+                version = StreamPlayerClient.IOS_20.clientVersion,
                 clientId = "5",
                 host = YOUTUBE_ORIGIN,
-                userAgent = "com.google.ios.youtube/20.03.02 (iPhone16,2; U; CPU iOS 18_2 like Mac OS X;)",
+                userAgent = StreamPlayerClient.IOS_20.userAgent,
                 deviceMake = "Apple",
                 deviceModel = "iPhone16,2",
                 osName = "iPhone",
-                osVersion = "18.2"
+                osVersion = "18.3.2.22D82"
+            ),
+            PlayerClientSpec(
+                key = "TVHTML5",
+                name = "TVHTML5",
+                version = StreamPlayerClient.TVHTML5.clientVersion,
+                clientId = "7",
+                host = YOUTUBE_ORIGIN,
+                userAgent = StreamPlayerClient.TVHTML5.userAgent,
+                origin = YOUTUBE_ORIGIN
             )
         )
 
@@ -1246,6 +1359,7 @@ class YtMusicClient @Inject constructor(
         // Resolve visitorData once if missing on fallback retries so mobile carrier IPs succeed cleanly
         val allowVisitorResolve = cachedAnonVisitorData == null
         val fallbackClients = if (!shouldVerifyReachability) orderedClients.drop(2) else orderedClients
+        var attemptedIpv4Trial = false
         for (client in fallbackClients) {
             val candidates = fetchPlayerAudioCandidatesForClient(
                 videoId = videoId,
@@ -1254,15 +1368,50 @@ class YtMusicClient @Inject constructor(
                 allowVisitorResolve = allowVisitorResolve
             )
             if (candidates.isEmpty()) continue
-            val picked = if (shouldVerifyReachability) {
-                candidates.take(2).firstOrNull { isStreamReachable(it.url, it.headers) }
+            if (shouldVerifyReachability) {
+                var sawRefused = false
+                for (candidate in candidates.take(2)) {
+                    when (probeStream(candidate.url, candidate.headers)) {
+                        StreamProbeResult.OK -> {
+                            preferredStreamClientKey = client.key
+                            com.nivak.player.data.addons.StreamTransportRegistry.declareHeaders(candidate.url, candidate.headers)
+                            return@withContext candidate
+                        }
+                        StreamProbeResult.REFUSED -> sawRefused = true
+                        StreamProbeResult.UNREACHABLE -> Unit
+                    }
+                }
+                // Dual-stack IPv4/IPv6 mismatch fix: retry this client once with YouTube pinned to IPv4
+                if (sawRefused && !attemptedIpv4Trial && YouTubeAddressFamilyGuard.beginIpv4Trial()) {
+                    attemptedIpv4Trial = true
+                    var ipv4Success = false
+                    try {
+                        val ipv4Candidates = fetchPlayerAudioCandidatesForClient(
+                            videoId = videoId,
+                            spec = client,
+                            excludedUrls = excludedUrls,
+                            allowVisitorResolve = allowVisitorResolve
+                        )
+                        val pickedIpv4 = ipv4Candidates.take(2).firstOrNull {
+                            probeStream(it.url, it.headers) == StreamProbeResult.OK
+                        }
+                        if (pickedIpv4 != null) {
+                            ipv4Success = true
+                            preferredStreamClientKey = client.key
+                            com.nivak.player.data.addons.StreamTransportRegistry.declareHeaders(pickedIpv4.url, pickedIpv4.headers)
+                            return@withContext pickedIpv4
+                        }
+                    } finally {
+                        YouTubeAddressFamilyGuard.endIpv4Trial(ipv4Success)
+                    }
+                }
             } else {
-                candidates.firstOrNull()
-            }
-            if (picked != null) {
-                preferredStreamClientKey = client.key
-                com.nivak.player.data.addons.StreamTransportRegistry.declareHeaders(picked.url, picked.headers)
-                return@withContext picked
+                val picked = candidates.firstOrNull()
+                if (picked != null) {
+                    preferredStreamClientKey = client.key
+                    com.nivak.player.data.addons.StreamTransportRegistry.declareHeaders(picked.url, picked.headers)
+                    return@withContext picked
+                }
             }
         }
         null
@@ -1279,7 +1428,8 @@ class YtMusicClient @Inject constructor(
         val deviceMake: String? = null,
         val deviceModel: String? = null,
         val osName: String? = null,
-        val osVersion: String? = null
+        val osVersion: String? = null,
+        val origin: String? = null
     )
 
     private fun fetchPlayerAudioCandidatesForClient(
@@ -1318,7 +1468,13 @@ class YtMusicClient @Inject constructor(
                 .header("User-Agent", spec.userAgent)
                 .header("X-YouTube-Client-Name", spec.clientId)
                 .header("X-YouTube-Client-Version", spec.version)
-                .apply { visitor?.let { header("X-Goog-Visitor-Id", it) } }
+                .apply {
+                    spec.origin?.let {
+                        header("Origin", it)
+                        header("Referer", "$it/")
+                    }
+                    visitor?.let { header("X-Goog-Visitor-Id", it) }
+                }
                 .build()
             val text = httpClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return emptyList()
@@ -1339,7 +1495,13 @@ class YtMusicClient @Inject constructor(
                 loudnessDbByVideoId[videoId] = loudnessDb
             }
             val streamingData = root.optJSONObject("streamingData") ?: return emptyList()
-            val mediaHeaders = mapOf("User-Agent" to spec.userAgent)
+            val fallbackMediaHeaders = buildMap {
+                put("User-Agent", spec.userAgent)
+                spec.origin?.let {
+                    put("Origin", it)
+                    put("Referer", "$it/")
+                }
+            }
 
             fun collectAudio(arr: JSONArray?): List<Pair<Int, YtMusicDirectStream>> {
                 if (arr == null) return emptyList()
@@ -1350,6 +1512,11 @@ class YtMusicClient @Inject constructor(
                     if (!mime.startsWith("audio/")) continue
                     val url = f.optString("url").trim()
                     if (!url.startsWith("http") || url in excludedUrls) continue
+                    val mediaHeaders = if (url.toHttpUrlOrNull()?.queryParameter("c") != null) {
+                        StreamPlayerClient.forStreamUrl(url).mediaHeaders()
+                    } else {
+                        fallbackMediaHeaders
+                    }
                     val bitrate = f.optInt("bitrate", 0)
                     val sr = f.optString("audioSampleRate").toIntOrNull() ?: 48000
                     val isOpus = mime.contains("opus", true)
@@ -2999,6 +3166,9 @@ class YtMusicClient @Inject constructor(
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private const val MUSIC_ORIGIN = "https://music.youtube.com"
         private const val YOUTUBE_ORIGIN = "https://www.youtube.com"
+        private const val PROBE_AUTH_BOUNDARY_BYTES = 1024L * 1024L
+        private const val PROBE_READ_BYTES = 16L * 1024L
+        private const val PROBE_FALLBACK_WINDOW_BYTES = 256L * 1024L
         private const val USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36"
 

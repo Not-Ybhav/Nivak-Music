@@ -2,6 +2,7 @@ package com.nivak.player.data.sources
 
 import com.nivak.player.data.addons.StreamTransportRegistry
 import com.nivak.player.data.ytmusic.OnlineSearchFilter
+import com.nivak.player.data.ytmusic.StreamPlayerClient
 import com.nivak.player.data.ytmusic.YtMusicClient
 import com.nivak.player.data.ytmusic.YtMusicItem
 import com.nivak.player.data.ytmusic.YtMusicItemKind
@@ -56,7 +57,7 @@ class YouTubeMusicSource @Inject constructor(
     init {
         // Defer NewPipe initialization & visitorData warmup off the main thread so Hilt injection stays fast
         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO).launch {
-            ensureNewPipeInitialized()
+            ensureNewPipeInitialized(ytMusicClient.createNewPipeHttpClient())
             ytMusicClient.warmVisitorData()
         }
     }
@@ -183,7 +184,7 @@ class YouTubeMusicSource @Inject constructor(
         withContext(Dispatchers.IO) {
             val videoId = cleanVideoId(trackId)
                 ?: return@withContext Result.failure(MusicSourceException.Unavailable("Invalid track ID."))
-            ensureNewPipeInitialized()
+            ensureNewPipeInitialized(ytMusicClient.createNewPipeHttpClient())
             runCatching {
                 val extractor = ServiceList.YouTube.getStreamExtractor("https://www.youtube.com/watch?v=$videoId")
                 extractor.fetchPage()
@@ -191,12 +192,13 @@ class YouTubeMusicSource @Inject constructor(
                     .filter { !it.content.isNullOrBlank() && it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP }
                 val picked = selectBestAudioStream(progressive)
                 val resolved = picked?.let { buildResolvedStream(videoId, it) }
+                val thumbs = runCatching { extractor.thumbnails }.getOrDefault(emptyList())
                 MusicTrackDetails(
                     trackId = videoId,
                     title = extractor.name.orEmpty(),
                     artist = extractor.uploaderName.orEmpty(),
                     durationSec = extractor.length.coerceAtLeast(0L).toInt(),
-                    artworkUrl = bestNewPipeThumb(extractor.thumbnails),
+                    artworkUrl = bestNewPipeThumb(thumbs),
                     bestStream = resolved,
                     alternateStreamsCount = progressive.size
                 )
@@ -213,7 +215,7 @@ class YouTubeMusicSource @Inject constructor(
     ): Result<ResolvedAudioStream> = withContext(Dispatchers.IO) {
         val videoId = cleanVideoId(trackId)
             ?: return@withContext Result.failure(MusicSourceException.Unavailable("Invalid YouTube track ID."))
-        ensureNewPipeInitialized()
+        ensureNewPipeInitialized(ytMusicClient.createNewPipeHttpClient())
 
         if (!forceRefresh) {
             val cached = streamCache[videoId]
@@ -327,7 +329,12 @@ class YouTubeMusicSource @Inject constructor(
                 }
             )
             val picked = if (verifyReachability) {
-                progressive.take(3).firstOrNull { ytMusicClient.isStreamReachable(it.content) }
+                progressive.take(3).firstOrNull { stream ->
+                    ytMusicClient.isStreamReachable(
+                        stream.content,
+                        StreamPlayerClient.forStreamUrl(stream.content).mediaHeaders()
+                    )
+                }
             } else {
                 progressive.firstOrNull()
             }
@@ -385,7 +392,7 @@ class YouTubeMusicSource @Inject constructor(
             sampleRateHz = 48_000,
             isLossless = false,
             expiresAtMs = parseExpiresAtMs(s.content),
-            headers = emptyMap()
+            headers = StreamPlayerClient.forStreamUrl(s.content).mediaHeaders()
         )
     }
 
@@ -459,11 +466,11 @@ class YouTubeMusicSource @Inject constructor(
         @Volatile
         private var initialized = false
 
-        fun ensureNewPipeInitialized() {
+        fun ensureNewPipeInitialized(client: okhttp3.OkHttpClient = NewPipeOkHttpDownloader.defaultHttpClient()) {
             if (initialized) return
             synchronized(this) {
                 if (!initialized) {
-                    NewPipe.init(NewPipeOkHttpDownloader())
+                    NewPipe.init(NewPipeOkHttpDownloader(client))
                     initialized = true
                 }
             }
