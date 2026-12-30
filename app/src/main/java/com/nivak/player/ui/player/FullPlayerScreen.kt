@@ -83,6 +83,7 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Gradient
 import androidx.compose.material.icons.rounded.Group
+import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
@@ -174,6 +175,7 @@ import com.nivak.player.ui.components.NivakContextMenu
 import com.nivak.player.ui.components.OscilloscopeProgressBar
 import com.nivak.player.ui.components.SquigglyWaveformProgressBar
 import com.nivak.player.ui.components.TransitioningArtworkStage
+import com.nivak.player.ui.components.StardustProgressBar
 import com.nivak.player.ui.components.WaveformProgressBar
 import com.nivak.player.ui.components.drawAutoMixTriggerMarker
 import com.nivak.player.ui.components.fallbackGradientColors
@@ -1470,22 +1472,22 @@ private fun VinylStudioTransportRow(
             icon = Icons.Rounded.SkipPrevious,
             contentDescription = "Previous",
             tint = ink.primary,
-            iconSize = 38.dp,
+            iconSize = 48.dp,
             onClick = onPrevious,
             modifier = Modifier
-                .size(54.dp)
+                .size(68.dp)
                 .clip(CircleShape)
         )
 
         AnimatedPlayPauseButton(
             isPlaying = playbackState.isPlaying,
             tint = ink.playBtnFg,
-            size = 38.dp,
+            size = 50.dp,
             haloColor = ink.playBtnFg,
             containerColor = ink.playBtnBg,
             onClick = onPlayPause,
             modifier = Modifier
-                .size(72.dp)
+                .size(84.dp)
                 .shadow(10.dp, CircleShape)
                 .clip(CircleShape)
         )
@@ -1495,10 +1497,10 @@ private fun VinylStudioTransportRow(
             icon = Icons.Rounded.SkipNext,
             contentDescription = "Next",
             tint = ink.primary,
-            iconSize = 38.dp,
+            iconSize = 48.dp,
             onClick = onNext,
             modifier = Modifier
-                .size(54.dp)
+                .size(68.dp)
                 .clip(CircleShape)
         )
 
@@ -1549,7 +1551,7 @@ private fun VinylStudioUtilityRow(
         )
         Box(contentAlignment = Alignment.Center) {
             CircularPlayerUtilityButton(
-                icon = Icons.Rounded.Group,
+                icon = Icons.Rounded.Headphones,
                 contentDescription = "Listen Together",
                 isActive = isInListenTogetherRoom,
                 bg = ink.glassBtnBg,
@@ -3102,24 +3104,24 @@ private fun ImmersiveControlsDeck(
                     icon = com.nivak.player.ui.components.NivakModernIcons.TransportPrev,
                     contentDescription = "Previous",
                     tint = ink,
-                    iconSize = 44.dp,
+                    iconSize = 62.dp,
                     onClick = onPrevious,
                     modifier = Modifier
-                        .size(62.dp)
+                        .size(84.dp)
                         .graphicsLayer { alpha = secondaryUiAlpha }
                         .clip(CircleShape)
                 )
                 AnimatedPlayPauseButton(
                     isPlaying = playbackState.isPlaying,
                     tint = ink,
-                    size = 44.dp,
+                    size = 68.dp,
                     haloColor = ink,
-                    containerColor = ink.copy(alpha = 0.14f),
-                    borderWidth = 0.75.dp,
-                    borderColor = ink.copy(alpha = 0.16f),
+                    containerColor = Color.Transparent,
+                    borderWidth = 0.dp,
+                    borderColor = Color.Transparent,
                     onClick = onPlayPause,
                     modifier = Modifier
-                        .size(72.dp)
+                        .size(96.dp)
                         .onGloballyPositioned { onPlayBounds(it.boundsInRoot()) }
                         .graphicsLayer { alpha = morphSourceAlpha }
                         .clip(CircleShape)
@@ -3129,10 +3131,10 @@ private fun ImmersiveControlsDeck(
                     icon = com.nivak.player.ui.components.NivakModernIcons.TransportNext,
                     contentDescription = "Next",
                     tint = ink,
-                    iconSize = 44.dp,
+                    iconSize = 62.dp,
                     onClick = onNext,
                     modifier = Modifier
-                        .size(62.dp)
+                        .size(84.dp)
                         .onGloballyPositioned { onNextBounds(it.boundsInRoot()) }
                         .graphicsLayer { alpha = morphSourceAlpha }
                         .clip(CircleShape)
@@ -3601,6 +3603,18 @@ internal fun PlayerProgressBarSwitch(
 ) {
     val blinkAlpha = rememberAutoMixBlinkAlpha(isAutoMixing)
     when (style) {
+        ProgressBarStyle.STARDUST -> {
+            StardustProgressBar(
+                progress = progress,
+                isPlaying = isPlaying,
+                activeColor = activeColor,
+                inactiveColor = inactiveColor,
+                autoMixWindowFraction = autoMixWindowFraction,
+                isAutoMixing = isAutoMixing,
+                onSeekChange = onSeekChange,
+                onSeekFinish = onSeekFinish
+            )
+        }
         ProgressBarStyle.WAVEFORM -> {
             WaveformProgressBar(
                 songId = songId,
@@ -4166,7 +4180,7 @@ internal fun ListenTogetherIconBadgeButton(
         contentAlignment = Alignment.Center
     ) {
         Icon(
-            imageVector = Icons.Rounded.Group,
+            imageVector = Icons.Rounded.Headphones,
             contentDescription = "Listen Together",
             tint = if (isInRoom) accentTint else tint,
             modifier = Modifier.size(iconSize)

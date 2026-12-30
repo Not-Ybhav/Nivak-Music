@@ -80,8 +80,14 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import com.nivak.player.ui.theme.LocalHasGlobalAmbientBg
+import com.nivak.player.ui.theme.LocalScrollCurveViewport
 import com.nivak.player.ui.theme.NivakSwitch
+import com.nivak.player.ui.theme.rememberScrollCurveViewport
+import com.nivak.player.ui.theme.scrollCurveItem
+import com.nivak.player.ui.theme.scrollCurveViewport
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -105,6 +111,7 @@ import com.nivak.player.domain.model.DownloadQualityOption
 import com.nivak.player.domain.model.FolderItem
 import com.nivak.player.domain.model.HomeSectionItem
 import com.nivak.player.domain.model.OutputPrecisionMode
+import com.nivak.player.domain.model.TransitionMode
 import com.nivak.player.ui.theme.NivakThemeTokens
 import com.nivak.player.ui.theme.pressableScale
 
@@ -257,6 +264,7 @@ internal fun PlaybackBitChordPage(
     onGaplessChange: (Boolean) -> Unit,
     onCrossfadeChange: (Int) -> Unit,
     onHapticsChange: (Boolean) -> Unit,
+    onOpenTransitions: () -> Unit = {},
     onOpenEqualizer: () -> Unit,
     onBack: () -> Unit
 ) {
@@ -338,42 +346,21 @@ internal fun PlaybackBitChordPage(
             }
         }
 
-        item { PreferenceGroupHeading("AutoMix", showTopDivider = false, addTopSpacing = true) }
+        item { PreferenceGroupHeading("Transitions", showTopDivider = false, addTopSpacing = true) }
         item {
+            val transitionSummary = when (settings.transitionMode) {
+                TransitionMode.OFF -> "Off"
+                TransitionMode.CROSSFADE -> "${settings.crossfadeSeconds.coerceAtLeast(1)}s fade"
+                TransitionMode.AUTOMIX -> settings.autoMixStyle.displayName
+                TransitionMode.CROSSMIX -> "${settings.crossmixLength.displayName} • ${settings.crossmixStyle.displayName}"
+            }
             PreferenceCardGroup {
-                PreferenceToggleRow(
-                    icon = Icons.Rounded.AutoAwesome,
-                    title = "Automix",
-                    badgeText = "BETA",
-                    checked = settings.autoMixEnabled,
-                    onCheckedChange = onAutoMixEnabledChange
-                )
-                if (settings.autoMixEnabled) {
-                    PreferenceToggleRow(
-                        icon = Icons.Rounded.Album,
-                        title = "Mix album tracks",
-                        checked = settings.autoMixMixAlbumTracks,
-                        onCheckedChange = actions.onAutoMixMixAlbumTracksChange
-                    )
-                    PreferenceToggleRow(
-                        icon = Icons.Rounded.BurstMode,
-                        title = "Mini-player art transition",
-                        checked = settings.autoMixMiniPlayerArtTransition,
-                        onCheckedChange = actions.onAutoMixMiniPlayerArtTransitionChange
-                    )
-                    PreferenceValueRow(
-                        icon = Icons.Rounded.Tune,
-                        title = "Automix style",
-                        value = settings.autoMixStyle.displayName,
-                        onClick = onOpenAutoMixStyleDialog
-                    )
-                }
                 PreferenceValueRow(
-                    icon = Icons.Rounded.Speed,
-                    title = "Automix performance",
-                    subtitle = "Sets how much CPU background analysis may use",
-                    value = settings.autoMixPerformanceMode.displayName,
-                    onClick = actions.onOpenAutomixPerformance
+                    icon = Icons.Rounded.SwapHoriz,
+                    title = "Transitions",
+                    subtitle = "Crossfade, Automix & smart beat-matched Crossmix",
+                    value = "${settings.transitionMode.displayName} ($transitionSummary)",
+                    onClick = onOpenTransitions
                 )
             }
         }
@@ -417,30 +404,6 @@ internal fun PlaybackBitChordPage(
                     checked = settings.gaplessPlayback,
                     onCheckedChange = onGaplessChange
                 )
-                if (!settings.autoMixEnabled) {
-                    Column(modifier = Modifier.padding(vertical = 12.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Rounded.SwapHoriz, null, tint = tokens.textSecondary, modifier = Modifier.size(22.dp))
-                            Spacer(modifier = Modifier.width(14.dp))
-                            Text(
-                                "Manual Crossfade • ${if (settings.crossfadeSeconds == 0) "Off" else "${settings.crossfadeSeconds}s"}",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = tokens.textPrimary
-                            )
-                        }
-                        Slider(
-                            value = settings.crossfadeSeconds.toFloat(),
-                            onValueChange = { onCrossfadeChange(it.toInt()) },
-                            valueRange = 0f..12f,
-                            steps = 11,
-                            colors = SliderDefaults.colors(
-                                thumbColor = tokens.accent,
-                                activeTrackColor = tokens.accent,
-                                inactiveTrackColor = tokens.surfaceHighest
-                            )
-                        )
-                    }
-                }
             }
         }
 
@@ -675,7 +638,7 @@ internal fun ContentPreferencesSettingsPage(
                 )
                 PreferenceToggleRow(
                     icon = Icons.Rounded.VideocamOff,
-                    title = "Hide videos from Home",
+                    title = "Hide videos",
                     checked = settings.hideVideosFromHome,
                     onCheckedChange = actions.onHideVideosFromHomeChange
                 )
@@ -863,7 +826,13 @@ private fun PreferenceSubShell(
     content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit
 ) {
     val tokens = NivakThemeTokens.colors
-    Column(modifier = Modifier.fillMaxSize().background(tokens.background)) {
+    val hasAmbient = LocalHasGlobalAmbientBg.current
+    val viewport = rememberScrollCurveViewport()
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(if (hasAmbient) Color.Transparent else tokens.background)
+    ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -890,11 +859,15 @@ private fun PreferenceSubShell(
             color = tokens.textPrimary,
             modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
         )
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
-            content = content
-        )
+        CompositionLocalProvider(LocalScrollCurveViewport provides viewport) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .scrollCurveViewport(viewport),
+                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
+                content = content
+            )
+        }
     }
 }
 
@@ -927,8 +900,16 @@ fun PreferenceGroupHeading(
 
 @Composable
 private fun PreferenceCardGroup(content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
+    val tokens = NivakThemeTokens.colors
+    val shape = RoundedCornerShape(22.dp)
     Column(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .scrollCurveItem()
+            .clip(shape)
+            .background(tokens.surfaceElevated)
+            .border(0.75.dp, tokens.glassBorder, shape)
+            .padding(horizontal = 14.dp, vertical = 4.dp),
         content = content
     )
 }

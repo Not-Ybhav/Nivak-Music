@@ -3,24 +3,23 @@ package com.nivak.player.ui.theme
 import android.app.Activity
 import android.content.ContextWrapper
 import android.os.Build
-import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.dynamicDarkColorScheme
-import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Density
@@ -125,19 +124,22 @@ private val DefaultDarkNivakColors = NivakColors(
 )
 
 val LocalNivakColors = staticCompositionLocalOf { DefaultDarkNivakColors }
+val LocalDynamicSongPalette = staticCompositionLocalOf {
+    listOf(Color(0xFF9AB4FF), Color(0xFF6E8AE6), Color(0xFF2B3554), Color(0xFF141824))
+}
+val LocalHasGlobalAmbientBg = staticCompositionLocalOf { false }
 
 object NivakThemeTokens {
     val colors: NivakColors
         @Composable get() = LocalNivakColors.current
 }
 
-private fun lightFriendlyAccent(profile: ColorProfile): Color = when (profile) {
-    ColorProfile.CHROME -> Color(0xFF1E222B)
-    ColorProfile.PLATINUM -> Color(0xFF6B6257)
-    ColorProfile.MIDNIGHT -> Color(0xFF4F46E5)
-    ColorProfile.CRIMSON -> Color(0xFFE11D48)
-    ColorProfile.EMERALD -> Color(0xFF059669)
-    ColorProfile.AMBER -> Color(0xFFD97706)
+private fun adaptSongAccent(color: Color, isDark: Boolean): Color {
+    val hsl = FloatArray(3)
+    androidx.core.graphics.ColorUtils.colorToHSL(color.toArgb(), hsl)
+    hsl[1] = hsl[1].coerceIn(0.32f, 0.78f)
+    hsl[2] = if (isDark) hsl[2].coerceIn(0.62f, 0.78f) else hsl[2].coerceIn(0.32f, 0.48f)
+    return Color(androidx.core.graphics.ColorUtils.HSLToColor(hsl))
 }
 
 private fun contrastingOnColor(bg: Color): Color =
@@ -168,167 +170,189 @@ private val NivakTypography = Typography(
 @Composable
 fun NivakTheme(
     themeMode: AppThemeMode = AppThemeMode.DARK,
-    colorProfile: ColorProfile = ColorProfile.CHROME,
-    dynamicColor: Boolean = false,
+    pureBlack: Boolean = false,
+    @Suppress("UNUSED_PARAMETER") colorProfile: ColorProfile = ColorProfile.CHROME,
+    dynamicColor: Boolean = true,
+    songPalette: List<Color> = emptyList(),
     hapticsEnabled: Boolean = true,
     reducedEffects: Boolean = false,
     content: @Composable () -> Unit
 ) {
-    val isDark = when (themeMode) {
-        AppThemeMode.DARK -> true
-        AppThemeMode.LIGHT -> false
-        AppThemeMode.SYSTEM -> isSystemInDarkTheme()
+    val isDark = themeMode != AppThemeMode.LIGHT
+    val fallbackPrimaryDark = Color(0xFFDADEE8)
+    val fallbackPrimaryLight = Color(0xFF232734)
+
+    val hasSongAccent = dynamicColor && songPalette.isNotEmpty()
+    val rawPrimary = if (hasSongAccent) {
+        adaptSongAccent(songPalette[0], isDark)
+    } else if (isDark) fallbackPrimaryDark else fallbackPrimaryLight
+
+    val rawSecondary = if (hasSongAccent) {
+        adaptSongAccent(songPalette.getOrElse(1) { songPalette[0] }, isDark)
+    } else if (isDark) Color(0xFFB5C0D6) else Color(0xFF454E68)
+
+    val effectiveAccent by animateColorAsState(
+        targetValue = rawPrimary,
+        animationSpec = tween(650),
+        label = "nivak_dynamic_primary"
+    )
+    val effectiveAccentSoft by animateColorAsState(
+        targetValue = rawSecondary,
+        animationSpec = tween(650),
+        label = "nivak_dynamic_secondary"
+    )
+
+    val isPureOled = isDark && pureBlack
+    val darkBgTarget = if (isPureOled) {
+        Color(0xFF000000)
+    } else {
+        lerp(Color(0xFF111318), effectiveAccent, if (hasSongAccent) 0.055f else 0.015f)
     }
-    val context = LocalContext.current
+    val darkSurfaceTarget = if (isPureOled) {
+        Color(0xFF08090C)
+    } else {
+        lerp(Color(0xFF171A21), effectiveAccent, if (hasSongAccent) 0.07f else 0.02f)
+    }
+    val lightBgTarget = lerp(Color(0xFFF6F7FB), effectiveAccent, if (hasSongAccent) 0.055f else 0.015f)
 
-    val profilePrimaryDark = Color(colorProfile.primaryHex)
-    val profileAccentDark = Color(colorProfile.accentHex)
-    val profileSurfaceDark = Color(colorProfile.surfaceHex)
-    val profilePrimaryLight = lightFriendlyAccent(colorProfile)
-    val isChrome = colorProfile == ColorProfile.CHROME
+    val darkBg by animateColorAsState(darkBgTarget, tween(550), label = "nivak_dark_bg")
+    val darkSurface by animateColorAsState(darkSurfaceTarget, tween(550), label = "nivak_dark_surface")
+    val lightBg by animateColorAsState(lightBgTarget, tween(550), label = "nivak_light_bg")
 
-    // Subtle tinted dark background so every color palette creates an immediate, unmistakable mood
-    val darkBg = if (isChrome) Color(0xFF000000) else lerp(Color(0xFF000000), profilePrimaryDark, 0.045f)
-    val lightBg = if (isChrome) Color(0xFFF8F9FB) else lerp(Color(0xFFFFFFFF), profilePrimaryLight, 0.035f)
-
-    val colorScheme = when {
-        dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
-            if (isDark) dynamicDarkColorScheme(context).copy(background = Color(0xFF000000))
-            else dynamicLightColorScheme(context)
-        }
-        isDark -> darkColorScheme(
-            primary = profilePrimaryDark,
-            onPrimary = contrastingOnColor(profilePrimaryDark),
-            primaryContainer = profilePrimaryDark.copy(alpha = if (isChrome) 0.16f else 0.22f),
-            onPrimaryContainer = profileAccentDark,
-            secondary = profileAccentDark,
-            onSecondary = contrastingOnColor(profileAccentDark),
-            secondaryContainer = lerp(Color(0xFF1A1B20), profilePrimaryDark, 0.10f),
-            onSecondaryContainer = profileAccentDark,
+    val colorScheme = if (isDark) {
+        darkColorScheme(
+            primary = effectiveAccent,
+            onPrimary = contrastingOnColor(effectiveAccent),
+            primaryContainer = effectiveAccent.copy(alpha = if (hasSongAccent) 0.24f else 0.16f),
+            onPrimaryContainer = effectiveAccentSoft,
+            secondary = effectiveAccentSoft,
+            onSecondary = contrastingOnColor(effectiveAccentSoft),
+            secondaryContainer = lerp(if (isPureOled) Color(0xFF13151B) else Color(0xFF1F222C), effectiveAccent, 0.14f),
+            onSecondaryContainer = if (hasSongAccent) effectiveAccentSoft else Color(0xFFE6E9F2),
             tertiary = Color(0xFFF5B841),
             background = darkBg,
             onBackground = Color(0xFFF7F8FA),
-            surface = profileSurfaceDark,
+            surface = darkSurface,
             onSurface = Color(0xFFF7F8FA),
-            surfaceVariant = lerp(Color(0xFF17181E), profilePrimaryDark, 0.08f),
-            onSurfaceVariant = Color(0xFFAEB4C2),
-            outline = lerp(Color(0xFF282A32), profilePrimaryDark, 0.14f),
+            surfaceVariant = lerp(if (isPureOled) Color(0xFF121419) else Color(0xFF1D2029), effectiveAccent, 0.10f),
+            onSurfaceVariant = Color(0xFFB3B9C8),
+            outline = lerp(Color(0xFF2C2F3A), effectiveAccent, 0.18f),
             error = Color(0xFFFF5C5C)
         )
-        else -> lightColorScheme(
-            primary = profilePrimaryLight,
-            onPrimary = contrastingOnColor(profilePrimaryLight),
-            primaryContainer = profilePrimaryLight.copy(alpha = 0.15f),
-            onPrimaryContainer = profilePrimaryLight,
-            secondary = profilePrimaryLight,
-            onSecondary = contrastingOnColor(profilePrimaryLight),
-            secondaryContainer = lerp(Color(0xFFEEEEF3), profilePrimaryLight, 0.07f),
-            onSecondaryContainer = Color(0xFF14151A),
+    } else {
+        lightColorScheme(
+            primary = effectiveAccent,
+            onPrimary = contrastingOnColor(effectiveAccent),
+            primaryContainer = effectiveAccent.copy(alpha = if (hasSongAccent) 0.18f else 0.12f),
+            onPrimaryContainer = effectiveAccent,
+            secondary = effectiveAccentSoft,
+            onSecondary = contrastingOnColor(effectiveAccentSoft),
+            secondaryContainer = lerp(Color(0xFFECEDF4), effectiveAccent, 0.10f),
+            onSecondaryContainer = Color(0xFF14161D),
             tertiary = Color(0xFFB45309),
             background = lightBg,
             onBackground = Color(0xFF111216),
             surface = Color(0xFFFFFFFF),
             onSurface = Color(0xFF111216),
-            surfaceVariant = lerp(Color(0xFFEEEEF3), profilePrimaryLight, 0.06f),
-            onSurfaceVariant = Color(0xFF5A5F6E),
-            outline = lerp(Color(0xFFDADCE6), profilePrimaryLight, 0.12f),
+            surfaceVariant = lerp(Color(0xFFEDEFF5), effectiveAccent, 0.08f),
+            onSurfaceVariant = Color(0xFF565B6B),
+            outline = lerp(Color(0xFFD6D9E4), effectiveAccent, 0.14f),
             error = Color(0xFFDC2626)
         )
     }
-
-    val effectiveAccent = if (dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        colorScheme.primary
-    } else if (isDark) profilePrimaryDark else profilePrimaryLight
-
-    val effectiveAccentSoft = if (dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        colorScheme.secondary
-    } else if (isDark) profileAccentDark else lerp(profilePrimaryLight, Color.Black, 0.12f)
 
     val nivakColors = if (isDark) {
         NivakColors(
             isDark = true,
             background = darkBg,
-            surface = profileSurfaceDark,
-            surfaceElevated = lerp(Color(0xFF15161B), effectiveAccent, 0.07f),
-            surfaceHighest = lerp(Color(0xFF22242C), effectiveAccent, 0.11f),
-            glassSurface = lerp(profileSurfaceDark, effectiveAccent, 0.06f),
-            glassBorder = lerp(Color.White, effectiveAccent, 0.35f).copy(alpha = 0.14f),
+            surface = darkSurface,
+            surfaceElevated = lerp(if (isPureOled) Color(0xFF0E1015) else Color(0xFF1B1E27), effectiveAccent, if (hasSongAccent) 0.09f else 0.03f),
+            surfaceHighest = lerp(if (isPureOled) Color(0xFF181A22) else Color(0xFF252934), effectiveAccent, if (hasSongAccent) 0.13f else 0.05f),
+            glassSurface = lerp(darkSurface, effectiveAccent, if (hasSongAccent) 0.10f else 0.03f),
+            glassBorder = lerp(Color.White, effectiveAccent, if (hasSongAccent) 0.42f else 0.18f).copy(alpha = 0.15f),
             glassHighlight = effectiveAccentSoft,
             textPrimary = Color(0xFFFFFFFF),
-            textSecondary = Color(0xFFB6BCC9),
-            textMuted = Color(0xFF777E8E),
+            textSecondary = Color(0xFFB8BECC),
+            textMuted = Color(0xFF7B8293),
             divider = lerp(Color.White, effectiveAccent, 0.25f).copy(alpha = 0.09f),
-            iconCircleBg = lerp(Color(0xFF191A21), effectiveAccent, 0.10f),
-            selectedRowBg = effectiveAccent.copy(alpha = if (isChrome) 0.18f else 0.22f),
+            iconCircleBg = lerp(Color(0xFF1D202A), effectiveAccent, if (hasSongAccent) 0.16f else 0.06f),
+            selectedRowBg = effectiveAccent.copy(alpha = if (hasSongAccent) 0.22f else 0.16f),
             accent = effectiveAccent,
             accentSoft = effectiveAccentSoft,
             onAccent = contrastingOnColor(effectiveAccent),
             chipActiveBg = effectiveAccent,
             chipActiveFg = contrastingOnColor(effectiveAccent),
-            chipInactiveBg = lerp(Color(0xFF16171D), effectiveAccent, 0.06f),
-            chipInactiveFg = Color(0xFFC0C6D2),
+            chipInactiveBg = lerp(if (isPureOled) Color(0xFF121419) else Color(0xFF1B1E26), effectiveAccent, 0.08f),
+            chipInactiveFg = Color(0xFFC3C9D6),
             switchActiveTrack = effectiveAccent,
             switchActiveThumb = contrastingOnColor(effectiveAccent),
-            switchInactiveTrack = Color(0xFF22242E),
-            switchInactiveThumb = Color.White,
-            switchBorder = lerp(Color(0xFF363946), effectiveAccent, 0.22f),
-            navBarBg = lerp(Color(0xFF101116), effectiveAccent, 0.06f),
-            navBarActivePill = effectiveAccent.copy(alpha = if (isChrome) 0.22f else 0.26f),
-            navBarActiveFg = if (isChrome) Color.White else effectiveAccentSoft,
-            navBarInactiveFg = Color(0xFF818796),
-            miniPlayerTint = lerp(Color(0xFF16171D), effectiveAccent, 0.12f),
-            dialogBg = lerp(Color(0xFF0C0D11), effectiveAccent, 0.05f),
-            dialogBorder = lerp(Color.White, effectiveAccent, 0.30f).copy(alpha = 0.14f),
-            controlButtonBg = Color.White.copy(alpha = 0.12f),
-            controlButtonBorder = effectiveAccent.copy(alpha = 0.20f),
+            switchInactiveTrack = Color(0xFF262934),
+            switchInactiveThumb = Color(0xFF9EA5B5),
+            switchBorder = lerp(Color(0xFF3E4252), effectiveAccent, 0.25f),
+            navBarBg = lerp(if (isPureOled) Color(0xFF0A0B0F) else Color(0xFF161820), effectiveAccent, if (hasSongAccent) 0.18f else 0.04f),
+            navBarActivePill = effectiveAccent.copy(alpha = if (hasSongAccent) 0.28f else 0.20f),
+            navBarActiveFg = if (hasSongAccent) effectiveAccentSoft else Color.White,
+            navBarInactiveFg = Color(0xFF838A9B),
+            miniPlayerTint = lerp(if (isPureOled) Color(0xFF111319) else Color(0xFF1B1E28), effectiveAccent, if (hasSongAccent) 0.22f else 0.06f),
+            dialogBg = lerp(if (isPureOled) Color(0xFF0B0C10) else Color(0xFF151820), effectiveAccent, 0.07f),
+            dialogBorder = lerp(Color.White, effectiveAccent, 0.32f).copy(alpha = 0.15f),
+            controlButtonBg = lerp(Color.White.copy(alpha = 0.12f), effectiveAccent.copy(alpha = 0.22f), if (hasSongAccent) 0.45f else 0f),
+            controlButtonBorder = effectiveAccent.copy(alpha = 0.24f),
             controlButtonFg = Color.White,
             primaryButtonBg = effectiveAccent,
             primaryButtonFg = contrastingOnColor(effectiveAccent),
-            lyricsBaseBg = Color(0xFF040406)
+            lyricsBaseBg = if (isPureOled) Color(0xFF000000) else Color(0xFF08090D)
         )
     } else {
         NivakColors(
             isDark = false,
             background = lightBg,
             surface = Color(0xFFFFFFFF),
-            surfaceElevated = lerp(Color(0xFFF2F3F7), effectiveAccent, 0.055f),
-            surfaceHighest = lerp(Color(0xFFE7E8F0), effectiveAccent, 0.10f),
-            glassSurface = Color(0xFFFFFFFF),
-            glassBorder = lerp(Color.Black, effectiveAccent, 0.25f).copy(alpha = 0.09f),
+            surfaceElevated = lerp(Color(0xFFF0F2F7), effectiveAccent, if (hasSongAccent) 0.08f else 0.03f),
+            surfaceHighest = lerp(Color(0xFFE5E8F2), effectiveAccent, if (hasSongAccent) 0.13f else 0.06f),
+            glassSurface = lerp(Color(0xFFFFFFFF), effectiveAccent, if (hasSongAccent) 0.06f else 0f),
+            glassBorder = lerp(Color.Black, effectiveAccent, 0.28f).copy(alpha = 0.09f),
             glassHighlight = Color.White,
             textPrimary = Color(0xFF111216),
             textSecondary = Color(0xFF4F5464),
-            textMuted = Color(0xFF808696),
+            textMuted = Color(0xFF7D8394),
             divider = Color.Black.copy(alpha = 0.07f),
-            iconCircleBg = lerp(Color(0xFFEEEEF3), effectiveAccent, 0.09f),
-            selectedRowBg = effectiveAccent.copy(alpha = 0.13f),
+            iconCircleBg = lerp(Color(0xFFECEEF5), effectiveAccent, if (hasSongAccent) 0.13f else 0.05f),
+            selectedRowBg = effectiveAccent.copy(alpha = 0.14f),
             accent = effectiveAccent,
             accentSoft = effectiveAccentSoft,
             onAccent = contrastingOnColor(effectiveAccent),
             chipActiveBg = effectiveAccent,
             chipActiveFg = contrastingOnColor(effectiveAccent),
-            chipInactiveBg = lerp(Color(0xFFEEEEF3), effectiveAccent, 0.05f),
+            chipInactiveBg = lerp(Color(0xFFECEEF5), effectiveAccent, 0.06f),
             chipInactiveFg = Color(0xFF3A3E4C),
             switchActiveTrack = effectiveAccent,
             switchActiveThumb = contrastingOnColor(effectiveAccent),
-            switchInactiveTrack = Color(0xFFDADCE6),
-            switchInactiveThumb = Color.White,
-            switchBorder = Color(0xFFC7CAD6),
-            navBarBg = Color(0xFFFFFFFF),
-            navBarActivePill = effectiveAccent.copy(alpha = 0.15f),
+            switchInactiveTrack = Color(0xFFD9DCE7),
+            switchInactiveThumb = Color(0xFF6B7280),
+            switchBorder = Color(0xFFC3C7D6),
+            navBarBg = lerp(Color(0xFFFFFFFF), effectiveAccent, if (hasSongAccent) 0.10f else 0.02f),
+            navBarActivePill = effectiveAccent.copy(alpha = if (hasSongAccent) 0.20f else 0.14f),
             navBarActiveFg = effectiveAccent,
-            navBarInactiveFg = Color(0xFF727786),
-            miniPlayerTint = Color(0xFFFFFFFF),
-            dialogBg = lerp(Color(0xFFFFFFFF), effectiveAccent, 0.02f),
+            navBarInactiveFg = Color(0xFF707585),
+            miniPlayerTint = lerp(Color(0xFFFFFFFF), effectiveAccent, if (hasSongAccent) 0.14f else 0.03f),
+            dialogBg = lerp(Color(0xFFFFFFFF), effectiveAccent, 0.04f),
             dialogBorder = Color.Black.copy(alpha = 0.09f),
-            controlButtonBg = Color.Black.copy(alpha = 0.06f),
-            controlButtonBorder = effectiveAccent.copy(alpha = 0.16f),
+            controlButtonBg = effectiveAccent.copy(alpha = if (hasSongAccent) 0.12f else 0.06f),
+            controlButtonBorder = effectiveAccent.copy(alpha = 0.18f),
             controlButtonFg = Color(0xFF111216),
             primaryButtonBg = effectiveAccent,
             primaryButtonFg = contrastingOnColor(effectiveAccent),
-            lyricsBaseBg = lerp(Color(0xFFF3F4F8), effectiveAccent, 0.04f)
+            lyricsBaseBg = lerp(Color(0xFFF3F4F8), effectiveAccent, 0.05f)
         )
     }
+
+    val resolvedSongPalette = if (songPalette.isNotEmpty()) songPalette else listOf(
+        effectiveAccent,
+        effectiveAccentSoft,
+        darkSurfaceTarget,
+        darkBgTarget
+    )
 
     val view = LocalView.current
     if (!view.isInEditMode) {
@@ -369,7 +393,8 @@ fun NivakTheme(
         LocalDensity provides adaptiveDensity,
         LocalHapticsEnabled provides hapticsEnabled,
         LocalPrefersReducedMotion provides prefersReducedMotion,
-        LocalNivakColors provides nivakColors
+        LocalNivakColors provides nivakColors,
+        LocalDynamicSongPalette provides resolvedSongPalette
     ) {
         MaterialTheme(
             colorScheme = colorScheme,

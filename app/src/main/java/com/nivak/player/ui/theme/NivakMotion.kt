@@ -57,6 +57,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.Icon
@@ -1393,15 +1394,26 @@ fun NivakSwitch(
     val tokens = NivakThemeTokens.colors
     val haptics = rememberNivakHaptics()
     val isDefaultActive = activeColor == tokens.switchActiveTrack
-    val targetThumbActive = if (isDefaultActive) tokens.switchActiveThumb else if (activeColor.red * 0.299f + activeColor.green * 0.587f + activeColor.blue * 0.114f > 0.58f) Color(0xFF0A0A0D) else Color.White
+    val targetThumbActive = if (isDefaultActive) {
+        tokens.switchActiveThumb
+    } else if (activeColor.red * 0.299f + activeColor.green * 0.587f + activeColor.blue * 0.114f > 0.58f) {
+        Color(0xFF0A0A0D)
+    } else {
+        Color.White
+    }
 
     val trackColor by animateColorAsState(
         targetValue = if (checked) activeColor else tokens.switchInactiveTrack,
-        animationSpec = tween(200),
+        animationSpec = tween(220),
         label = "switch_track"
     )
+    val thumbSize by animateDpAsState(
+        targetValue = if (checked) 24.dp else 18.dp,
+        animationSpec = NivakMotion.SnappySpringDp,
+        label = "switch_thumb_size"
+    )
     val thumbOffset by animateDpAsState(
-        targetValue = if (checked) 22.dp else 3.dp,
+        targetValue = if (checked) 24.dp else 6.dp,
         animationSpec = NivakMotion.SnappySpringDp,
         label = "switch_thumb_x"
     )
@@ -1411,18 +1423,18 @@ fun NivakSwitch(
         label = "switch_thumb_color"
     )
     val borderColor by animateColorAsState(
-        targetValue = if (checked) activeColor.copy(alpha = 0.72f) else tokens.switchBorder,
-        animationSpec = tween(200),
+        targetValue = if (checked) activeColor.copy(alpha = 0.78f) else tokens.switchBorder,
+        animationSpec = tween(220),
         label = "switch_border"
     )
 
     Box(
         modifier = modifier
-            .width(50.dp)
-            .height(29.dp)
+            .width(52.dp)
+            .height(32.dp)
             .clip(CircleShape)
             .background(if (enabled) trackColor else trackColor.copy(alpha = 0.45f))
-            .border(0.8.dp, borderColor, CircleShape)
+            .border(1.1.dp, borderColor, CircleShape)
             .clickable(
                 enabled = enabled,
                 interactionSource = remember { MutableInteractionSource() },
@@ -1437,9 +1449,23 @@ fun NivakSwitch(
         Box(
             modifier = Modifier
                 .offset(x = thumbOffset)
-                .size(23.dp)
+                .size(thumbSize)
                 .clip(CircleShape)
-                .background(thumbColor)
-        )
+                .background(thumbColor),
+            contentAlignment = Alignment.Center
+        ) {
+            AnimatedVisibility(
+                visible = checked,
+                enter = scaleIn(initialScale = 0.55f, animationSpec = tween(150)) + fadeIn(tween(120)),
+                exit = scaleOut(targetScale = 0.55f, animationSpec = tween(110)) + fadeOut(tween(100))
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Check,
+                    contentDescription = null,
+                    tint = activeColor,
+                    modifier = Modifier.size(15.dp)
+                )
+            }
+        }
     }
 }

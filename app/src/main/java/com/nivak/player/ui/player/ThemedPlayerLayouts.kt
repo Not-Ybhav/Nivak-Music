@@ -518,7 +518,7 @@ internal fun RetroPlayerLayout(
             AnimatedPlayPauseButton(
                 isPlaying = playbackState.isPlaying,
                 tint = inkPrimary,
-                size = 36.dp,
+                size = 48.dp,
                 haloColor = inkPrimary,
                 containerColor = btnSurface,
                 onClick = { haptics.click(); actions.onPlayPause() },
@@ -1159,7 +1159,7 @@ internal fun SupernovaPlayerLayout(
             AnimatedPlayPauseButton(
                 isPlaying = playbackState.isPlaying,
                 tint = Color.White,
-                size = 44.dp,
+                size = 56.dp,
                 haloColor = Color.White,
                 onClick = { haptics.click(); actions.onPlayPause() },
                 modifier = Modifier

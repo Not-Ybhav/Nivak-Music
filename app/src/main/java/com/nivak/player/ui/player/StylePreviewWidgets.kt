@@ -397,6 +397,18 @@ private fun ProgressBarLivePreview(style: ProgressBarStyle, active: Color, inact
         val midY = size.height * 0.56f
         val px = w * (0.28f + 0.44f * t)
         when (style) {
+            ProgressBarStyle.STARDUST -> {
+                val trackH = 7.dp.toPx()
+                val topY = midY - trackH * 0.5f
+                drawRoundRect(inactive.copy(alpha = 0.35f), Offset(0f, topY), Size(w, trackH), CornerRadius(trackH * 0.5f, trackH * 0.5f))
+                drawRoundRect(active, Offset(0f, topY), Size(px.coerceAtLeast(trackH), trackH), CornerRadius(trackH * 0.5f, trackH * 0.5f))
+                for (i in 0..7) {
+                    val sx = (px * (0.12f + i * 0.11f)).coerceAtMost(px - 3.dp.toPx())
+                    val sy = midY + sin(i * 1.9f + t * 6.28f).toFloat() * 1.8.dp.toPx()
+                    if (sx > 2.dp.toPx()) drawCircle(Color.White.copy(alpha = 0.8f), radius = 1.1.dp.toPx(), center = Offset(sx, sy))
+                }
+                drawCircle(Color.White, radius = trackH * 0.34f, center = Offset((px - trackH * 0.5f).coerceAtLeast(2.dp.toPx()), midY))
+            }
             ProgressBarStyle.STANDARD -> {
                 drawLine(inactive, Offset(0f, midY), Offset(w, midY), 4.dp.toPx(), StrokeCap.Round)
                 drawLine(active, Offset(0f, midY), Offset(px, midY), 4.dp.toPx(), StrokeCap.Round)

@@ -399,8 +399,12 @@ class PlaybackController @Inject constructor(
                     lastRecordedSongId = songId
                     scope.launch { musicRepository.recordPlay(songId) }
                 }
+                val curTitle = _uiState.value.currentSong?.title ?: mediaItem?.mediaMetadata?.title?.toString().orEmpty()
+                com.nivak.player.util.AppLogger.log("Playback", "Transition -> '$curTitle' id=$songId reason=$reason idx=${mc.currentMediaItemIndex}/${mc.mediaItemCount}")
+
                 if (songId != null && songId != lastTransitionSongId) {
                     lastTransitionSongId = songId
+                    lastAutoRetriedSongId = Long.MIN_VALUE
                     transitionNonceCounter++
                     val dir = if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) 1 else pendingDirection
                     pendingDirection = 1
@@ -486,8 +490,77 @@ class PlaybackController @Inject constructor(
                 if (canRecoverSeek && failingIndex in 0 until mc.mediaItemCount) {
                     retriedSeekNonceMs = lastUserSeekElapsedMs
                     val resumePos = lastUserSeekPositionMs.coerceAtLeast(0L)
+                    com.nivak.player.util.AppLogger.log("Playback", "Recovering seek error for '$title' at ${resumePos}ms", "WARN")
                     _uiState.update { it.copy(statusMessage = "Re-buffering stream…", isUpgradingQuality = false) }
                     mc.seekTo(failingIndex, resumePos)
+                    mc.playWhenReady = true
+                    mc.prepare()
+                    mc.play()
+                    syncFromController(mc)
+                    return
+                }
+
+                // If this was an addon/upgraded HTTPS stream and we have the original YouTube Music track ID,
+                // immediately revert back to YouTube Music instead of retrying the dead addon URL or skipping the song!
+                val fallbackYtVid = curSong?.let {
+                    originalYtVideoIdBySongId[it.id] ?: ytMetaBySongId[it.id]?.id?.takeIf { vid -> vid.length == 11 }
+                }
+                val isNonYtAddonHttp = !uri.isNullOrBlank() &&
+                    (uri.startsWith("http://") || uri.startsWith("https://")) &&
+                    !uri.contains("googlevideo.com", ignoreCase = true)
+                if (isNonYtAddonHttp && !fallbackYtVid.isNullOrBlank() && curSong != null &&
+                    failingIndex in 0 until mc.mediaItemCount && curSong.id !in revertedSongIds
+                ) {
+                    revertedSongIds.add(curSong.id)
+                    val curPosMs = mc.currentPosition.coerceAtLeast(0L)
+                    val ytSong = curSong.copy(
+                        contentUri = com.nivak.player.data.sources.SourceManager.lazyStreamUri(fallbackYtVid),
+                        folderPath = "ytmusic://$fallbackYtVid",
+                        folderName = "YouTube Music",
+                        codec = "OPUS",
+                        bitrateKbps = 160,
+                        sampleRateHz = 48000,
+                        bitDepth = 16,
+                        isLossless = false
+                    )
+                    songCache[curSong.id] = ytSong
+                    com.nivak.player.util.AppLogger.log(
+                        "Playback",
+                        "Addon stream failed for '${curSong.title}' — reverting to YouTube Music ($fallbackYtVid) at ${curPosMs}ms instead of skipping",
+                        "WARN"
+                    )
+                    _uiState.update {
+                        it.copy(
+                            currentSong = if (it.currentSong?.id == curSong.id) ytSong else it.currentSong,
+                            queue = it.queue.map { q -> if (q.id == curSong.id) ytSong else q },
+                            statusMessage = "Switched to YouTube Music stream",
+                            isUpgradingQuality = false
+                        )
+                    }
+                    mc.replaceMediaItem(failingIndex, ytSong.toMediaItem())
+                    if (curPosMs > 0L) mc.seekTo(failingIndex, curPosMs)
+                    mc.playWhenReady = true
+                    mc.prepare()
+                    mc.play()
+                    syncFromController(mc)
+                    return
+                }
+
+                // One-time automatic fresh-URL retry for online tracks before ever skipping (prevents post-AutoMix & stale URL skips!)
+                val curPosMs = mc.currentPosition.coerceAtLeast(0L)
+                val shouldRetrySameTrack = isOnline &&
+                    !isGuestInListenTogetherRoom &&
+                    failingIndex in 0 until mc.mediaItemCount &&
+                    lastAutoRetriedSongId != songId
+                if (shouldRetrySameTrack) {
+                    lastAutoRetriedSongId = songId
+                    com.nivak.player.util.AppLogger.log(
+                        "Playback",
+                        "Auto-retrying '$title' (id=$songId) once at ${curPosMs}ms after ${PlaybackErrorPolicy.formatErrorDetail(error)}",
+                        "WARN"
+                    )
+                    _uiState.update { it.copy(statusMessage = "Refreshing stream…", isUpgradingQuality = false) }
+                    mc.seekTo(failingIndex, curPosMs)
                     mc.playWhenReady = true
                     mc.prepare()
                     mc.play()
@@ -498,6 +571,11 @@ class PlaybackController @Inject constructor(
                 consecutivePlaybackErrors++
                 val hasNextTrack = failingIndex >= 0 && failingIndex + 1 < mc.mediaItemCount
                 val errorDetail = PlaybackErrorPolicy.formatErrorDetail(error)
+                com.nivak.player.util.AppLogger.error(
+                    tag = "Playback",
+                    message = "onPlayerError title='$title' online=$isOnline idx=$failingIndex uri=$uri detail=$errorDetail",
+                    throwable = error
+                )
                 val decision = PlaybackErrorPolicy.decide(
                     isOnline = isOnline,
                     consecutiveErrors = consecutivePlaybackErrors,
@@ -822,6 +900,8 @@ class PlaybackController @Inject constructor(
         }
     }
 
+    private var lastAutoRetriedSongId: Long = Long.MIN_VALUE
+
     /** Updates the subtle "Upgrading quality…" badge in the player UI during background Hi-Res upgrades. */
     fun setUpgradingQuality(upgrading: Boolean) {
         _uiState.update { it.copy(isUpgradingQuality = upgrading) }
@@ -868,6 +948,7 @@ class PlaybackController @Inject constructor(
                 return@addListener
             }
             if (result?.resultCode == SessionResult.RESULT_SUCCESS) {
+                com.nivak.player.util.AppLogger.log("QualityUpgrade", "Seamless swap OK id=$targetSongId -> ${keptSong.codec} ${keptSong.bitrateKbps}kbps")
                 songCache[targetSongId] = keptSong
                 val shouldBePlaying = wasPlayingBeforeUpgrade || mc.playWhenReady || mc.isPlaying
                 if (shouldBePlaying) {
@@ -948,9 +1029,11 @@ class PlaybackController @Inject constructor(
             try {
                 val activeAddons = addonRepository.awaitLoaded().filter { it.enabled && !it.requiresBitChordAuth }
                 if (activeAddons.isEmpty()) {
+                    com.nivak.player.util.AppLogger.log("QualityUpgrade", "Skip '${song.title}' — no enabled addons")
                     setUpgradingQuality(false)
                     return@launch
                 }
+                com.nivak.player.util.AppLogger.log("QualityUpgrade", "Checking ${activeAddons.size} addon(s) for '${song.title}' by '${song.artist}'")
                 setUpgradingQuality(true)
 
                 var resolvedDurMs = song.durationMs.takeIf { it > 0L } ?: controller?.duration?.takeIf { it > 0L } ?: 0L
@@ -988,6 +1071,10 @@ class PlaybackController @Inject constructor(
                 val upgrade = (upgradeRes as? com.nivak.player.data.addons.AddonResult.Success)?.data
                 if (upgrade != null && (upgrade.second.isLossless || upgrade.second.bitrateKbps > song.bitrateKbps + 64)) {
                     val (upTrack, upStream) = upgrade
+                    com.nivak.player.util.AppLogger.log(
+                        "QualityUpgrade",
+                        "Matched '${song.title}' -> ${upStream.codec} lossless=${upStream.isLossless} ${upStream.bitrateKbps}kbps ${upStream.sampleRateHz}Hz"
+                    )
                     val upgradedSong = com.nivak.player.data.addons.BitChordParser.toStreamSong(
                         upTrack.copy(
                             title = song.title,
@@ -1001,6 +1088,10 @@ class PlaybackController @Inject constructor(
                 } else {
                     setUpgradingQuality(false)
                     val err = upgradeRes as? com.nivak.player.data.addons.AddonResult.Error
+                    com.nivak.player.util.AppLogger.log(
+                        "QualityUpgrade",
+                        "No upgrade for '${song.title}' (err=${err?.code}: ${err?.message ?: "no match"})"
+                    )
                     if (err != null && (err.code == 429 || err.code == 401 || err.code == 403) &&
                         err.message != lastShownAddonQuotaMessage
                     ) {
@@ -1029,7 +1120,9 @@ class PlaybackController @Inject constructor(
         preserveUserQueue: Boolean = true
     ) {
         val mc = controller ?: return
+        com.nivak.player.util.AppLogger.log("Playback", "playSong '${song.title}' by '${song.artist}' queueSize=${queue.size} collection=$isCollection hideVideos=$hideVideoSongs")
         consecutivePlaybackErrors = 0
+        lastAutoRetriedSongId = Long.MIN_VALUE
         queueGeneration++
         initialRadioJob?.cancel()
         radioContinuationJob?.cancel()
@@ -1575,7 +1668,8 @@ class PlaybackController @Inject constructor(
 
     /**
      * Runs strictly AFTER the current song's Hi-Res quality upgrade completes (or finishes checking)
-     * so AutoMix has the next track's YT stream & Hi-Res addon stream preloaded without slowing down current start.
+     * so AutoMix has the next track's YouTube Music stream pre-resolved and ready without blocking
+     * current playback or risking unverified addon URLs breaking the AutoMix transition.
      */
     private fun preloadNextQueueTrackForAutoMix(expectedCurrentSongId: Long) {
         val mc = controller ?: return
@@ -1596,39 +1690,9 @@ class PlaybackController @Inject constructor(
 
         streamPrefetchJob?.cancel()
         streamPrefetchJob = scope.launch(Dispatchers.IO) {
+            // Pre-resolve the clean YouTube Music stream URL so AutoMix standby buffering is instant and reliable;
+            // Hi-Res upgrade runs safely via maybeTriggerQualityUpgrade() once the track becomes active.
             runCatching { sourceManager.resolveBuiltInStream(nextVid) }
-            if (!nextSong.isLossless) {
-                val activeAddons = addonRepository.awaitLoaded().filter { it.enabled && !it.requiresBitChordAuth }
-                if (activeAddons.isNotEmpty()) {
-                    val resolvedHiRes = onlineStreamPrefetcher.resolveOnlineItem(
-                        placeholderId = nextSongId,
-                        title = nextSong.title,
-                        artist = nextSong.artist,
-                        album = nextSong.album,
-                        durationMs = nextSong.durationMs,
-                        artworkUrl = nextSong.artworkUri,
-                        sourceKey = "ytmusic://$nextVid"
-                    )
-                    if (resolvedHiRes != null && (resolvedHiRes.isLossless || resolvedHiRes.bitrateKbps > nextSong.bitrateKbps + 64)) {
-                        kotlinx.coroutines.withContext(Dispatchers.Main) {
-                            val liveMc = controller ?: return@withContext
-                            val remMs = if (liveMc.duration > 0L) liveMc.duration - liveMc.currentPosition else Long.MAX_VALUE
-                            if (!_uiState.value.isAutoMixing &&
-                                remMs > 15_000L &&
-                                nextIdx in 0 until liveMc.mediaItemCount &&
-                                liveMc.getMediaItemAt(nextIdx).mediaId.toLongOrNull() == nextSongId &&
-                                liveMc.currentMediaItemIndex != nextIdx
-                            ) {
-                                val origin = liveMc.getMediaItemAt(nextIdx).queueOrigin()
-                                val kept = resolvedHiRes.copy(id = nextSongId, isLiked = nextSong.isLiked || resolvedHiRes.isLiked)
-                                songCache[nextSongId] = kept
-                                liveMc.replaceMediaItem(nextIdx, kept.toMediaItemWithOrigin(origin))
-                                syncFromController(liveMc)
-                            }
-                        }
-                    }
-                }
-            }
         }
     }
 
@@ -1810,6 +1874,7 @@ class PlaybackController @Inject constructor(
         }
         val mc = controller ?: return
         val currentlyPlaying = mc.isPlaying || mc.playWhenReady
+        com.nivak.player.util.AppLogger.log("Action", "${if (currentlyPlaying) "Pause" else "Play"} '${_uiState.value.currentSong?.title}' pos=${mc.currentPosition}ms")
         // Optimistic immediate UI update & instant 0ms audio pause/play
         _uiState.update { it.copy(isPlaying = !currentlyPlaying) }
         cancelActiveFadeAndRestoreVolume(mc)
@@ -1871,6 +1936,7 @@ class PlaybackController @Inject constructor(
             return
         }
         val mc = controller ?: return
+        com.nivak.player.util.AppLogger.log("Action", "Skip Next from '${_uiState.value.currentSong?.title}' idx=${mc.currentMediaItemIndex}/${mc.mediaItemCount}")
         val holdPausedForSyncStart = !isApplyingRemoteRoomSync && interceptHostTrackForSyncStart
         consecutivePlaybackErrors = 0
         cancelActiveFadeAndRestoreVolume(mc)
@@ -1930,6 +1996,7 @@ class PlaybackController @Inject constructor(
             return
         }
         val mc = controller ?: return
+        com.nivak.player.util.AppLogger.log("Action", "Skip Previous from '${_uiState.value.currentSong?.title}' pos=${mc.currentPosition}ms")
         val holdPausedForSyncStart = !isApplyingRemoteRoomSync && interceptHostTrackForSyncStart
         consecutivePlaybackErrors = 0
         cancelActiveFadeAndRestoreVolume(mc)
@@ -2005,6 +2072,7 @@ class PlaybackController @Inject constructor(
         val mc = controller ?: return
         cancelActiveFadeAndRestoreVolume(mc)
         val clamped = positionMs.coerceAtLeast(0L)
+        com.nivak.player.util.AppLogger.log("Action", "Seek bar -> ${clamped}ms on '${_uiState.value.currentSong?.title}'")
         if (!isApplyingRemoteRoomSync && !isGuestInListenTogetherRoom) {
             lastUserSeekSongId = _uiState.value.currentSong?.id ?: -1L
             lastUserSeekPositionMs = clamped
@@ -2187,6 +2255,7 @@ class PlaybackController @Inject constructor(
     }
 
     fun showStatusMessage(message: String) {
+        com.nivak.player.util.AppLogger.log("Status", message)
         _uiState.update { it.copy(statusMessage = message) }
     }
 

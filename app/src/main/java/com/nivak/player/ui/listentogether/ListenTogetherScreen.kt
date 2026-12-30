@@ -22,6 +22,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -30,6 +31,7 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
@@ -70,6 +72,7 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Group
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
@@ -77,11 +80,20 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Tag
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -154,16 +166,22 @@ import com.nivak.player.data.social.RoomInviteRecord
 import com.nivak.player.data.social.SocialUiState
 import com.nivak.player.data.social.SocialUserProfile
 import com.nivak.player.ui.components.AlbumArt
-import com.nivak.player.ui.components.SOCIAL_AVATAR_PRESETS
 import com.nivak.player.ui.components.SocialUserAvatar
 import com.nivak.player.ui.components.UserProfileDetailSheet
 import com.nivak.player.ui.components.encodeSocialAvatarBase64
 import com.nivak.player.ui.components.fallbackGradientColors
 import com.nivak.player.ui.components.presenceStatusColor
 import com.nivak.player.ui.theme.AnimatedFluidArtworkBackdrop
+import com.nivak.player.ui.theme.LocalDynamicSongPalette
+import com.nivak.player.ui.theme.LocalHasGlobalAmbientBg
+import com.nivak.player.ui.theme.LocalScrollCurveViewport
 import com.nivak.player.ui.theme.NivakSwitch
 import com.nivak.player.ui.theme.NivakThemeTokens
 import com.nivak.player.ui.theme.pressableScale
+import com.nivak.player.ui.theme.rememberNivakHaptics
+import com.nivak.player.ui.theme.rememberScrollCurveViewport
+import com.nivak.player.ui.theme.scrollCurveItem
+import com.nivak.player.ui.theme.scrollCurveViewport
 import com.nivak.player.util.FormatUtils
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -223,19 +241,40 @@ fun ListenTogetherScreen(
     modifier: Modifier = Modifier
 ) {
     val tokens = NivakThemeTokens.colors
+    val songPalette = LocalDynamicSongPalette.current
+    val glowAccent by animateColorAsState(
+        targetValue = songPalette.getOrElse(0) { tokens.accent },
+        animationSpec = tween(600),
+        label = "lt_glow"
+    )
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
+    val hasAmbient = LocalHasGlobalAmbientBg.current
 
     DisposableEffect(Unit) {
         actions.onSetScreenVisible(true)
         onDispose { actions.onSetScreenVisible(false) }
     }
 
-    Column(
+    Box(
         modifier = modifier
             .fillMaxSize()
-            .background(tokens.background)
+            .background(if (hasAmbient) Color.Transparent else tokens.background)
     ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            drawCircle(
+                brush = Brush.radialGradient(
+                    0f to glowAccent.copy(alpha = if (tokens.isDark) 0.16f else 0.11f),
+                    1f to Color.Transparent,
+                    center = Offset(size.width * 0.5f, size.height * 0.08f),
+                    radius = size.width * 0.95f
+                ),
+                radius = size.width * 0.95f,
+                center = Offset(size.width * 0.5f, size.height * 0.08f)
+            )
+        }
+
+        Column(modifier = Modifier.fillMaxSize()) {
         // Header Bar
         Row(
             modifier = Modifier
@@ -245,9 +284,10 @@ fun ListenTogetherScreen(
         ) {
             Box(
                 modifier = Modifier
-                    .size(38.dp)
+                    .size(40.dp)
                     .clip(CircleShape)
-                    .background(tokens.iconCircleBg)
+                    .background(tokens.surfaceElevated)
+                    .border(0.8.dp, tokens.glassBorder, CircleShape)
                     .pressableScale(pressedScale = 0.88f)
                     .clickable(onClick = onBack),
                 contentAlignment = Alignment.Center
@@ -256,27 +296,29 @@ fun ListenTogetherScreen(
                     imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                     contentDescription = "Back",
                     tint = tokens.textPrimary,
-                    modifier = Modifier.size(19.dp)
+                    modifier = Modifier.size(20.dp)
                 )
             }
             Spacer(modifier = Modifier.width(12.dp))
             Text(
                 text = "Listen Together",
-                style = MaterialTheme.typography.headlineSmall,
+                style = MaterialTheme.typography.headlineMedium,
                 fontWeight = FontWeight.Bold,
                 color = tokens.textPrimary,
                 modifier = Modifier.weight(1f)
             )
             if (state.isInRoom) {
-                OutlinedButton(
+                FilledTonalButton(
                     onClick = actions.onLeaveRoom,
-                    shape = RoundedCornerShape(999.dp),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                    shape = CircleShape,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                    modifier = Modifier.height(36.dp)
                 ) {
                     Text(
                         text = "Leave",
                         color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.labelLarge
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold
                     )
                 }
             }
@@ -335,6 +377,7 @@ fun ListenTogetherScreen(
                 }
             }
         }
+        }
     }
 }
 
@@ -346,9 +389,15 @@ private fun LandingContent(
     actions: ListenTogetherActions
 ) {
     val tokens = NivakThemeTokens.colors
+    val haptics = rememberNivakHaptics()
     val context = LocalContext.current
+    val viewport = rememberScrollCurveViewport()
+    var modeTab by remember { mutableStateOf(0) } // 0 = Host, 1 = Join
+    var hostRequireApproval by remember { mutableStateOf(true) }
+    var joinMethod by remember { mutableStateOf(0) } // 0 = Room Code, 1 = Friend Invites
     var joinCode by remember { mutableStateOf("") }
     var roomNameInput by remember { mutableStateOf("") }
+    var showNameDialog by remember { mutableStateOf(false) }
     var displayName by remember(defaultDisplayName, state.selfName, socialState.selfDisplayName) {
         mutableStateOf(
             state.selfName
@@ -375,394 +424,602 @@ private fun LandingContent(
         }
     }
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
-    ) {
-        if (socialState.pendingRoomInvites.isNotEmpty()) {
-            items(socialState.pendingRoomInvites, key = { "lt_inv_${it.id}" }) { inv ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(tokens.accent.copy(alpha = 0.14f))
-                        .border(0.8.dp, tokens.accent.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
-                        .padding(12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    ListenTogetherAvatar(name = inv.fromName, avatar = inv.fromAvatar, size = 38.dp)
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Invite: ${inv.roomName}",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = tokens.textPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = "From ${inv.fromName} • Join without code",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = tokens.textMuted
-                        )
-                    }
-                    Button(
-                        onClick = { actions.onJoinFromInvite(inv) },
-                        shape = RoundedCornerShape(999.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = tokens.accent, contentColor = tokens.onAccent),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+    androidx.compose.runtime.CompositionLocalProvider(LocalScrollCurveViewport provides viewport) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .scrollCurveViewport(viewport),
+            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            if (!state.firebaseConfigured) {
+                item(key = "fb_setup") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .scrollCurveItem()
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(tokens.surfaceElevated)
+                            .border(0.85.dp, tokens.accent.copy(alpha = 0.45f), RoundedCornerShape(20.dp))
+                            .padding(14.dp),
+                        verticalAlignment = Alignment.Top
                     ) {
-                        Text("Join")
-                    }
-                    IconButton(onClick = { actions.onDismissInvite(inv.id) }, modifier = Modifier.size(28.dp)) {
-                        Icon(Icons.Rounded.Close, "Dismiss", tint = tokens.textMuted, modifier = Modifier.size(16.dp))
-                    }
-                }
-            }
-        }
-        if (!state.firebaseConfigured) {
-            item(key = "fb_setup") {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .border(0.8.dp, tokens.accent.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
-                        .padding(14.dp),
-                    verticalAlignment = Alignment.Top
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.WarningAmber,
-                        contentDescription = null,
-                        tint = tokens.accent,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(
-                            text = "Firebase setup needed",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = tokens.textPrimary
-                        )
-                        Text(
-                            text = "Place google-services.json in app/ with Realtime Database (Singapore) & Anonymous Auth enabled, then rebuild.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = tokens.textSecondary
-                        )
+                        Icon(Icons.Rounded.WarningAmber, null, tint = tokens.accent, modifier = Modifier.size(20.dp))
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("Firebase setup needed", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = tokens.textPrimary)
+                            Text("Place google-services.json in app/ with Realtime Database & Anonymous Auth enabled.", style = MaterialTheme.typography.bodySmall, color = tokens.textSecondary)
+                        }
                     }
                 }
             }
-        }
 
-        if (!state.errorMessage.isNullOrBlank()) {
-            item(key = "lt_err") {
+            if (!state.errorMessage.isNullOrBlank()) {
+                item(key = "lt_err") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .scrollCurveItem()
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(MaterialTheme.colorScheme.error.copy(alpha = 0.12f))
+                            .border(0.8.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f), RoundedCornerShape(18.dp))
+                            .clickable(onClick = actions.onClearMessage)
+                            .padding(horizontal = 14.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(state.errorMessage, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error, modifier = Modifier.weight(1f))
+                        Icon(Icons.Rounded.Close, "Dismiss", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(16.dp))
+                    }
+                }
+            }
+
+            // M3 Expressive Session Status Card (matching Yuma MusicTogetherScreen)
+            item(key = "lt_status_card") {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .border(0.8.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
-                        .clickable(onClick = actions.onClearMessage)
-                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                        .scrollCurveItem()
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(tokens.surfaceElevated)
+                        .border(0.85.dp, tokens.glassBorder, RoundedCornerShape(24.dp))
+                        .padding(horizontal = 16.dp, vertical = 15.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = state.errorMessage,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = "Dismiss",
-                        tint = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
-            }
-        }
-
-        if (state.savedLastRoomCode.isNotBlank() && RoomCodeGenerator.isValidCode(state.savedLastRoomCode)) {
-            item(key = "rejoin") {
-                OutlinedButton(
-                    onClick = actions.onRejoinLastRoom,
-                    enabled = !state.isBusy,
-                    shape = RoundedCornerShape(999.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Rejoin room ${state.savedLastRoomCode}")
-                }
-            }
-        }
-
-        item(key = "hero") {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 8.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(64.dp)
-                        .clip(CircleShape)
-                        .background(tokens.accent.copy(alpha = 0.14f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Group,
-                        contentDescription = null,
-                        tint = tokens.accent,
-                        modifier = Modifier.size(32.dp)
-                    )
-                }
-                Spacer(modifier = Modifier.height(12.dp))
-                Text(
-                    text = "Listen in sync with friends",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = tokens.textPrimary,
-                    textAlign = TextAlign.Center
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = "Each phone streams its own audio while staying synced together.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = tokens.textMuted,
-                    textAlign = TextAlign.Center
-                )
-            }
-        }
-
-        item(key = "name_input") {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    ListenTogetherAvatar(
-                        name = displayName,
-                        avatar = selectedAvatar,
-                        size = 52.dp
-                    )
-                    Spacer(modifier = Modifier.width(12.dp))
-                    OutlinedTextField(
-                        value = displayName,
-                        onValueChange = { displayName = it.take(28) },
-                        label = { Text("Your room name") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(16.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedContainerColor = Color.Transparent,
-                            unfocusedContainerColor = Color.Transparent,
-                            focusedBorderColor = tokens.accent,
-                            unfocusedBorderColor = tokens.divider,
-                            focusedTextColor = tokens.textPrimary,
-                            unfocusedTextColor = tokens.textPrimary
-                        ),
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    // Initials option
                     Box(
                         modifier = Modifier
-                            .size(36.dp)
+                            .size(44.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(tokens.accent.copy(alpha = 0.16f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Rounded.Group, null, tint = tokens.accent, modifier = Modifier.size(22.dp))
+                    }
+                    Spacer(modifier = Modifier.width(14.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Session status", style = MaterialTheme.typography.labelMedium, color = tokens.textMuted)
+                        Text("Not in a session", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = tokens.textPrimary)
+                    }
+                    if (state.savedLastRoomCode.isNotBlank() && RoomCodeGenerator.isValidCode(state.savedLastRoomCode)) {
+                        FilledTonalButton(
+                            onClick = {
+                                haptics.click()
+                                actions.onRejoinLastRoom()
+                            },
+                            enabled = !state.isBusy,
+                            shape = CircleShape,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier.height(34.dp)
+                        ) {
+                            Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(15.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(state.savedLastRoomCode, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+
+            // Host | Join Animated M3 Segmented Pill
+            item(key = "lt_host_join_switcher") {
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .scrollCurveItem()
+                        .clip(CircleShape)
+                        .background(tokens.surfaceElevated)
+                        .border(0.85.dp, tokens.glassBorder, CircleShape)
+                        .padding(4.dp)
+                ) {
+                    val tabW = maxWidth / 2f
+                    val offset by androidx.compose.animation.core.animateDpAsState(
+                        targetValue = if (modeTab == 0) 0.dp else tabW,
+                        animationSpec = spring(dampingRatio = 0.82f, stiffness = 420f),
+                        label = "lt_host_join_pill"
+                    )
+                    Box(
+                        modifier = Modifier
+                            .offset(x = offset)
+                            .width(tabW)
+                            .height(42.dp)
                             .clip(CircleShape)
-                            .border(
-                                width = if (selectedAvatar.isBlank()) 2.dp else 1.dp,
-                                color = if (selectedAvatar.isBlank()) tokens.accent else tokens.divider,
-                                shape = CircleShape
+                            .background(tokens.accent)
+                    )
+                    Row(modifier = Modifier.fillMaxWidth()) {
+                        listOf("Host", "Join").forEachIndexed { idx, label ->
+                            val isSel = modeTab == idx
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(42.dp)
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        haptics.tick()
+                                        modeTab = idx
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (isSel) tokens.onAccent else tokens.textSecondary
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2 Side-by-Side Curved Option Cards (matching YumaPlayer's two 24.dp boxes)
+            item(key = "lt_curved_mode_boxes") {
+                AnimatedContent(
+                    targetState = modeTab,
+                    transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
+                    label = "lt_mode_boxes"
+                ) { activeTab ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(IntrinsicSize.Max)
+                            .scrollCurveItem(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        if (activeTab == 0) {
+                            CurvedOptionBox(
+                                icon = Icons.Rounded.LockOpen,
+                                title = "Open Room",
+                                subtitle = "Anyone with code",
+                                selected = !hostRequireApproval,
+                                onClick = {
+                                    haptics.tick()
+                                    hostRequireApproval = false
+                                    actions.onToggleRequireApproval(false)
+                                },
+                                modifier = Modifier.weight(1f).fillMaxHeight()
                             )
-                            .clickable {
+                            CurvedOptionBox(
+                                icon = Icons.Rounded.Security,
+                                title = "Require Approval",
+                                subtitle = "Host admits guests",
+                                selected = hostRequireApproval,
+                                onClick = {
+                                    haptics.tick()
+                                    hostRequireApproval = true
+                                    actions.onToggleRequireApproval(true)
+                                },
+                                modifier = Modifier.weight(1f).fillMaxHeight()
+                            )
+                        } else {
+                            CurvedOptionBox(
+                                icon = Icons.Rounded.Tag,
+                                title = "Room Code",
+                                subtitle = "Enter 6-char code",
+                                selected = joinMethod == 0,
+                                onClick = {
+                                    haptics.tick()
+                                    joinMethod = 0
+                                },
+                                modifier = Modifier.weight(1f).fillMaxHeight()
+                            )
+                            CurvedOptionBox(
+                                icon = Icons.Rounded.Person,
+                                title = "Friend Invites",
+                                subtitle = if (socialState.pendingRoomInvites.isNotEmpty()) "${socialState.pendingRoomInvites.size} pending" else "No invites",
+                                selected = joinMethod == 1,
+                                badgeCount = socialState.pendingRoomInvites.size,
+                                onClick = {
+                                    haptics.tick()
+                                    joinMethod = 1
+                                },
+                                modifier = Modifier.weight(1f).fillMaxHeight()
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Display Name + Custom Avatar Card (M3 pencil button & Tonal buttons)
+            item(key = "name_input") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .scrollCurveItem()
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(tokens.surfaceElevated)
+                        .border(0.85.dp, tokens.glassBorder, RoundedCornerShape(24.dp))
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        ListenTogetherAvatar(name = displayName, avatar = selectedAvatar, size = 50.dp)
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Display name", style = MaterialTheme.typography.labelMedium, color = tokens.textMuted)
+                            Text(
+                                text = displayName.ifBlank { "Listener" },
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = tokens.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        FilledTonalIconButton(
+                            onClick = { showNameDialog = true },
+                            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                containerColor = tokens.accent.copy(alpha = 0.16f),
+                                contentColor = tokens.accent
+                            )
+                        ) {
+                            Icon(Icons.Rounded.Edit, contentDescription = "Edit display name", modifier = Modifier.size(18.dp))
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilledTonalButton(
+                            onClick = {
+                                photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                            },
+                            shape = CircleShape,
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = tokens.accent.copy(alpha = 0.15f),
+                                contentColor = tokens.accent
+                            ),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier.weight(1f).height(40.dp).pressableScale(0.96f)
+                        ) {
+                            Icon(Icons.Rounded.Image, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Add image", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        }
+                        FilledTonalButton(
+                            onClick = {
                                 selectedAvatar = ""
                                 actions.onUpdateProfile(displayName, "")
                             },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = displayName.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "L",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = tokens.textPrimary
-                        )
-                    }
-
-                    AVATAR_PRESETS.forEachIndexed { idx, preset ->
-                        val token = "preset:$idx:${preset.emoji}"
-                        val isPicked = selectedAvatar == token
-                        Box(
-                            modifier = Modifier
-                                .size(36.dp)
-                                .clip(CircleShape)
-                                .background(Brush.linearGradient(preset.colors))
-                                .border(
-                                    width = if (isPicked) 2.dp else 0.dp,
-                                    color = if (isPicked) tokens.textPrimary else Color.Transparent,
-                                    shape = CircleShape
-                                )
-                                .clickable {
-                                    selectedAvatar = token
-                                    actions.onUpdateProfile(displayName, token)
-                                },
-                            contentAlignment = Alignment.Center
+                            enabled = selectedAvatar.isNotBlank(),
+                            shape = CircleShape,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier.weight(1f).height(40.dp).pressableScale(0.96f)
                         ) {
-                            Text(text = preset.emoji, fontSize = 16.sp)
+                            Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Delete image", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, maxLines = 1)
                         }
                     }
+                }
+            }
 
-                    OutlinedButton(
-                        onClick = {
-                            photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                        },
-                        shape = RoundedCornerShape(999.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                        modifier = Modifier.height(36.dp)
+            if (modeTab == 0) {
+                // Host Rules & Room Name + Create CTA
+                item(key = "host_room_card") {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .scrollCurveItem()
+                            .clip(RoundedCornerShape(24.dp))
+                            .background(tokens.surfaceElevated)
+                            .border(0.85.dp, tokens.glassBorder, RoundedCornerShape(24.dp))
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Icon(Icons.Rounded.Image, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Photo", style = MaterialTheme.typography.labelMedium)
-                    }
-                }
-            }
-        }
-
-        item(key = "create_btn") {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = roomNameInput,
-                    onValueChange = { roomNameInput = it.take(36) },
-                    label = { Text("Room name (optional)") },
-                    placeholder = { Text("${displayName.ifBlank { "Host" }}'s Room") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(16.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = Color.Transparent,
-                        unfocusedContainerColor = Color.Transparent,
-                        focusedBorderColor = tokens.accent,
-                        unfocusedBorderColor = tokens.divider,
-                        focusedTextColor = tokens.textPrimary,
-                        unfocusedTextColor = tokens.textPrimary
-                    ),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Button(
-                    onClick = { actions.onCreateRoom(displayName, selectedAvatar, roomNameInput) },
-                    enabled = !state.isBusy && !isCooldownLocked,
-                    shape = RoundedCornerShape(999.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = tokens.accent,
-                        contentColor = tokens.onAccent
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(52.dp)
-                ) {
-                    if (state.isBusy && state.connectionState == ListenTogetherConnectionState.CONNECTING) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(20.dp),
-                            color = tokens.onAccent,
-                            strokeWidth = 2.dp
+                        Text("Room configuration", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = tokens.accent)
+                        OutlinedTextField(
+                            value = roomNameInput,
+                            onValueChange = { roomNameInput = it.take(36) },
+                            label = { Text("Room name (optional)") },
+                            placeholder = { Text("${displayName.ifBlank { "Host" }}'s Room") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(16.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedContainerColor = Color.Transparent,
+                                unfocusedContainerColor = Color.Transparent,
+                                focusedBorderColor = tokens.accent,
+                                unfocusedBorderColor = tokens.divider,
+                                focusedTextColor = tokens.textPrimary,
+                                unfocusedTextColor = tokens.textPrimary
+                            ),
+                            modifier = Modifier.fillMaxWidth()
                         )
-                    } else if (isCooldownLocked) {
-                        val mins = (state.cooldownRemainingMs / 60_000L).coerceAtLeast(0L)
-                        val secs = ((state.cooldownRemainingMs % 60_000L) / 1000L).coerceAtLeast(0L)
-                        Text(
-                            text = "Cooldown: ${mins}m ${secs}s",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold
-                        )
-                    } else {
-                        Text(
-                            text = "Create room",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-                Text(
-                    text = if (isCooldownLocked) {
-                        "Limit reached (5 rooms/hour). Wait 1 hour before creating another."
-                    } else {
-                        "${state.remainingRoomCreates} of 5 room creations left this hour"
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (isCooldownLocked) MaterialTheme.colorScheme.error else tokens.textMuted,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-        }
-
-        item(key = "join_section") {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(20.dp))
-                    .border(0.75.dp, tokens.divider, RoundedCornerShape(20.dp))
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Text(
-                    text = "Join room",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = tokens.textPrimary
-                )
-                OutlinedTextField(
-                    value = joinCode,
-                    onValueChange = { joinCode = RoomCodeGenerator.normalizeInput(it) },
-                    placeholder = { Text("Enter 6-character code (e.g. A7K9P2)") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
-                    keyboardOptions = KeyboardOptions(
-                        capitalization = KeyboardCapitalization.Characters,
-                        imeAction = ImeAction.Done
-                    ),
-                    keyboardActions = KeyboardActions(
-                        onDone = {
-                            if (validJoinCode && !state.isBusy) {
-                                actions.onJoinRoom(joinCode, displayName, selectedAvatar)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable {
+                                    hostRequireApproval = !hostRequireApproval
+                                    actions.onToggleRequireApproval(hostRequireApproval)
+                                }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Require approval", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = tokens.textPrimary)
+                                Text("Approve each join request before listening", style = MaterialTheme.typography.bodySmall, color = tokens.textMuted)
+                            }
+                            NivakSwitch(
+                                checked = hostRequireApproval,
+                                onCheckedChange = {
+                                    hostRequireApproval = it
+                                    actions.onToggleRequireApproval(it)
+                                }
+                            )
+                        }
+                        Button(
+                            onClick = {
+                                haptics.confirm()
+                                actions.onToggleRequireApproval(hostRequireApproval)
+                                actions.onCreateRoom(displayName, selectedAvatar, roomNameInput)
+                            },
+                            enabled = !state.isBusy && !isCooldownLocked,
+                            shape = CircleShape,
+                            colors = ButtonDefaults.buttonColors(containerColor = tokens.accent, contentColor = tokens.onAccent),
+                            modifier = Modifier.fillMaxWidth().height(52.dp).pressableScale(0.97f)
+                        ) {
+                            if (state.isBusy && state.connectionState == ListenTogetherConnectionState.CONNECTING) {
+                                CircularProgressIndicator(modifier = Modifier.size(20.dp), color = tokens.onAccent, strokeWidth = 2.dp)
+                            } else if (isCooldownLocked) {
+                                val mins = (state.cooldownRemainingMs / 60_000L).coerceAtLeast(0L)
+                                val secs = ((state.cooldownRemainingMs % 60_000L) / 1000L).coerceAtLeast(0L)
+                                Text("Cooldown: ${mins}m ${secs}s", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                            } else {
+                                Text("Create room", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                             }
                         }
-                    ),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = Color.Transparent,
-                        unfocusedContainerColor = Color.Transparent,
-                        focusedBorderColor = tokens.accent,
-                        unfocusedBorderColor = tokens.divider,
-                        focusedTextColor = tokens.textPrimary,
-                        unfocusedTextColor = tokens.textPrimary
-                    ),
+                        Text(
+                            text = if (isCooldownLocked) "Limit reached (5 rooms/hour). Wait 1 hour."
+                            else "${state.remainingRoomCreates} of 5 room creations left this hour",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isCooldownLocked) MaterialTheme.colorScheme.error else tokens.textMuted,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+            } else {
+                if (joinMethod == 0) {
+                    item(key = "join_section") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .scrollCurveItem()
+                                .clip(RoundedCornerShape(24.dp))
+                                .background(tokens.surfaceElevated)
+                                .border(0.85.dp, tokens.glassBorder, RoundedCornerShape(24.dp))
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Text("Join by code", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = tokens.accent)
+                            OutlinedTextField(
+                                value = joinCode,
+                                onValueChange = { joinCode = RoomCodeGenerator.normalizeInput(it) },
+                                placeholder = { Text("Enter 6-character code (e.g. A7K9P2)") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(16.dp),
+                                keyboardOptions = KeyboardOptions(
+                                    capitalization = KeyboardCapitalization.Characters,
+                                    imeAction = ImeAction.Done
+                                ),
+                                keyboardActions = KeyboardActions(
+                                    onDone = {
+                                        if (validJoinCode && !state.isBusy) {
+                                            actions.onJoinRoom(joinCode, displayName, selectedAvatar)
+                                        }
+                                    }
+                                ),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedContainerColor = Color.Transparent,
+                                    unfocusedContainerColor = Color.Transparent,
+                                    focusedBorderColor = tokens.accent,
+                                    unfocusedBorderColor = tokens.divider,
+                                    focusedTextColor = tokens.textPrimary,
+                                    unfocusedTextColor = tokens.textPrimary
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Button(
+                                onClick = {
+                                    haptics.confirm()
+                                    actions.onJoinRoom(joinCode, displayName, selectedAvatar)
+                                },
+                                enabled = validJoinCode && !state.isBusy,
+                                shape = CircleShape,
+                                colors = ButtonDefaults.buttonColors(containerColor = tokens.accent, contentColor = tokens.onAccent),
+                                modifier = Modifier.fillMaxWidth().height(52.dp).pressableScale(0.97f)
+                            ) {
+                                Text("Join room", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                } else {
+                    if (socialState.pendingRoomInvites.isEmpty()) {
+                        item(key = "no_invites_placeholder") {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .scrollCurveItem()
+                                    .clip(RoundedCornerShape(24.dp))
+                                    .background(tokens.surfaceElevated)
+                                    .border(0.85.dp, tokens.glassBorder, RoundedCornerShape(24.dp))
+                                    .padding(24.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text("No room invites yet", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = tokens.textPrimary)
+                                Text("When a friend invites you from their room, it will show up here for one-tap join.", style = MaterialTheme.typography.bodySmall, color = tokens.textMuted, textAlign = TextAlign.Center)
+                            }
+                        }
+                    } else {
+                        items(socialState.pendingRoomInvites, key = { "lt_inv_${it.id}" }) { inv ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .scrollCurveItem()
+                                    .clip(RoundedCornerShape(22.dp))
+                                    .background(tokens.surfaceElevated)
+                                    .border(0.85.dp, tokens.accent.copy(alpha = 0.45f), RoundedCornerShape(22.dp))
+                                    .padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                ListenTogetherAvatar(name = inv.fromName, avatar = inv.fromAvatar, size = 40.dp)
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(inv.roomName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = tokens.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text("From ${inv.fromName}", style = MaterialTheme.typography.bodySmall, color = tokens.textMuted)
+                                }
+                                Button(
+                                    onClick = { actions.onJoinFromInvite(inv) },
+                                    shape = CircleShape,
+                                    colors = ButtonDefaults.buttonColors(containerColor = tokens.accent, contentColor = tokens.onAccent),
+                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)
+                                ) { Text("Join") }
+                                IconButton(onClick = { actions.onDismissInvite(inv.id) }, modifier = Modifier.size(28.dp)) {
+                                    Icon(Icons.Rounded.Close, "Dismiss", tint = tokens.textMuted, modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            item { Spacer(modifier = Modifier.height(140.dp)) }
+        }
+    }
+
+    if (showNameDialog) {
+        var draft by remember(displayName) { mutableStateOf(displayName) }
+        AlertDialog(
+            onDismissRequest = { showNameDialog = false },
+            containerColor = tokens.dialogBg,
+            title = { Text("Display name", color = tokens.textPrimary) },
+            text = {
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { draft = it.take(28) },
+                    label = { Text("Your room name") },
+                    singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                OutlinedButton(
-                    onClick = { actions.onJoinRoom(joinCode, displayName, selectedAvatar) },
-                    enabled = validJoinCode && !state.isBusy,
-                    shape = RoundedCornerShape(999.dp),
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val cleaned = draft.trim().ifBlank { "Listener" }
+                        displayName = cleaned
+                        actions.onUpdateProfile(cleaned, selectedAvatar)
+                        showNameDialog = false
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = tokens.accent, contentColor = tokens.onAccent)
+                ) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showNameDialog = false }) { Text("Cancel", color = tokens.textSecondary) }
+            }
+        )
+    }
+}
+
+@Composable
+private fun CurvedOptionBox(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    subtitle: String,
+    selected: Boolean,
+    badgeCount: Int = 0,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val tokens = NivakThemeTokens.colors
+    val shape = RoundedCornerShape(24.dp)
+    val bg by animateColorAsState(
+        targetValue = if (selected) tokens.accent.copy(alpha = if (tokens.isDark) 0.18f else 0.13f) else tokens.surfaceElevated,
+        animationSpec = tween(200),
+        label = "curved_box_bg"
+    )
+    Column(
+        modifier = modifier
+            .clip(shape)
+            .background(bg)
+            .border(
+                width = if (selected) 1.3.dp else 0.85.dp,
+                color = if (selected) tokens.accent else tokens.glassBorder,
+                shape = shape
+            )
+            .pressableScale(0.96f)
+            .clickable(onClick = onClick)
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(if (selected) tokens.accent else tokens.surfaceHighest),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = if (selected) tokens.onAccent else tokens.textSecondary,
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+            if (badgeCount > 0) {
+                Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
+                        .clip(CircleShape)
+                        .background(tokens.accent)
+                        .padding(horizontal = 7.dp, vertical = 2.dp)
                 ) {
-                    Text(
-                        text = "Join room",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold
-                    )
+                    Text("$badgeCount", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = tokens.onAccent)
                 }
             }
         }
-        item { Spacer(modifier = Modifier.height(140.dp)) }
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = if (selected) tokens.accent else tokens.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = tokens.textMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
 
@@ -1028,22 +1285,29 @@ private fun OverviewRoomTab(
     onOpenSuggestSheet: () -> Unit
 ) {
     val tokens = NivakThemeTokens.colors
+    val haptics = rememberNivakHaptics()
+    val viewport = rememberScrollCurveViewport()
     var showAdvanced by remember { mutableStateOf(false) }
     var keepWaitingOverride by remember(state.playback.syncGeneration) { mutableStateOf(false) }
 
+    androidx.compose.runtime.CompositionLocalProvider(LocalScrollCurveViewport provides viewport) {
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxSize()
+            .scrollCurveViewport(viewport),
         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Large 6-character code card with Copy / Share
+        // Large 6-character code card + 2-up curved action cards
         item(key = "room_code_hero") {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(22.dp))
-                    .border(0.8.dp, tokens.divider, RoundedCornerShape(22.dp))
-                    .padding(horizontal = 18.dp, vertical = 16.dp),
+                    .scrollCurveItem()
+                    .clip(RoundedCornerShape(26.dp))
+                    .background(tokens.surfaceElevated)
+                    .border(0.85.dp, tokens.glassBorder, RoundedCornerShape(26.dp))
+                    .padding(horizontal = 18.dp, vertical = 18.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 if (state.meta.roomName.isNotBlank()) {
@@ -1070,37 +1334,59 @@ private fun OverviewRoomTab(
                     letterSpacing = 6.sp,
                     color = tokens.textPrimary
                 )
-                Spacer(modifier = Modifier.height(12.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        onClick = onCopyCode,
-                        shape = RoundedCornerShape(999.dp)
+                Spacer(modifier = Modifier.height(14.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    FilledTonalButton(
+                        onClick = {
+                            haptics.tick()
+                            onCopyCode()
+                        },
+                        shape = RoundedCornerShape(18.dp),
+                        contentPadding = PaddingValues(vertical = 12.dp),
+                        modifier = Modifier.weight(1f).pressableScale(0.96f)
                     ) {
                         Icon(Icons.Rounded.ContentCopy, null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Copy")
+                        Text("Copy code", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
                     }
                     Button(
-                        onClick = onShareCode,
-                        shape = RoundedCornerShape(999.dp),
+                        onClick = {
+                            haptics.tick()
+                            onShareCode()
+                        },
+                        shape = RoundedCornerShape(18.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = tokens.accent,
                             contentColor = tokens.onAccent
-                        )
+                        ),
+                        contentPadding = PaddingValues(vertical = 12.dp),
+                        modifier = Modifier.weight(1f).pressableScale(0.96f)
                     ) {
                         Icon(Icons.Rounded.Share, null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Share")
+                        Text("Share link", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
                     }
-                    if (isHost) {
-                        OutlinedButton(
-                            onClick = onOpenInviteSheet,
-                            shape = RoundedCornerShape(999.dp)
-                        ) {
-                            Icon(Icons.Rounded.Person, null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(5.dp))
-                            Text("Invite friends")
-                        }
+                }
+                if (isHost) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    FilledTonalButton(
+                        onClick = {
+                            haptics.click()
+                            onOpenInviteSheet()
+                        },
+                        shape = CircleShape,
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = tokens.accent.copy(alpha = 0.16f),
+                            contentColor = tokens.accent
+                        ),
+                        modifier = Modifier.fillMaxWidth().pressableScale(0.97f)
+                    ) {
+                        Icon(Icons.Rounded.Person, null, modifier = Modifier.size(17.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Invite friends to room", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -1177,10 +1463,11 @@ private fun OverviewRoomTab(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(18.dp))
-                    .border(0.75.dp, tokens.divider, RoundedCornerShape(18.dp))
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(tokens.surfaceElevated)
+                    .border(0.85.dp, tokens.glassBorder, RoundedCornerShape(24.dp))
                     .clickable(enabled = track != null) { actions.onOpenFullPlayer() }
-                    .padding(14.dp),
+                    .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
@@ -1508,6 +1795,7 @@ private fun OverviewRoomTab(
         }
         item { Spacer(modifier = Modifier.height(150.dp)) }
     }
+    }
 }
 
 @Composable
@@ -1708,8 +1996,6 @@ private fun SuggestionRow(
         }
     }
 }
-
-private val AVATAR_PRESETS = SOCIAL_AVATAR_PRESETS
 
 @Composable
 private fun ListenTogetherAvatar(

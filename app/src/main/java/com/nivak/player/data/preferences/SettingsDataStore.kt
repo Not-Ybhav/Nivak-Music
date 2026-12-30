@@ -15,7 +15,10 @@ import com.nivak.player.domain.model.AppThemeMode
 import com.nivak.player.domain.model.AutoMixPerformanceMode
 import com.nivak.player.domain.model.AutoMixStyle
 import com.nivak.player.domain.model.ColorProfile
+import com.nivak.player.domain.model.CrossmixLength
+import com.nivak.player.domain.model.CrossmixStyle
 import com.nivak.player.domain.model.DownloadQualityOption
+import com.nivak.player.domain.model.HomeBackgroundStyle
 import com.nivak.player.domain.model.HomeSectionItem
 import com.nivak.player.domain.model.LibraryFilter
 import com.nivak.player.domain.model.LyricsBackgroundMode
@@ -25,6 +28,9 @@ import com.nivak.player.domain.model.MusicChangeTransition
 import com.nivak.player.domain.model.OutputPrecisionMode
 import com.nivak.player.domain.model.PlayerThemeStyle
 import com.nivak.player.domain.model.ProgressBarStyle
+import com.nivak.player.domain.model.QuickPicksDisplayMode
+import com.nivak.player.domain.model.SettingsLayoutMode
+import com.nivak.player.domain.model.TransitionMode
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -43,7 +49,25 @@ class SettingsDataStore @Inject constructor(
         val ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")
         val USER_NAME = stringPreferencesKey("user_name")
         val THEME_MODE = stringPreferencesKey("theme_mode")
+        val PURE_BLACK_DARK = booleanPreferencesKey("pure_black_dark")
+        val DYNAMIC_SONG_THEME = booleanPreferencesKey("dynamic_song_theme")
         val COLOR_PROFILE = stringPreferencesKey("color_profile")
+        val SETTINGS_LAYOUT_MODE = stringPreferencesKey("settings_layout_mode")
+        val QUICK_PICKS_DISPLAY_MODE = stringPreferencesKey("quick_picks_display_mode")
+        val RICH_CAROUSEL_CARDS = booleanPreferencesKey("rich_carousel_cards")
+        val HOME_BACKGROUND_STYLE = stringPreferencesKey("home_background_style")
+        val HOME_BACKGROUND_BRIGHTNESS = floatPreferencesKey("home_background_brightness")
+        val RANDOM_BG_ON_STARTUP = booleanPreferencesKey("random_bg_on_startup")
+        val HOME_BG_PARALLAX = booleanPreferencesKey("home_bg_parallax")
+        val BLUR_NAV_BAR = booleanPreferencesKey("blur_nav_bar")
+        val BLUR_RADIUS_DP = floatPreferencesKey("blur_radius_dp")
+        val TRANSITION_BLUR = booleanPreferencesKey("transition_blur")
+        val TRANSITION_MODE = stringPreferencesKey("transition_mode")
+        val CROSSMIX_LENGTH = stringPreferencesKey("crossmix_length")
+        val CROSSMIX_STYLE = stringPreferencesKey("crossmix_style")
+        val CROSSMIX_TEMPO_MATCH = booleanPreferencesKey("crossmix_tempo_match")
+        val CROSSMIX_STUNTS = booleanPreferencesKey("crossmix_stunts")
+        val CROSSMIX_ALWAYS_MIX = booleanPreferencesKey("crossmix_always_mix")
         val PLAYER_THEME = stringPreferencesKey("player_theme")
         val LYRICS_STYLE = stringPreferencesKey("lyrics_style")
         val LYRICS_BG_MODE = stringPreferencesKey("lyrics_background_mode")
@@ -166,15 +190,51 @@ class SettingsDataStore @Inject constructor(
         val SOCIAL_AVATAR = stringPreferencesKey("social_avatar")
         val SOCIAL_STATUS_MODE = stringPreferencesKey("social_status_mode")
         val MEMBER_SINCE_MS = stringPreferencesKey("member_since_ms")
+        val APP_LOGS_ENABLED = booleanPreferencesKey("app_logs_enabled")
+        val APP_LOGS_ENABLED_AT_MS = stringPreferencesKey("app_logs_enabled_at_ms")
+        val SYNC_WITH_YT_MUSIC = booleanPreferencesKey("sync_with_yt_music")
     }
 
     val settings: Flow<AppSettings> = context.settingsDataStore.data.map { prefs ->
-        val theme = prefs[Keys.THEME_MODE]?.let {
-            runCatching { AppThemeMode.valueOf(it) }.getOrDefault(AppThemeMode.DARK)
-        } ?: AppThemeMode.DARK
+        val theme = AppThemeMode.fromStored(prefs[Keys.THEME_MODE])
+        val pureBlackDark = prefs[Keys.PURE_BLACK_DARK] ?: false
+        val dynamicSongTheme = prefs[Keys.DYNAMIC_SONG_THEME] ?: true
 
-        // Safe migration: previously stored "OBSIDIAN" maps cleanly to ColorProfile.CHROME
-        val profile = ColorProfile.fromStored(prefs[Keys.COLOR_PROFILE])
+        // Safe fallback profile (color chooser removed from UI; CHROME neutral)
+        val profile = ColorProfile.CHROME
+        val settingsLayoutMode = prefs[Keys.SETTINGS_LAYOUT_MODE]?.let {
+            runCatching { SettingsLayoutMode.valueOf(it) }.getOrDefault(SettingsLayoutMode.BENTO)
+        } ?: SettingsLayoutMode.BENTO
+        val quickPicksDisplayMode = prefs[Keys.QUICK_PICKS_DISPLAY_MODE]?.let {
+            runCatching { QuickPicksDisplayMode.valueOf(it) }.getOrDefault(QuickPicksDisplayMode.CAROUSEL)
+        } ?: QuickPicksDisplayMode.CAROUSEL
+        val homeBackgroundStyle = prefs[Keys.HOME_BACKGROUND_STYLE]?.let {
+            when {
+                it.equals("AURORA", ignoreCase = true) -> HomeBackgroundStyle.AURORA_FIELD
+                else -> runCatching { HomeBackgroundStyle.valueOf(it) }.getOrDefault(HomeBackgroundStyle.PARTICLES)
+            }
+        } ?: HomeBackgroundStyle.PARTICLES
+        val autoMixEnabled = prefs[Keys.AUTOMIX_ENABLED] ?: false
+        val crossfadeSeconds = prefs[Keys.CROSSFADE_SECONDS] ?: 0
+        val transitionMode = prefs[Keys.TRANSITION_MODE]?.let {
+            runCatching { TransitionMode.valueOf(it) }.getOrDefault(
+                when {
+                    autoMixEnabled -> TransitionMode.AUTOMIX
+                    crossfadeSeconds > 0 -> TransitionMode.CROSSFADE
+                    else -> TransitionMode.OFF
+                }
+            )
+        } ?: when {
+            autoMixEnabled -> TransitionMode.AUTOMIX
+            crossfadeSeconds > 0 -> TransitionMode.CROSSFADE
+            else -> TransitionMode.OFF
+        }
+        val crossmixLength = prefs[Keys.CROSSMIX_LENGTH]?.let {
+            runCatching { CrossmixLength.valueOf(it) }.getOrDefault(CrossmixLength.MEDIUM)
+        } ?: CrossmixLength.MEDIUM
+        val crossmixStyle = prefs[Keys.CROSSMIX_STYLE]?.let {
+            runCatching { CrossmixStyle.valueOf(it) }.getOrDefault(CrossmixStyle.EVERYDAY)
+        } ?: CrossmixStyle.EVERYDAY
 
         val playerTheme = PlayerThemeStyle.fromStored(prefs[Keys.PLAYER_THEME])
 
@@ -223,7 +283,19 @@ class SettingsDataStore @Inject constructor(
             onboardingCompleted = prefs[Keys.ONBOARDING_COMPLETED] ?: false,
             userName = prefs[Keys.USER_NAME] ?: "",
             themeMode = theme,
+            pureBlackDark = pureBlackDark,
+            dynamicSongTheme = dynamicSongTheme,
             colorProfile = profile,
+            settingsLayoutMode = settingsLayoutMode,
+            quickPicksDisplayMode = quickPicksDisplayMode,
+            richCarouselCards = prefs[Keys.RICH_CAROUSEL_CARDS] ?: true,
+            homeBackgroundStyle = homeBackgroundStyle,
+            homeBackgroundBrightness = (prefs[Keys.HOME_BACKGROUND_BRIGHTNESS] ?: 0.55f).coerceIn(0.15f, 1.0f),
+            randomBackgroundOnStartup = prefs[Keys.RANDOM_BG_ON_STARTUP] ?: false,
+            homeBackgroundParallaxEnabled = prefs[Keys.HOME_BG_PARALLAX] ?: true,
+            blurNavBar = prefs[Keys.BLUR_NAV_BAR] ?: true,
+            blurRadiusDp = (prefs[Keys.BLUR_RADIUS_DP] ?: 16f).coerceIn(4f, 36f),
+            transitionBlur = prefs[Keys.TRANSITION_BLUR] ?: true,
             playerTheme = playerTheme,
             lyricsStyle = lyricsStyle,
             lyricsBackgroundMode = lyricsBgMode,
@@ -236,7 +308,7 @@ class SettingsDataStore @Inject constructor(
             spotifyCanvasPrioritize = prefs[Keys.SPOTIFY_CANVAS_PRIORITIZE] ?: false,
             spotifyCanvasAutoHideControls = prefs[Keys.SPOTIFY_CANVAS_AUTO_HIDE] ?: true,
             lyricsShareShowLogo = prefs[Keys.LYRICS_SHARE_SHOW_LOGO] ?: true,
-            dynamicColor = prefs[Keys.DYNAMIC_COLOR] ?: false,
+            dynamicColor = dynamicSongTheme,
             reducedEffects = prefs[Keys.REDUCED_EFFECTS] ?: false,
             linearProgressBar = progressBarStyle == ProgressBarStyle.LINEAR,
             liveBackground = prefs[Keys.LIVE_BACKGROUND] ?: true,
@@ -246,9 +318,15 @@ class SettingsDataStore @Inject constructor(
             lyricsProviderOrder = providerOrder,
             lyricsOffsetMs = prefs[Keys.LYRICS_OFFSET_MS] ?: 0,
             gaplessPlayback = prefs[Keys.GAPLESS_PLAYBACK] ?: true,
-            autoMixEnabled = prefs[Keys.AUTOMIX_ENABLED] ?: false,
+            transitionMode = transitionMode,
+            autoMixEnabled = autoMixEnabled,
             autoMixStyle = autoMixStyle,
-            crossfadeSeconds = prefs[Keys.CROSSFADE_SECONDS] ?: 0,
+            crossfadeSeconds = crossfadeSeconds,
+            crossmixLength = crossmixLength,
+            crossmixStyle = crossmixStyle,
+            crossmixTempoMatch = prefs[Keys.CROSSMIX_TEMPO_MATCH] ?: true,
+            crossmixStunts = prefs[Keys.CROSSMIX_STUNTS] ?: true,
+            crossmixAlwaysMix = prefs[Keys.CROSSMIX_ALWAYS_MIX] ?: false,
             equalizerEnabled = prefs[Keys.EQUALIZER_ENABLED] ?: false,
             equalizerPresetIndex = prefs[Keys.EQUALIZER_PRESET] ?: 0,
             equalizerBandLevelsMb = bands,
@@ -274,7 +352,7 @@ class SettingsDataStore @Inject constructor(
             directStreamFromAddons = prefs[Keys.DIRECT_STREAM_FROM_ADDONS] ?: false,
             addonTrackLengthToleranceSec = (prefs[Keys.ADDON_LENGTH_TOLERANCE_SEC] ?: 5).coerceIn(1, 20),
             builtInYtMusicEnabled = prefs[Keys.BUILTIN_YT_MUSIC_ENABLED] ?: true,
-            hideVideoSongs = prefs[Keys.HIDE_VIDEO_SONGS] ?: false,
+            hideVideoSongs = prefs[Keys.HIDE_VIDEO_SONGS] ?: (prefs[Keys.HIDE_VIDEOS_FROM_HOME] ?: false),
             showSpeedDial = prefs[Keys.SHOW_SPEED_DIAL] ?: true,
             hideStatusBar = prefs[Keys.HIDE_STATUS_BAR] ?: false,
             outputPrecisionMode = prefs[Keys.OUTPUT_PRECISION]?.let {
@@ -313,7 +391,7 @@ class SettingsDataStore @Inject constructor(
             hiddenHomeSections = prefs[Keys.HIDDEN_HOME_SECTIONS] ?: emptySet(),
             replaceMusicVideosWithTracks = prefs[Keys.REPLACE_MV_WITH_TRACKS] ?: true,
             hideRecents = prefs[Keys.HIDE_RECENTS] ?: false,
-            hideVideosFromHome = prefs[Keys.HIDE_VIDEOS_FROM_HOME] ?: true,
+            hideVideosFromHome = prefs[Keys.HIDE_VIDEOS_FROM_HOME] ?: false,
             hideTopPicks = prefs[Keys.HIDE_TOP_PICKS] ?: false,
             hideFindYourMood = prefs[Keys.HIDE_FIND_YOUR_MOOD] ?: false,
             hideCategoryChips = prefs[Keys.HIDE_CATEGORY_CHIPS] ?: false,
@@ -355,7 +433,18 @@ class SettingsDataStore @Inject constructor(
             socialDisplayName = prefs[Keys.SOCIAL_DISPLAY_NAME] ?: "",
             socialAvatar = prefs[Keys.SOCIAL_AVATAR] ?: "",
             socialStatusMode = prefs[Keys.SOCIAL_STATUS_MODE] ?: "ONLINE",
-            memberSinceMs = prefs[Keys.MEMBER_SINCE_MS]?.toLongOrNull() ?: 0L
+            memberSinceMs = prefs[Keys.MEMBER_SINCE_MS]?.toLongOrNull() ?: 0L,
+            appLogsEnabled = run {
+                val rawEnabled = prefs[Keys.APP_LOGS_ENABLED] ?: false
+                val enabledAt = prefs[Keys.APP_LOGS_ENABLED_AT_MS]?.toLongOrNull() ?: 0L
+                rawEnabled && enabledAt > 0L && (System.currentTimeMillis() - enabledAt) < com.nivak.player.util.AppLogger.AUTO_OFF_DURATION_MS
+            },
+            appLogsEnabledAtMs = run {
+                val rawEnabled = prefs[Keys.APP_LOGS_ENABLED] ?: false
+                val enabledAt = prefs[Keys.APP_LOGS_ENABLED_AT_MS]?.toLongOrNull() ?: 0L
+                if (rawEnabled && enabledAt > 0L && (System.currentTimeMillis() - enabledAt) < com.nivak.player.util.AppLogger.AUTO_OFF_DURATION_MS) enabledAt else 0L
+            },
+            syncWithYtMusic = prefs[Keys.SYNC_WITH_YT_MUSIC] ?: true
         )
     }
 
@@ -374,6 +463,101 @@ class SettingsDataStore @Inject constructor(
 
     suspend fun setThemeMode(mode: AppThemeMode) {
         context.settingsDataStore.edit { prefs -> prefs[Keys.THEME_MODE] = mode.name }
+    }
+
+    suspend fun setPureBlackDark(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs -> prefs[Keys.PURE_BLACK_DARK] = enabled }
+    }
+
+    suspend fun setDynamicSongTheme(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.DYNAMIC_SONG_THEME] = enabled
+            prefs[Keys.DYNAMIC_COLOR] = enabled
+        }
+    }
+
+    suspend fun setSettingsLayoutMode(mode: SettingsLayoutMode) {
+        context.settingsDataStore.edit { prefs -> prefs[Keys.SETTINGS_LAYOUT_MODE] = mode.name }
+    }
+
+    suspend fun setQuickPicksDisplayMode(mode: QuickPicksDisplayMode) {
+        context.settingsDataStore.edit { prefs -> prefs[Keys.QUICK_PICKS_DISPLAY_MODE] = mode.name }
+    }
+
+    suspend fun setRichCarouselCards(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs -> prefs[Keys.RICH_CAROUSEL_CARDS] = enabled }
+    }
+
+    suspend fun setHomeBackgroundStyle(style: HomeBackgroundStyle) {
+        context.settingsDataStore.edit { prefs -> prefs[Keys.HOME_BACKGROUND_STYLE] = style.name }
+    }
+
+    suspend fun setHomeBackgroundBrightness(value: Float) {
+        context.settingsDataStore.edit { prefs -> prefs[Keys.HOME_BACKGROUND_BRIGHTNESS] = value.coerceIn(0.15f, 1.0f) }
+    }
+
+    suspend fun setRandomBackgroundOnStartup(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs -> prefs[Keys.RANDOM_BG_ON_STARTUP] = enabled }
+    }
+
+    suspend fun setHomeBackgroundParallaxEnabled(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs -> prefs[Keys.HOME_BG_PARALLAX] = enabled }
+    }
+
+    suspend fun setBlurNavBar(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs -> prefs[Keys.BLUR_NAV_BAR] = enabled }
+    }
+
+    suspend fun setBlurRadiusDp(radius: Float) {
+        context.settingsDataStore.edit { prefs -> prefs[Keys.BLUR_RADIUS_DP] = radius.coerceIn(4f, 36f) }
+    }
+
+    suspend fun setTransitionBlur(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs -> prefs[Keys.TRANSITION_BLUR] = enabled }
+    }
+
+    suspend fun setTransitionMode(mode: TransitionMode) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.TRANSITION_MODE] = mode.name
+            when (mode) {
+                TransitionMode.OFF -> {
+                    prefs[Keys.AUTOMIX_ENABLED] = false
+                    prefs[Keys.CROSSFADE_SECONDS] = 0
+                }
+                TransitionMode.CROSSFADE -> {
+                    prefs[Keys.AUTOMIX_ENABLED] = false
+                    val existing = prefs[Keys.CROSSFADE_SECONDS] ?: 0
+                    if (existing <= 0) prefs[Keys.CROSSFADE_SECONDS] = 6
+                }
+                TransitionMode.AUTOMIX -> {
+                    prefs[Keys.AUTOMIX_ENABLED] = true
+                }
+                TransitionMode.CROSSMIX -> {
+                    prefs[Keys.AUTOMIX_ENABLED] = false
+                    prefs[Keys.CROSSFADE_SECONDS] = 0
+                }
+            }
+        }
+    }
+
+    suspend fun setCrossmixLength(length: CrossmixLength) {
+        context.settingsDataStore.edit { prefs -> prefs[Keys.CROSSMIX_LENGTH] = length.name }
+    }
+
+    suspend fun setCrossmixStyle(style: CrossmixStyle) {
+        context.settingsDataStore.edit { prefs -> prefs[Keys.CROSSMIX_STYLE] = style.name }
+    }
+
+    suspend fun setCrossmixTempoMatch(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs -> prefs[Keys.CROSSMIX_TEMPO_MATCH] = enabled }
+    }
+
+    suspend fun setCrossmixStunts(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs -> prefs[Keys.CROSSMIX_STUNTS] = enabled }
+    }
+
+    suspend fun setCrossmixAlwaysMix(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs -> prefs[Keys.CROSSMIX_ALWAYS_MIX] = enabled }
     }
 
     suspend fun setColorProfile(profile: ColorProfile) {
@@ -478,7 +662,15 @@ class SettingsDataStore @Inject constructor(
     }
 
     suspend fun setAutoMixEnabled(enabled: Boolean) {
-        context.settingsDataStore.edit { prefs -> prefs[Keys.AUTOMIX_ENABLED] = enabled }
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.AUTOMIX_ENABLED] = enabled
+            if (enabled) {
+                prefs[Keys.TRANSITION_MODE] = TransitionMode.AUTOMIX.name
+            } else if (prefs[Keys.TRANSITION_MODE] == TransitionMode.AUTOMIX.name) {
+                val cf = prefs[Keys.CROSSFADE_SECONDS] ?: 0
+                prefs[Keys.TRANSITION_MODE] = if (cf > 0) TransitionMode.CROSSFADE.name else TransitionMode.OFF.name
+            }
+        }
     }
 
     suspend fun setAutoMixStyle(style: AutoMixStyle) {
@@ -486,7 +678,15 @@ class SettingsDataStore @Inject constructor(
     }
 
     suspend fun setCrossfadeSeconds(seconds: Int) {
-        context.settingsDataStore.edit { prefs -> prefs[Keys.CROSSFADE_SECONDS] = seconds.coerceIn(0, 12) }
+        context.settingsDataStore.edit { prefs ->
+            val clamped = seconds.coerceIn(0, 20)
+            prefs[Keys.CROSSFADE_SECONDS] = clamped
+            if (clamped > 0 && prefs[Keys.AUTOMIX_ENABLED] != true) {
+                prefs[Keys.TRANSITION_MODE] = TransitionMode.CROSSFADE.name
+            } else if (clamped == 0 && prefs[Keys.TRANSITION_MODE] == TransitionMode.CROSSFADE.name) {
+                prefs[Keys.TRANSITION_MODE] = TransitionMode.OFF.name
+            }
+        }
     }
 
     suspend fun setEqualizerEnabled(enabled: Boolean) {
@@ -614,6 +814,7 @@ class SettingsDataStore @Inject constructor(
     suspend fun setHideVideoSongs(enabled: Boolean) {
         context.settingsDataStore.edit { prefs ->
             prefs[Keys.HIDE_VIDEO_SONGS] = enabled
+            prefs[Keys.HIDE_VIDEOS_FROM_HOME] = enabled
         }
     }
 
@@ -746,7 +947,10 @@ class SettingsDataStore @Inject constructor(
     }
 
     suspend fun setHideVideosFromHome(enabled: Boolean) {
-        context.settingsDataStore.edit { prefs -> prefs[Keys.HIDE_VIDEOS_FROM_HOME] = enabled }
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.HIDE_VIDEOS_FROM_HOME] = enabled
+            prefs[Keys.HIDE_VIDEO_SONGS] = enabled
+        }
     }
 
     suspend fun setHideTopPicks(enabled: Boolean) {
@@ -953,6 +1157,19 @@ class SettingsDataStore @Inject constructor(
         }
     }
 
+    suspend fun setAppLogsEnabled(enabled: Boolean, enabledAtMs: Long) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.APP_LOGS_ENABLED] = enabled
+            prefs[Keys.APP_LOGS_ENABLED_AT_MS] = if (enabled) enabledAtMs.toString() else "0"
+        }
+    }
+
+    suspend fun setSyncWithYtMusic(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.SYNC_WITH_YT_MUSIC] = enabled
+        }
+    }
+
     data class ExportedPrefEntry(
         val key: String,
         val type: String,
@@ -968,7 +1185,9 @@ class SettingsDataStore @Inject constructor(
         Keys.DISCORD_USERNAME.name,
         Keys.DISCORD_DISPLAY_NAME.name,
         Keys.DISCORD_AVATAR_URL.name,
-        Keys.SOCIAL_FRIEND_ID.name
+        Keys.SOCIAL_FRIEND_ID.name,
+        Keys.APP_LOGS_ENABLED.name,
+        Keys.APP_LOGS_ENABLED_AT_MS.name
     )
 
     private val addonPreferenceKeyNames: Set<String> = setOf(

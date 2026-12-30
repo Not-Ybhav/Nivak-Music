@@ -2,6 +2,7 @@ package com.nivak.player.ui.components
 
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
@@ -17,14 +18,17 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameMillis
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -33,15 +37,23 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
+import com.nivak.player.ui.theme.LocalPrefersReducedMotion
 import com.nivak.player.ui.theme.rememberIsAppStarted
 import com.nivak.player.ui.theme.rememberNivakHaptics
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.sin
+import kotlin.random.Random
 
 /**
  * Unified zero-slop seek gesture supporting instant tap, press-and-hold, and continuous
@@ -547,5 +559,237 @@ fun OscilloscopeProgressBar(
         val thumbX = (w * displayFrac).coerceIn(2f, (w - 2f).coerceAtLeast(2f))
         drawCircle(color = thumbColor.copy(alpha = if (dragging) 0.42f else 0.20f), radius = if (dragging) 10.dp.toPx() else 7.dp.toPx(), center = Offset(thumbX, midY))
         drawCircle(color = thumbColor, radius = if (dragging) 4.5.dp.toPx() else 3.5.dp.toPx(), center = Offset(thumbX, midY))
+    }
+}
+
+private class StardustDriftParticle(
+    var normX: Float,
+    var normY: Float,
+    val vx: Float,
+    val vy: Float,
+    val radiusScale: Float,
+    val alpha: Float,
+    var phase: Float,
+    val twinkleSpeed: Float,
+)
+
+private class StardustDrawCache {
+    var cachedWidth: Float = -1f
+    var cachedAccent: Color = Color.Unspecified
+    var activeBrush: Brush? = null
+    var cachedGlowRadius: Float = -1f
+    var glowBrush: Brush? = null
+    var cachedClipHeight: Float = -1f
+    var cachedClipWidth: Float = -1f
+    val capsulePath: Path = Path()
+}
+
+private fun wrapStardustUnit(v: Float): Float = if (v < 0f) 1f else if (v > 1f) 0f else v
+
+/**
+ * Capsule seekbar with twinkling drifting stardust particles and glowing tip ported from YumaPlayer (GPL-3.0).
+ */
+@Composable
+fun StardustProgressBar(
+    progress: Float,
+    isPlaying: Boolean,
+    activeColor: Color,
+    inactiveColor: Color,
+    autoMixWindowFraction: Float = 0f,
+    isAutoMixing: Boolean = false,
+    onSeekChange: (Float) -> Unit,
+    onSeekFinish: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val haptics = rememberNivakHaptics()
+    val reducedMotion = LocalPrefersReducedMotion.current
+    val isStarted = rememberIsAppStarted()
+    var dragging by remember { mutableStateOf(false) }
+    var dragFrac by remember { mutableFloatStateOf(progress.coerceIn(0f, 1f)) }
+    val displayFrac = if (dragging) dragFrac else progress.coerceIn(0f, 1f)
+    val blinkAlpha = rememberAutoMixBlinkAlpha(isAutoMixing)
+
+    val trackHeight by animateDpAsState(
+        targetValue = if (dragging) 15.dp else 10.dp,
+        animationSpec = tween(durationMillis = 220),
+        label = "stardust_track_h"
+    )
+
+    val particles = remember {
+        val rng = Random(42)
+        val twoPi = (2.0 * PI).toFloat()
+        List(48) {
+            StardustDriftParticle(
+                normX = rng.nextFloat(),
+                normY = rng.nextFloat(),
+                vx = (rng.nextFloat() - 0.5f) * 0.08f,
+                vy = (rng.nextFloat() - 0.5f) * 0.22f,
+                radiusScale = 0.55f + rng.nextFloat() * 0.85f,
+                alpha = 0.30f + rng.nextFloat() * 0.65f,
+                phase = rng.nextFloat() * twoPi,
+                twinkleSpeed = 1.8f + rng.nextFloat() * 2.8f,
+            )
+        }
+    }
+    var particleFrame by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(isPlaying, reducedMotion, isStarted) {
+        if (!isPlaying || reducedMotion || !isStarted) return@LaunchedEffect
+        var lastNanos = 0L
+        while (isActive) {
+            withFrameNanos { nanos ->
+                val dt = if (lastNanos == 0L) 0.016f else ((nanos - lastNanos) / 1e9f).coerceAtMost(0.05f)
+                lastNanos = nanos
+                for (i in particles.indices) {
+                    val p = particles[i]
+                    p.normX = wrapStardustUnit(p.normX + p.vx * dt)
+                    p.normY = wrapStardustUnit(p.normY + p.vy * dt)
+                    p.phase += p.twinkleSpeed * dt
+                }
+                particleFrame++
+            }
+        }
+    }
+
+    val cache = remember { StardustDrawCache() }
+    val glowColors = remember { listOf(Color.White.copy(alpha = 0.28f), Color.Transparent) }
+
+    Canvas(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(32.dp)
+            .scrubbableSeekGesture(
+                onStart = { frac ->
+                    dragging = true
+                    dragFrac = frac
+                    haptics.tick()
+                    onSeekChange(frac)
+                },
+                onMove = { frac ->
+                    dragFrac = frac
+                    onSeekChange(frac)
+                },
+                onEnd = {
+                    dragging = false
+                    haptics.tick()
+                    onSeekFinish()
+                },
+                onCancel = {
+                    dragging = false
+                    onSeekFinish()
+                }
+            )
+    ) {
+        @Suppress("UNUSED_EXPRESSION")
+        particleFrame
+
+        val w = size.width
+        val h = size.height
+        if (w <= 4f || h <= 4f) return@Canvas
+        val trackHeightPx = trackHeight.toPx()
+        val top = (h - trackHeightPx) * 0.5f
+        val cornerRadius = CornerRadius(trackHeightPx * 0.5f, trackHeightPx * 0.5f)
+        val fillWidth = (w * displayFrac).coerceIn(0f, w)
+
+        drawRoundRect(
+            color = inactiveColor.copy(alpha = 0.35f),
+            topLeft = Offset(0f, top),
+            size = Size(w, trackHeightPx),
+            cornerRadius = cornerRadius
+        )
+
+        val activeWidth = w.coerceAtLeast(1f)
+        val activeBrush = if (cache.activeBrush != null && cache.cachedWidth == activeWidth && cache.cachedAccent == activeColor) {
+            cache.activeBrush!!
+        } else {
+            val brightExcess = ((activeColor.luminance() - 0.45f) / 0.55f).coerceIn(0f, 1f)
+            val startMul = 0.45f - brightExcess * 0.17f
+            val midMul = 1f - brightExcess * 0.48f
+            val endMul = 1f - brightExcess * 0.42f
+            val endColor = lerp(lerp(Color.Black, activeColor, endMul), Color.White, 0.08f * (1f - brightExcess))
+            Brush.horizontalGradient(
+                colorStops = arrayOf(
+                    0f to lerp(Color.Black, activeColor, startMul),
+                    0.60f to lerp(Color.Black, activeColor, midMul),
+                    1f to endColor
+                ),
+                startX = 0f,
+                endX = activeWidth
+            ).also {
+                cache.cachedWidth = activeWidth
+                cache.cachedAccent = activeColor
+                cache.activeBrush = it
+            }
+        }
+
+        val glowRadius = trackHeightPx * 0.65f
+        val glowBrush = if (cache.glowBrush != null && cache.cachedGlowRadius == glowRadius) {
+            cache.glowBrush!!
+        } else {
+            Brush.radialGradient(colors = glowColors, center = Offset.Zero, radius = glowRadius).also {
+                cache.cachedGlowRadius = glowRadius
+                cache.glowBrush = it
+            }
+        }
+
+        if (cache.cachedClipHeight != trackHeightPx || cache.cachedClipWidth != w) {
+            cache.cachedClipHeight = trackHeightPx
+            cache.cachedClipWidth = w
+            cache.capsulePath.reset()
+            cache.capsulePath.addRoundRect(RoundRect(0f, top, w, top + trackHeightPx, cornerRadius))
+        }
+
+        clipPath(cache.capsulePath) {
+            if (fillWidth > 0.5f) {
+                drawRoundRect(
+                    brush = activeBrush,
+                    topLeft = Offset(0f, top),
+                    size = Size(fillWidth, trackHeightPx),
+                    cornerRadius = cornerRadius
+                )
+                val baseParticleRadius = 1.4.dp.toPx()
+                val particleReveal = ((displayFrac - 0.04f) / 0.25f).coerceIn(0f, 1f)
+                if (particleReveal > 0f) {
+                    val fadePx = trackHeightPx * 1.2f
+                    clipRect(left = 0f, top = top, right = fillWidth, bottom = top + trackHeightPx) {
+                        for (i in particles.indices) {
+                            val p = particles[i]
+                            val px = p.normX * w
+                            if (px <= 0f || px >= fillWidth) continue
+                            val leftFade = (px / fadePx).coerceIn(0f, 1f)
+                            val rightFade = ((fillWidth - px) / fadePx).coerceIn(0f, 1f)
+                            val yFade = (p.normY / 0.2f).coerceIn(0f, 1f) * ((1f - p.normY) / 0.2f).coerceIn(0f, 1f)
+                            val twinkle = 0.45f + 0.55f * (0.5f + 0.5f * sin(p.phase))
+                            val a = p.alpha * 0.85f * particleReveal * leftFade * rightFade * yFade * twinkle
+                            if (a > 0.01f) {
+                                drawCircle(
+                                    color = Color.White,
+                                    radius = baseParticleRadius * p.radiusScale * (0.85f + 0.25f * twinkle),
+                                    center = Offset(px, top + p.normY * trackHeightPx),
+                                    alpha = a
+                                )
+                            }
+                        }
+                    }
+                }
+                val tipX = (fillWidth.coerceIn(0f, w) - trackHeightPx * 0.5f).coerceAtLeast(0f)
+                val centerY = h * 0.5f
+                translate(left = tipX, top = centerY) {
+                    drawCircle(brush = glowBrush, radius = glowRadius, center = Offset.Zero)
+                    drawCircle(color = Color.White, radius = trackHeightPx * 0.32f, center = Offset.Zero)
+                }
+            }
+        }
+
+        if (autoMixWindowFraction in 0.01f..0.45f) {
+            drawAutoMixTriggerMarker(
+                w = w,
+                cy = h * 0.5f,
+                autoMixWindowFraction = autoMixWindowFraction,
+                activeColor = activeColor,
+                isAutoMixing = isAutoMixing,
+                blinkAlpha = blinkAlpha,
+                barHeightPx = trackHeightPx
+            )
+        }
     }
 }

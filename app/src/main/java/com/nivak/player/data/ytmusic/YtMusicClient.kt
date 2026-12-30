@@ -194,7 +194,8 @@ data class YtMusicArtistPage(
  */
 @Singleton
 class YtMusicClient @Inject constructor(
-    private val authStore: YtMusicAuthStore
+    private val authStore: YtMusicAuthStore,
+    private val poTokenGenerator: PoTokenGenerator? = null
 ) {
     private val connectionEvictor = java.util.concurrent.Executors.newSingleThreadExecutor { task ->
         Thread(task, "Nivak-connection-evictor").apply { isDaemon = true }
@@ -1414,7 +1415,45 @@ class YtMusicClient @Inject constructor(
                 }
             }
         }
+        // Additive PO Token fallback: only runs if all native InnerTube clients above failed
+        // and the user has saved a PO Token in Settings > Profile > PO Token.
+        val bundle = poTokenGenerator?.getCachedBundle()
+        if (bundle != null && bundle.poToken.isNotBlank()) {
+            val poFallbackClients = listOf(
+                orderedClients[0], // ANDROID_VR_165
+                orderedClients[1], // ANDROID_20
+                orderedClients[2], // VISIONOS_0_1
+                orderedClients.last() // TVHTML5
+            )
+            for (client in poFallbackClients) {
+                val poCandidates = fetchPlayerAudioCandidatesForClient(
+                    videoId = videoId,
+                    spec = client,
+                    excludedUrls = excludedUrls,
+                    allowVisitorResolve = true,
+                    poTokenOverride = bundle.poToken,
+                    visitorDataOverride = bundle.visitorData.takeIf { it.isNotBlank() }
+                )
+                val pickedPo = if (shouldVerifyReachability) {
+                    poCandidates.take(2).firstOrNull {
+                        probeStream(it.url, it.headers) == StreamProbeResult.OK
+                    }
+                } else {
+                    poCandidates.firstOrNull()
+                }
+                if (pickedPo != null) {
+                    com.nivak.player.util.AppLogger.log("PoToken", "Stream recovered via PO Token using ${client.key} for $videoId")
+                    preferredStreamClientKey = client.key
+                    com.nivak.player.data.addons.StreamTransportRegistry.declareHeaders(pickedPo.url, pickedPo.headers)
+                    return@withContext pickedPo
+                }
+            }
+        }
         null
+    }
+
+    suspend fun resolveVisitorDataForPoToken(): String? = withContext(Dispatchers.IO) {
+        cachedAnonVisitorData?.first?.takeIf { it.isNotBlank() } ?: resolveAnonVisitorData()
     }
 
     private data class PlayerClientSpec(
@@ -1436,13 +1475,18 @@ class YtMusicClient @Inject constructor(
         videoId: String,
         spec: PlayerClientSpec,
         excludedUrls: Set<String>,
-        allowVisitorResolve: Boolean = false
+        allowVisitorResolve: Boolean = false,
+        poTokenOverride: String? = null,
+        visitorDataOverride: String? = null
     ): List<YtMusicDirectStream> {
         return try {
             val locale = Locale.getDefault()
             val hl = normalizeLang(locale.language)
             val gl = normalizeRegion(locale.country)
-            val visitor = cachedAnonVisitorData?.first?.takeIf { it.isNotBlank() }
+            val activePoToken = poTokenOverride ?: poTokenGenerator?.getCachedBundle()?.poToken
+            val visitor = visitorDataOverride
+                ?: poTokenGenerator?.getCachedBundle()?.visitorData?.takeIf { it.isNotBlank() }
+                ?: cachedAnonVisitorData?.first?.takeIf { it.isNotBlank() }
                 ?: if (allowVisitorResolve) resolveAnonVisitorData() else null
             val clientObj = JSONObject()
                 .put("clientName", spec.name)
@@ -1455,12 +1499,18 @@ class YtMusicClient @Inject constructor(
             spec.deviceModel?.let { clientObj.put("deviceModel", it) }
             spec.osName?.let { clientObj.put("osName", it) }
             spec.osVersion?.let { clientObj.put("osVersion", it) }
-            val payload = JSONObject()
+            val payloadJson = JSONObject()
                 .put("videoId", videoId)
                 .put("contentCheckOk", true)
                 .put("racyCheckOk", true)
                 .put("context", JSONObject().put("client", clientObj))
-                .toString()
+            if (!activePoToken.isNullOrBlank()) {
+                payloadJson.put(
+                    "serviceIntegrityDimensions",
+                    JSONObject().put("poToken", activePoToken)
+                )
+            }
+            val payload = payloadJson.toString()
 
             val req = Request.Builder()
                 .url("${spec.host}/youtubei/v1/player?prettyPrint=false")

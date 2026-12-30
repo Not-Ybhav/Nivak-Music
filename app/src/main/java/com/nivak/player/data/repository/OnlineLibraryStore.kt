@@ -195,6 +195,48 @@ class OnlineLibraryStore @Inject constructor(
         }
     }
 
+    fun isAlbumSaved(browseId: String, title: String, artist: String): Boolean {
+        val cleanId = browseId.trim().lowercase()
+        val normTitle = FuzzySearchEngine.normalize(title)
+        val normArtist = FuzzySearchEngine.normalize(artist)
+        return _snapshot.value.ytLibraryAlbums.any { alb ->
+            val albId = (alb.browseId ?: alb.id).trim().lowercase()
+            (cleanId.isNotBlank() && albId == cleanId) ||
+                (normTitle.isNotBlank() &&
+                    FuzzySearchEngine.normalize(alb.title) == normTitle &&
+                    (normArtist.isBlank() || FuzzySearchEngine.normalize(alb.artist) == normArtist))
+        }
+    }
+
+    fun setAlbumSaved(album: YtMusicItem, saved: Boolean) {
+        val cleanId = (album.browseId ?: album.id).trim().lowercase()
+        val normTitle = FuzzySearchEngine.normalize(album.title)
+        val normArtist = FuzzySearchEngine.normalize(album.artist)
+        val onlineKey = "$normTitle::$normArtist"
+        val titleOnlyKey = "$normTitle::"
+        val stableKeyLower = "yt_alb_${album.browseId ?: album.id}".lowercase()
+        updateAndPersist { cur ->
+            val filtered = cur.ytLibraryAlbums.filterNot { alb ->
+                val albId = (alb.browseId ?: alb.id).trim().lowercase()
+                (cleanId.isNotBlank() && albId == cleanId) ||
+                    (normTitle.isNotBlank() &&
+                        FuzzySearchEngine.normalize(alb.title) == normTitle &&
+                        (normArtist.isBlank() || FuzzySearchEngine.normalize(alb.artist) == normArtist))
+            }
+            if (saved) {
+                cur.copy(
+                    ytLibraryAlbums = listOf(album) + filtered,
+                    hiddenOnlineAlbumKeys = cur.hiddenOnlineAlbumKeys - onlineKey - titleOnlyKey - stableKeyLower
+                )
+            } else {
+                cur.copy(
+                    ytLibraryAlbums = filtered,
+                    hiddenOnlineAlbumKeys = cur.hiddenOnlineAlbumKeys
+                )
+            }
+        }
+    }
+
     fun removeOnlineArtist(artistKey: String, browseId: String? = null) {
         val norm = ArtistGrouping.normalizeKey(artistKey).ifBlank { artistKey.trim().lowercase() }
         if (norm.isBlank()) return

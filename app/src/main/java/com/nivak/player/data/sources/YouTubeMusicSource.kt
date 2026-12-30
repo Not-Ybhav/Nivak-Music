@@ -240,6 +240,7 @@ class YouTubeMusicSource @Inject constructor(
 
         val result = try {
             val isRecoveryRetry = excludedUrls.isNotEmpty() || forceRefresh
+            com.nivak.player.util.AppLogger.log("YouTubeSource", "Resolving vid=$videoId retry=$isRecoveryRetry excluded=${excludedUrls.size}")
             if (isRecoveryRetry) {
                 // On stream open/seek recovery retries, prefer verified direct InnerTube clients first
                 // so carrier/CDN range rejections switch away from the failing stream family cleanly.
@@ -247,6 +248,7 @@ class YouTubeMusicSource @Inject constructor(
                     ytMusicClient.resolveDirectAudioStream(videoId, excludedUrls = excludedUrls, verifyFullStream = true)
                 }.getOrNull()
                 if (direct != null) {
+                    com.nivak.player.util.AppLogger.log("YouTubeSource", "Direct fallback OK vid=$videoId codec=${direct.codec} bitrate=${direct.bitrateKbps}")
                     val directStream = ResolvedAudioStream(
                         trackId = videoId,
                         sourceId = id,
@@ -263,6 +265,7 @@ class YouTubeMusicSource @Inject constructor(
                     cacheStream(videoId, directStream)
                     Result.success(directStream)
                 } else {
+                    com.nivak.player.util.AppLogger.log("YouTubeSource", "Direct fallback returned null for vid=$videoId, trying NewPipe", "WARN")
                     resolveViaNewPipeOnly(
                         videoId = videoId,
                         excludedUrls = excludedUrls,
@@ -277,13 +280,17 @@ class YouTubeMusicSource @Inject constructor(
                     verifyReachability = false
                 )
                 if (npResult.isSuccess) {
+                    val s = npResult.getOrNull()
+                    com.nivak.player.util.AppLogger.log("YouTubeSource", "NewPipe OK vid=$videoId codec=${s?.codec} bitrate=${s?.bitrateKbps}")
                     npResult
                 } else {
+                    com.nivak.player.util.AppLogger.error("YouTubeSource", "NewPipe failed vid=$videoId, falling back to InnerTube clients", npResult.exceptionOrNull())
                     // Fallback path: InnerTube direct clients verified across both range & full stream reads
                     val direct = runCatching {
                         ytMusicClient.resolveDirectAudioStream(videoId, excludedUrls = excludedUrls, verifyFullStream = true)
                     }.getOrNull()
                     if (direct != null) {
+                        com.nivak.player.util.AppLogger.log("YouTubeSource", "InnerTube fallback OK vid=$videoId codec=${direct.codec} bitrate=${direct.bitrateKbps}")
                         val fastStream = ResolvedAudioStream(
                             trackId = videoId,
                             sourceId = id,
@@ -300,11 +307,13 @@ class YouTubeMusicSource @Inject constructor(
                         cacheStream(videoId, fastStream)
                         Result.success(fastStream)
                     } else {
+                        com.nivak.player.util.AppLogger.error("YouTubeSource", "All fallbacks failed for vid=$videoId", npResult.exceptionOrNull())
                         npResult
                     }
                 }
             }
         } catch (t: Throwable) {
+            com.nivak.player.util.AppLogger.error("YouTubeSource", "resolvePlaybackStream exception vid=$videoId", t)
             Result.failure(mapException(t, "Stream unavailable"))
         } finally {
             inFlightStreams.remove(videoId, deferred)

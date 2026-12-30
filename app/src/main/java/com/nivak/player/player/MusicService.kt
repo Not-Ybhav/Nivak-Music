@@ -54,6 +54,8 @@ import com.nivak.player.domain.model.AudioPipelineTelemetry
 import com.nivak.player.domain.model.OutputPrecisionMode
 import com.nivak.player.domain.model.RepeatModeState
 import com.nivak.player.domain.model.Song
+import com.nivak.player.domain.model.TransitionMode
+import com.nivak.player.player.audio.NivakCrossmixAudioProcessor
 import com.nivak.player.player.audio.NivakLoudnessAudioProcessor
 import com.nivak.player.player.audio.NivakSpatialAudioProcessor
 import dagger.hilt.android.AndroidEntryPoint
@@ -89,6 +91,7 @@ class MusicService : MediaSessionService() {
     private val playerPipelineSnapshots = java.util.IdentityHashMap<ExoPlayer, AudioPipelineTelemetry>()
     private val playerSpatialProcessors = java.util.IdentityHashMap<ExoPlayer, NivakSpatialAudioProcessor>()
     private val playerLoudnessProcessors = java.util.IdentityHashMap<ExoPlayer, NivakLoudnessAudioProcessor>()
+    private val playerCrossmixProcessors = java.util.IdentityHashMap<ExoPlayer, NivakCrossmixAudioProcessor>()
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var mediaSession: MediaSession? = null
@@ -226,6 +229,16 @@ class MusicService : MediaSessionService() {
             }
         }
 
+        override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+            val id = activePlayer.currentMediaItem?.mediaId ?: "none"
+            val uri = activePlayer.currentMediaItem?.localConfiguration?.uri?.toString() ?: "none"
+            com.nivak.player.util.AppLogger.error(
+                tag = "MusicService",
+                message = "activePlayer error id=$id code=${error.errorCodeName} crossfading=$isCrossfading upgrading=$isUpgradingStreamSwap uri=$uri",
+                throwable = error.cause ?: error
+            )
+        }
+
         override fun onPlaybackStateChanged(playbackState: Int) {
             if (playbackState == Player.STATE_READY) {
                 ensureTelemetryPopulated(activePlayer)
@@ -295,6 +308,12 @@ class MusicService : MediaSessionService() {
 
         override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
             isStandbyReady = false
+            val id = standbyPlayer.currentMediaItem?.mediaId ?: "none"
+            com.nivak.player.util.AppLogger.error(
+                tag = "AutoMix",
+                message = "standbyPlayer error id=$id code=${error.errorCodeName}",
+                throwable = error.cause ?: error
+            )
             autoMixStateHolder.updateStatusText("Standby err: ${error.errorCodeName}")
             clearStandby()
         }
@@ -355,7 +374,7 @@ class MusicService : MediaSessionService() {
         serviceScope.launch {
             settingsDataStore.settings.collect { settings ->
                 currentSettings = settings
-                val shouldPauseAtEnd = !settings.gaplessPlayback && !settings.autoMixEnabled && settings.crossfadeSeconds == 0
+                val shouldPauseAtEnd = !settings.gaplessPlayback && effectiveFadeSeconds(settings) == 0
                 activePlayer.pauseAtEndOfMediaItems = shouldPauseAtEnd
                 standbyPlayer.pauseAtEndOfMediaItems = shouldPauseAtEnd
                 applyAudioSettingsToPlayers(settings)
@@ -649,6 +668,7 @@ class MusicService : MediaSessionService() {
             bitPerfectBypass = false
             knownGainProvider = ::loudnessLinearGainFor
         }
+        val crossmixProcessor = NivakCrossmixAudioProcessor()
         val renderersFactory = object : DefaultRenderersFactory(this) {
             override fun buildAudioSink(
                 context: Context,
@@ -658,7 +678,7 @@ class MusicService : MediaSessionService() {
                 return androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(context)
                     .setEnableFloatOutput(enableFloat)
                     .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
-                    .setAudioProcessors(arrayOf(spatialProcessor, loudnessProcessor))
+                    .setAudioProcessors(arrayOf(spatialProcessor, loudnessProcessor, crossmixProcessor))
                     .build()
             }
         }
@@ -733,16 +753,15 @@ class MusicService : MediaSessionService() {
                     currentDataSpec = null
                     currentStreamUrl = null
                     val extraHeaders = com.nivak.player.data.addons.StreamTransportRegistry.headersFor(uri.toString())
-                    active = defaultSource
-                    return if (extraHeaders.isNotEmpty() && scheme?.startsWith("http") == true) {
-                        defaultSource.open(
-                            dataSpec.buildUpon()
-                                .setHttpRequestHeaders(dataSpec.httpRequestHeaders + extraHeaders)
-                                .build()
-                        )
+                    val effectiveSpec = if (extraHeaders.isNotEmpty() && scheme?.startsWith("http") == true) {
+                        dataSpec.buildUpon()
+                            .setHttpRequestHeaders(dataSpec.httpRequestHeaders + extraHeaders)
+                            .build()
                     } else {
-                        defaultSource.open(dataSpec)
+                        dataSpec
                     }
+                    active = directNoCacheSource
+                    return directNoCacheSource.open(effectiveSpec)
                 }
 
                 private fun extractHttpErrorCode(err: Throwable?): Int? {
@@ -763,7 +782,9 @@ class MusicService : MediaSessionService() {
                     if (code != null) {
                         return code == 403 || code == 404 || code == 410 || code == 416 || code in 500..599
                     }
-                    return err is androidx.media3.datasource.HttpDataSource.HttpDataSourceException
+                    return err is androidx.media3.datasource.HttpDataSource.HttpDataSourceException ||
+                        err is java.io.EOFException ||
+                        err.javaClass.name.contains("Cache", ignoreCase = true)
                 }
 
                 private fun openResolvedLazy(
@@ -780,22 +801,31 @@ class MusicService : MediaSessionService() {
                             excludedUrls = excludedSnapshot
                         )
                     }.getOrElse { err ->
+                        com.nivak.player.util.AppLogger.error(
+                            "DataSource",
+                            "resolveBuiltInStream failed vid=$videoId attempt=$attempt pos=${dataSpec.position}",
+                            err
+                        )
                         throw java.io.IOException(err.message ?: "Failed to resolve stream for $videoId", err)
                     }
                     currentStreamUrl = stream.url
-                    // Bypass CacheDataSource on retries so a broken partial chunk never poisons fallback playback
-                    val chosenSource = if (attempt == 0) defaultSource else directNoCacheSource
+                    // Always stream YouTube directly via OkHttpStreamDataSource so SimpleCache span locks never break progress-bar seeks
                     val targetSpec = dataSpec.buildUpon()
                         .setUri(Uri.parse(stream.url))
                         .setKey("yt_${videoId}_${stream.url.hashCode()}")
                         .setHttpRequestHeaders(dataSpec.httpRequestHeaders + stream.headers)
                         .build()
-                    active = chosenSource
+                    active = directNoCacheSource
                     return try {
-                        chosenSource.open(targetSpec)
+                        directNoCacheSource.open(targetSpec)
                     } catch (e: java.io.IOException) {
+                        com.nivak.player.util.AppLogger.error(
+                            "DataSource",
+                            "openResolvedLazy failed vid=$videoId attempt=$attempt pos=${dataSpec.position} http=${extractHttpErrorCode(e)}",
+                            e
+                        )
                         if (attempt < 3 && isRetryableOpenFailure(e)) {
-                            runCatching { chosenSource.close() }
+                            runCatching { directNoCacheSource.close() }
                             failedStreamUrls.add(stream.url)
                             sourceManager.invalidateBuiltInStream(videoId)
                             openResolvedLazy(videoId, dataSpec, attempt = attempt + 1)
@@ -814,6 +844,11 @@ class MusicService : MediaSessionService() {
                     } catch (e: java.io.IOException) {
                         val vid = activeLazyVideoId
                         val spec = currentDataSpec
+                        com.nivak.player.util.AppLogger.error(
+                            "DataSource",
+                            "read error vid=$vid retry=$retryReadCount readSoFar=$bytesReadFromCurrentSpec http=${extractHttpErrorCode(e)}",
+                            e
+                        )
                         if (vid != null && spec != null && retryReadCount < 2 && isRetryableOpenFailure(e)) {
                             retryReadCount++
                             runCatching { src.close() }
@@ -852,6 +887,7 @@ class MusicService : MediaSessionService() {
             .build()
         playerSpatialProcessors[player] = spatialProcessor
         playerLoudnessProcessors[player] = loudnessProcessor
+        playerCrossmixProcessors[player] = crossmixProcessor
         return player
     }
 
@@ -879,9 +915,13 @@ class MusicService : MediaSessionService() {
         }
     }
 
-    private fun effectiveFadeSeconds(settings: AppSettings): Int =
-        if (settings.autoMixEnabled) settings.autoMixStyle.defaultSeconds.coerceIn(2, 12)
-        else settings.crossfadeSeconds.coerceIn(0, 12)
+    private fun effectiveFadeSeconds(settings: AppSettings): Int = when {
+        settings.transitionMode == TransitionMode.CROSSMIX -> settings.crossmixLength.seconds
+        settings.transitionMode == TransitionMode.AUTOMIX || settings.autoMixEnabled ->
+            settings.autoMixStyle.defaultSeconds.coerceIn(2, 12)
+        settings.crossfadeSeconds > 0 -> settings.crossfadeSeconds.coerceIn(0, 20)
+        else -> 0
+    }
 
     private fun computeQueueSignature(player: ExoPlayer): Int {
         var hash = player.mediaItemCount
@@ -956,7 +996,9 @@ class MusicService : MediaSessionService() {
 
                     val nextItem = activePlayer.getMediaItemAt(nextIndex)
                     // Mix album tracks setting: when disabled, use gapless transition between consecutive songs from same album
-                    if (currentSettings.autoMixEnabled && !currentSettings.autoMixMixAlbumTracks) {
+                    val skipAlbumMix = (currentSettings.autoMixEnabled && !currentSettings.autoMixMixAlbumTracks) ||
+                        (currentSettings.transitionMode == TransitionMode.CROSSMIX && !currentSettings.crossmixAlwaysMix)
+                    if (skipAlbumMix) {
                         val curAlbum = activePlayer.currentMediaItem?.mediaMetadata?.albumTitle?.toString().orEmpty().trim()
                         val nxtAlbum = nextItem.mediaMetadata.albumTitle?.toString().orEmpty().trim()
                         if (curAlbum.isNotBlank() &&
@@ -1065,7 +1107,9 @@ class MusicService : MediaSessionService() {
             standbyPlayer.setMediaItems(items, nextIndex, 0L)
             standbyPlayer.prepare()
             android.util.Log.d("NivakAutoMix", "Prepared standby index=$nextIndex id=$nextMediaId")
+            com.nivak.player.util.AppLogger.log("AutoMix", "Prepared standby idx=$nextIndex id=$nextMediaId")
         }.onFailure { err ->
+            com.nivak.player.util.AppLogger.error("AutoMix", "prepareStandby failed idx=$nextIndex id=$nextMediaId", err)
             autoMixStateHolder.updateStatusText("Prep err: ${err.javaClass.simpleName}")
             clearStandby()
         }
@@ -1081,13 +1125,36 @@ class MusicService : MediaSessionService() {
     private fun beginDualPlayerCrossfade(durationMs: Long, expectedIncomingId: String) {
         if (isCrossfading) return
         // Finish slightly before outgoing EOF so pauseAtEndOfMediaItems sentinel doesn't race t=1f
-        val blendMs = (durationMs - 250L).coerceIn(1000L, 12_000L)
+        val blendMs = (durationMs - 250L).coerceIn(1000L, 20_000L)
         val myGen = ++crossfadeGeneration
         isCrossfading = true
         pausedAtEndDuringCrossfade = false
 
         val outgoing = activePlayer
         val incoming = standbyPlayer
+        val isCrossmix = currentSettings.transitionMode == TransitionMode.CROSSMIX
+        val outProc = playerCrossmixProcessors[outgoing]
+        val inProc = playerCrossmixProcessors[incoming]
+        if (isCrossmix) {
+            outProc?.apply {
+                role = NivakCrossmixAudioProcessor.Role.OUTGOING
+                style = currentSettings.crossmixStyle
+                stuntsEnabled = currentSettings.crossmixStunts
+                progress = 0f
+                mixActive = true
+            }
+            inProc?.apply {
+                role = NivakCrossmixAudioProcessor.Role.INCOMING
+                style = currentSettings.crossmixStyle
+                stuntsEnabled = currentSettings.crossmixStunts
+                progress = 0f
+                mixActive = true
+            }
+            autoMixStateHolder.updateStatusText("Crossmix (${currentSettings.crossmixStyle.displayName})")
+        } else {
+            outProc?.resetTransition()
+            inProc?.resetTransition()
+        }
         activeCrossfadeIncoming = incoming
 
         crossfadeJob?.cancel()
@@ -1130,6 +1197,13 @@ class MusicService : MediaSessionService() {
                     val inGain = sin(t * (PI / 2.0)).toFloat().coerceIn(0f, 1f) * focusDuckMultiplier
                     outgoing.volume = outGain
                     incoming.volume = inGain
+                    if (isCrossmix) {
+                        outProc?.progress = t
+                        inProc?.progress = t
+                        if (currentSettings.crossmixTempoMatch) {
+                            runCatching { outgoing.setPlaybackSpeed(1f + 0.015f * t) }
+                        }
+                    }
                     autoMixStateHolder.updateMixing(isMixing = true, progress = t)
                     if (t >= 1f) break
                     delay(40L)
@@ -1199,11 +1273,15 @@ class MusicService : MediaSessionService() {
             //    never observes an intermediate paused or stopped state.
             newActive.repeatMode = oldActive.repeatMode
             newActive.shuffleModeEnabled = oldActive.shuffleModeEnabled
-            val shouldPauseAtEnd = !currentSettings.gaplessPlayback &&
-                !currentSettings.autoMixEnabled &&
-                currentSettings.crossfadeSeconds == 0
+            val shouldPauseAtEnd = !currentSettings.gaplessPlayback && effectiveFadeSeconds(currentSettings) == 0
             newActive.pauseAtEndOfMediaItems = shouldPauseAtEnd
             newActive.volume = focusDuckMultiplier
+            playerCrossmixProcessors[newActive]?.resetTransition()
+            playerCrossmixProcessors[oldActive]?.resetTransition()
+            runCatching {
+                oldActive.setPlaybackSpeed(1f)
+                newActive.setPlaybackSpeed(1f)
+            }
             if (newActive.playbackState == Player.STATE_ENDED) {
                 newActive.seekTo(0L)
                 newActive.prepare()
@@ -1241,6 +1319,7 @@ class MusicService : MediaSessionService() {
             audioPipelineStateHolder.setSnapshot(swappedSnapshot)
             ensureTelemetryPopulated(newActive)
             android.util.Log.d("NivakAutoMix", "Swapped active player to ${newActive.currentMediaItem?.mediaId} (upgrade=$isQualityUpgrade)")
+            com.nivak.player.util.AppLogger.log("AutoMix", "Swapped active player -> id=${newActive.currentMediaItem?.mediaId} idx=${newActive.currentMediaItemIndex} state=${newActive.playbackState} upgrade=$isQualityUpgrade keepPlaying=$shouldKeepPlaying")
 
             val newSessionId = newActive.audioSessionId
             serviceScope.launch {
@@ -1296,9 +1375,10 @@ class MusicService : MediaSessionService() {
         pausedAtEndDuringCrossfade = false
         activeCrossfadeIncoming = null
         runCatching {
-            val shouldPauseAtEnd = !currentSettings.gaplessPlayback &&
-                !currentSettings.autoMixEnabled &&
-                currentSettings.crossfadeSeconds == 0
+            playerCrossmixProcessors[activePlayer]?.resetTransition()
+            playerCrossmixProcessors[standbyPlayer]?.resetTransition()
+            runCatching { activePlayer.setPlaybackSpeed(1f) }
+            val shouldPauseAtEnd = !currentSettings.gaplessPlayback && effectiveFadeSeconds(currentSettings) == 0
             activePlayer.pauseAtEndOfMediaItems = shouldPauseAtEnd
             val dur = activePlayer.duration
             val nearOrAtEof = wasAtEnd ||
@@ -1617,6 +1697,7 @@ class MusicService : MediaSessionService() {
                             return@launch
                         }
                         if (upgradeStandbyError) {
+                            com.nivak.player.util.AppLogger.error("QualityUpgrade", "Standby failed buffering Hi-Res for id=$targetSongId after ${elapsedWaitMs}ms — keeping YT stream")
                             clearStandby()
                             finish(SessionResult.RESULT_ERROR_IO)
                             return@launch
@@ -1654,6 +1735,18 @@ class MusicService : MediaSessionService() {
                 }
 
                 val nowPos = activePlayer.currentPosition.coerceAtLeast(0L)
+                // If an addon Hi-Res stream (e.g. unseekable FLAC without seektable) cannot seek past 0ms,
+                // abort the upgrade and keep YouTube Music playing cleanly instead of resetting the track to 0:00!
+                if (nowPos > 1500L && !standbyPlayer.isCurrentMediaItemSeekable) {
+                    com.nivak.player.util.AppLogger.log(
+                        "QualityUpgrade",
+                        "Aborting Hi-Res swap id=$targetSongId — incoming stream is unseekable at ${nowPos}ms",
+                        "WARN"
+                    )
+                    clearStandby()
+                    finish(SessionResult.RESULT_ERROR_IO)
+                    return@launch
+                }
                 val driftMs = standbyPlayer.currentPosition - nowPos
                 if (kotlin.math.abs(driftMs) > 220L) {
                     val alignedTarget = (nowPos + 65L).let { p ->
@@ -1671,6 +1764,23 @@ class MusicService : MediaSessionService() {
                         seekWait += 20L
                     }
                 }
+
+                val verifiedIncomingPos = standbyPlayer.currentPosition.coerceAtLeast(0L)
+                val verifiedAnchorPos = activePlayer.currentPosition.coerceAtLeast(0L)
+                if (verifiedAnchorPos > 2000L && kotlin.math.abs(verifiedIncomingPos - verifiedAnchorPos) > 2500L) {
+                    com.nivak.player.util.AppLogger.log(
+                        "QualityUpgrade",
+                        "Aborting Hi-Res swap id=$targetSongId — seek landed at ${verifiedIncomingPos}ms instead of ${verifiedAnchorPos}ms (prevents 0:00 reset)",
+                        "WARN"
+                    )
+                    clearStandby()
+                    finish(SessionResult.RESULT_ERROR_IO)
+                    return@launch
+                }
+                com.nivak.player.util.AppLogger.log(
+                    "QualityUpgrade",
+                    "Aligned Hi-Res swap id=$targetSongId activePos=${verifiedAnchorPos}ms incomingPos=${verifiedIncomingPos}ms"
+                )
 
                 if (activePlayer.currentMediaItem?.mediaId?.toLongOrNull() != targetSongId ||
                     standbyPlayer.playbackState != Player.STATE_READY

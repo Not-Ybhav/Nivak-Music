@@ -54,6 +54,8 @@ class NivakApplication : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
         CrashLogStore.install(this)
+        com.nivak.player.util.AppLogger.install(this)
+        com.nivak.player.util.AppLogger.recordSessionStart(this)
         createNotificationChannel()
         PeriodicSyncScheduler.schedule(this)
         cleanInstalledUpdateApksAsync()

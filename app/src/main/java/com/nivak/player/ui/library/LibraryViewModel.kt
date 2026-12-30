@@ -591,47 +591,7 @@ class LibraryViewModel @Inject constructor(
                 )
             }
         }
-        if (!isLocalOnly && online.ytSignedIn) {
-            // Show YouTube Music's "Liked Music" playlist inside Albums when signed in with Google
-            val ytLikedPl = online.ytPlaylists.firstOrNull { pl ->
-                val bid = (pl.browseId ?: pl.id).uppercase()
-                bid == "VLLM" || bid == "LM" || pl.title.trim().equals("Liked Music", ignoreCase = true)
-            }
-            val likedArtwork = ytLikedPl?.artworkUrl
-                ?: online.ytLiked.firstOrNull { !it.artworkUrl.isNullOrBlank() }?.artworkUrl
-            val likedItem = ytLikedPl ?: com.nivak.player.data.ytmusic.YtMusicItem(
-                id = "VLLM",
-                browseId = "VLLM",
-                title = "Liked Music",
-                subtitle = if (online.ytLiked.isNotEmpty()) {
-                    "YouTube Music • ${online.ytLiked.size} songs"
-                } else {
-                    "YouTube Music • Liked playlist"
-                },
-                artworkUrl = likedArtwork,
-                kind = com.nivak.player.data.ytmusic.YtMusicItemKind.PLAYLIST
-            )
-            val likedHidden = "yt_alb_vllm" in hiddenAlbums ||
-                "yt_alb_lm" in hiddenAlbums ||
-                albumOnlineKey("Liked Music", "") in hiddenAlbums
-            if (!likedHidden && (ytLikedPl != null || online.ytLiked.isNotEmpty())) {
-                val stat = playlistStats["yt:VLLM"] ?: playlistStats["yt:LM"]
-                albumMap["yt_liked_music_playlist"] = LibraryAlbumCard(
-                    stableKey = "yt_alb_VLLM",
-                    title = likedItem.title.ifBlank { "Liked Music" },
-                    subtitle = if (online.ytLiked.isNotEmpty()) {
-                        "Liked playlist • ${online.ytLiked.size} songs"
-                    } else {
-                        likedItem.subtitle.ifBlank { "YouTube Music • Liked playlist" }
-                    },
-                    artworkUrl = likedArtwork,
-                    songCount = online.ytLiked.size,
-                    totalPlays = (stat?.playCount ?: 0) + 10_000,
-                    latestAddedSec = stat?.lastPlayedAtMs?.div(1000L) ?: (System.currentTimeMillis() / 1000L),
-                    ytItem = likedItem
-                )
-            }
-
+        if (!isLocalOnly) {
             store.ytLibraryAlbums.forEach { ytAlb ->
                 val key = albumOnlineKey(ytAlb.title, ytAlb.artist)
                 val titleOnlyKey = albumOnlineKey(ytAlb.title, "")

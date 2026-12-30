@@ -1800,4 +1800,31 @@ class AddonViewModel @Inject constructor(
     fun cancelDownload(taskId: String) = downloadManager.cancelTask(taskId)
     fun retryDownload(taskId: String) = downloadManager.retryTask(taskId)
     fun clearFinishedDownloads() = downloadManager.clearFinished()
+
+    val onlineLibrarySnapshot = onlineLibraryStore.snapshot
+
+    fun isAlbumSaved(page: YtMusicCollectionPage): Boolean {
+        if (!page.isAlbum) return false
+        return onlineLibraryStore.isAlbumSaved(page.browseId, page.title, page.artist)
+    }
+
+    fun toggleSaveAlbum(page: YtMusicCollectionPage) {
+        if (!page.isAlbum) return
+        val currentlySaved = onlineLibraryStore.isAlbumSaved(page.browseId, page.title, page.artist)
+        val item = YtMusicItem(
+            id = page.browseId,
+            title = page.title,
+            subtitle = page.subtitle.ifBlank { page.artist.ifBlank { "Album" } },
+            artist = page.artist,
+            album = page.title,
+            artworkUrl = page.artworkUrl,
+            kind = YtMusicItemKind.ALBUM,
+            browseId = page.browseId
+        )
+        onlineLibraryStore.setAlbumSaved(item, !currentlySaved)
+        playbackController.showStatusMessage(
+            if (!currentlySaved) "Added \"${page.title}\" to Albums"
+            else "Removed \"${page.title}\" from Albums"
+        )
+    }
 }

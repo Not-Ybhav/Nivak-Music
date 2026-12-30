@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.nivak.player.data.repository.MusicRepository
 import com.nivak.player.data.repository.PlaylistRepository
+import com.nivak.player.domain.model.Album
 import com.nivak.player.domain.model.Artist
 import com.nivak.player.domain.model.Mix
 import com.nivak.player.domain.model.Playlist
@@ -49,5 +50,13 @@ class HomeViewModel @Inject constructor(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val recentlyAdded: StateFlow<List<Song>> = musicRepository.recentlyAdded
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val topAlbums: StateFlow<List<Album>> = musicRepository.albums
+        .map { albums ->
+            albums
+                .sortedWith(compareByDescending<Album> { it.totalPlays }.thenByDescending { it.latestAddedSec })
+                .take(10)
+        }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 }

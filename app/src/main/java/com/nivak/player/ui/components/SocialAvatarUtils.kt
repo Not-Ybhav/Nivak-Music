@@ -311,7 +311,7 @@ fun UserProfileDetailSheet(
                         color = tokens.textPrimary
                     )
                 }
-            } else if (profile.effectiveStatus == FriendPresenceStatus.ONLINE && profile.nowPlaying != null) {
+            } else if ((profile.effectiveStatus == FriendPresenceStatus.ONLINE || profile.effectiveStatus == FriendPresenceStatus.DND) && profile.nowPlaying != null) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()

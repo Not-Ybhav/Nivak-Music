@@ -10,6 +10,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -44,6 +45,7 @@ import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -52,6 +54,14 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import com.nivak.player.ui.theme.LocalDynamicSongPalette
+import com.nivak.player.ui.theme.LocalHasGlobalAmbientBg
+import com.nivak.player.ui.theme.LocalScrollCurveViewport
+import com.nivak.player.ui.theme.rememberScrollCurveViewport
+import com.nivak.player.ui.theme.scrollCurveItem
+import com.nivak.player.ui.theme.scrollCurveViewport
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -109,16 +119,38 @@ fun FriendsScreen(
     modifier: Modifier = Modifier
 ) {
     val tokens = NivakThemeTokens.colors
+    val songPalette = LocalDynamicSongPalette.current
+    val glowAccent by animateColorAsState(
+        targetValue = songPalette.getOrElse(0) { tokens.accent },
+        animationSpec = tween(600),
+        label = "friends_glow"
+    )
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
+    val hasAmbient = LocalHasGlobalAmbientBg.current
+    val viewport = rememberScrollCurveViewport()
     var idQuery by remember { mutableStateOf("") }
     var inspectedProfile by remember { mutableStateOf<SocialUserProfile?>(null) }
 
-    Column(
+    Box(
         modifier = modifier
             .fillMaxSize()
-            .background(tokens.background)
+            .background(if (hasAmbient) Color.Transparent else tokens.background)
     ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            drawCircle(
+                brush = Brush.radialGradient(
+                    0f to glowAccent.copy(alpha = if (tokens.isDark) 0.16f else 0.11f),
+                    1f to Color.Transparent,
+                    center = Offset(size.width * 0.5f, size.height * 0.08f),
+                    radius = size.width * 0.95f
+                ),
+                radius = size.width * 0.95f,
+                center = Offset(size.width * 0.5f, size.height * 0.08f)
+            )
+        }
+
+        Column(modifier = Modifier.fillMaxSize()) {
         // Header
         Row(
             modifier = Modifier
@@ -128,29 +160,31 @@ fun FriendsScreen(
         ) {
             Box(
                 modifier = Modifier
-                    .size(38.dp)
+                    .size(40.dp)
                     .clip(CircleShape)
-                    .background(tokens.iconCircleBg)
+                    .background(tokens.surfaceElevated)
+                    .border(0.8.dp, tokens.glassBorder, CircleShape)
                     .pressableScale(0.88f)
                     .clickable(onClick = onBack),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", tint = tokens.textPrimary, modifier = Modifier.size(19.dp))
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", tint = tokens.textPrimary, modifier = Modifier.size(20.dp))
             }
             Spacer(modifier = Modifier.width(12.dp))
             Text(
                 text = "Friends",
-                style = MaterialTheme.typography.headlineSmall,
+                style = MaterialTheme.typography.headlineMedium,
                 fontWeight = FontWeight.Bold,
                 color = tokens.textPrimary,
                 modifier = Modifier.weight(1f)
             )
-            OutlinedButton(
+            FilledTonalButton(
                 onClick = onOpenProfileSettings,
-                shape = RoundedCornerShape(999.dp),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                shape = CircleShape,
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                modifier = Modifier.height(36.dp)
             ) {
-                Text("Edit Profile", style = MaterialTheme.typography.labelMedium)
+                Text("Edit Profile", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
             }
         }
 
@@ -230,8 +264,11 @@ fun FriendsScreen(
             label = "friends_tab_body",
             modifier = Modifier.weight(1f)
         ) { currentTab ->
+            androidx.compose.runtime.CompositionLocalProvider(LocalScrollCurveViewport provides viewport) {
             LazyColumn(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .scrollCurveViewport(viewport),
                 contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
@@ -267,29 +304,44 @@ fun FriendsScreen(
 
                 when (currentTab) {
                     SocialFriendsTab.FRIENDS -> {
-                        // Self Card: 9-Digit ID + Status Quick Switcher
+                        // Self Card: Blurred-glow M3 Expressive Profile + Status Quick Switcher
                         item(key = "self_social_card") {
-                            Column(
+                            Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(20.dp))
+                                    .scrollCurveItem()
+                                    .clip(RoundedCornerShape(26.dp))
                                     .background(tokens.surfaceElevated)
-                                    .border(0.75.dp, tokens.divider, RoundedCornerShape(20.dp))
-                                    .padding(14.dp),
-                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                                    .border(0.85.dp, tokens.glassBorder, RoundedCornerShape(26.dp))
                             ) {
+                                Canvas(modifier = Modifier.matchParentSize()) {
+                                    drawRect(
+                                        Brush.radialGradient(
+                                            0f to glowAccent.copy(alpha = if (tokens.isDark) 0.22f else 0.14f),
+                                            1f to Color.Transparent,
+                                            center = Offset(size.width * 0.18f, size.height * 0.28f),
+                                            radius = size.width * 0.78f
+                                        )
+                                    )
+                                }
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                                ) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     SocialUserAvatar(
                                         name = state.selfDisplayName.ifBlank { "Listener" },
                                         avatar = state.selfAvatar,
-                                        size = 48.dp,
+                                        size = 54.dp,
                                         status = state.effectiveStatus
                                     )
                                     Spacer(modifier = Modifier.width(12.dp))
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
                                             text = state.selfDisplayName.ifBlank { "Listener" },
-                                            style = MaterialTheme.typography.titleMedium,
+                                            style = MaterialTheme.typography.titleLarge,
                                             fontWeight = FontWeight.Bold,
                                             color = tokens.textPrimary,
                                             maxLines = 1,
@@ -298,6 +350,7 @@ fun FriendsScreen(
                                         Text(
                                             text = if (state.selfFriendId.isNotBlank()) "ID: ${state.selfFriendId}" else "Sign in with Google to get your 9-digit ID",
                                             style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
                                             color = if (state.selfFriendId.isNotBlank()) tokens.accent else tokens.textMuted
                                         )
                                     }
@@ -308,51 +361,82 @@ fun FriendsScreen(
                                                 onShowMessage("Copied ID ${state.selfFriendId}")
                                             },
                                             modifier = Modifier
-                                                .size(36.dp)
+                                                .size(40.dp)
                                                 .clip(CircleShape)
-                                                .background(tokens.iconCircleBg)
+                                                .background(tokens.accent.copy(alpha = 0.15f))
                                         ) {
-                                            Icon(Icons.Rounded.ContentCopy, "Copy ID", tint = tokens.textPrimary, modifier = Modifier.size(17.dp))
+                                            Icon(Icons.Rounded.ContentCopy, "Copy ID", tint = tokens.accent, modifier = Modifier.size(18.dp))
                                         }
                                     }
                                 }
 
-                                Row(
+                                Column(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    FriendPresenceStatus.entries.forEach { st ->
-                                        val selected = state.preferredStatus == st
-                                        val dotColor = presenceStatusColor(st)
-                                        Row(
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .clip(RoundedCornerShape(999.dp))
-                                                .background(if (selected) dotColor.copy(alpha = 0.16f) else Color.Transparent)
-                                                .border(0.75.dp, if (selected) dotColor else tokens.divider, RoundedCornerShape(999.dp))
-                                                .clickable { onSetStatus(st) }
-                                                .padding(horizontal = 6.dp, vertical = 6.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.Center
-                                        ) {
-                                            Box(
+                                    Text(
+                                        text = "Status",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = tokens.textMuted
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        FriendPresenceStatus.entries.forEach { st ->
+                                            val selected = state.preferredStatus == st
+                                            val dotColor = presenceStatusColor(st)
+                                            val bg by animateColorAsState(
+                                                targetValue = if (selected) dotColor.copy(alpha = if (tokens.isDark) 0.24f else 0.16f) else tokens.surfaceHighest,
+                                                animationSpec = tween(180),
+                                                label = "st_bg_${st.name}"
+                                            )
+                                            Row(
                                                 modifier = Modifier
-                                                    .size(7.dp)
-                                                    .clip(CircleShape)
-                                                    .background(dotColor)
-                                            )
-                                            Spacer(modifier = Modifier.width(4.dp))
-                                            Text(
-                                                text = if (st == FriendPresenceStatus.DND) "DND" else st.label,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                                color = if (selected) tokens.textPrimary else tokens.textMuted,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
+                                                    .weight(1f)
+                                                    .height(40.dp)
+                                                    .clip(RoundedCornerShape(14.dp))
+                                                    .background(bg)
+                                                    .border(
+                                                        width = if (selected) 1.3.dp else 0.75.dp,
+                                                        color = if (selected) dotColor else tokens.glassBorder,
+                                                        shape = RoundedCornerShape(14.dp)
+                                                    )
+                                                    .pressableScale(0.95f)
+                                                    .clickable { onSetStatus(st) }
+                                                    .padding(horizontal = 6.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.Center
+                                            ) {
+                                                if (selected) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Check,
+                                                        contentDescription = null,
+                                                        tint = dotColor,
+                                                        modifier = Modifier.size(14.dp)
+                                                    )
+                                                } else {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(8.dp)
+                                                            .clip(CircleShape)
+                                                            .background(dotColor)
+                                                    )
+                                                }
+                                                Spacer(modifier = Modifier.width(5.dp))
+                                                Text(
+                                                    text = if (st == FriendPresenceStatus.DND) "DND" else st.label,
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                                    color = if (selected) tokens.textPrimary else tokens.textSecondary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
                                         }
                                     }
                                 }
+                            }
                             }
                         }
 
@@ -361,9 +445,11 @@ fun FriendsScreen(
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(20.dp))
-                                    .border(0.75.dp, tokens.divider, RoundedCornerShape(20.dp))
-                                    .padding(14.dp),
+                                    .scrollCurveItem()
+                                    .clip(RoundedCornerShape(24.dp))
+                                    .background(tokens.surfaceElevated)
+                                    .border(0.85.dp, tokens.glassBorder, RoundedCornerShape(24.dp))
+                                    .padding(16.dp),
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 Text(
@@ -749,6 +835,8 @@ fun FriendsScreen(
 
                 item { Spacer(modifier = Modifier.height(150.dp)) }
             }
+            }
+        }
         }
     }
 
@@ -776,11 +864,12 @@ private fun FriendProfileCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
+            .scrollCurveItem()
+            .clip(RoundedCornerShape(24.dp))
             .background(tokens.surfaceElevated)
-            .border(0.75.dp, tokens.divider, RoundedCornerShape(18.dp))
-            .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+            .border(0.85.dp, tokens.glassBorder, RoundedCornerShape(24.dp))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Row(
             modifier = Modifier
@@ -818,11 +907,17 @@ private fun FriendProfileCard(
                     )
                 }
             }
-            TextButton(
+            FilledTonalButton(
                 onClick = onRemoveFriend,
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                shape = CircleShape,
+                colors = ButtonDefaults.filledTonalButtonColors(
+                    containerColor = tokens.surfaceHighest,
+                    contentColor = tokens.textSecondary
+                ),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                modifier = Modifier.height(32.dp)
             ) {
-                Text("Remove", style = MaterialTheme.typography.labelSmall, color = tokens.textMuted)
+                Text("Remove", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
             }
         }
 
@@ -847,7 +942,7 @@ private fun FriendProfileCard(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-        } else if (friend.effectiveStatus == FriendPresenceStatus.ONLINE && friend.nowPlaying != null) {
+        } else if ((friend.effectiveStatus == FriendPresenceStatus.ONLINE || friend.effectiveStatus == FriendPresenceStatus.DND) && friend.nowPlaying != null) {
             val np = friend.nowPlaying
             Row(
                 modifier = Modifier

@@ -132,7 +132,8 @@ class BitChordFeatureParityTest {
         assertTrue(defaults.fadeOutBeforePausing)
         assertFalse(defaults.autoPlayOnBluetoothConnection)
         assertTrue(defaults.filterNonMusicAudio)
-        assertTrue(defaults.hideVideosFromHome)
+        assertFalse(defaults.hideVideosFromHome)
+        assertFalse(defaults.hideVideoSongs)
         assertEquals(7, HomeSectionItem.defaultOrderIds.size)
         assertEquals(HomeSectionItem.defaultOrderIds, defaults.homeSectionOrder)
     }

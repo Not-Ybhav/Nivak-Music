@@ -93,3 +93,4 @@
 - [**am-lyrics**](https://github.com/binimum/am-lyrics) — Apple Music-style synced word-by-word lyrics and TTML timing inspiration (`MPL-2.0`).
 - [**BitChord Morphe Patches**](https://github.com/Hexclyde/bitchord-morphe-patches) — Telegram TDLib streaming concept reference.
 - [**Archivetune**](https://github.com/rukamori/ArchiveTune) - Widgets and lyrics romanization.
+- [**YumaPlayer**](https://github.com/MuwMx/YumaPlayer) — Material 3 Expressive Bento settings, Hero Carousel, Stardust progress slider, dynamic song theming, Home ambient effects, and Crossmix transition concepts (`GNU GPL-3.0`).

@@ -70,15 +70,18 @@ enum class SettingsDestination(val displayName: String) {
     PROFILE("Profile & Integrations"),
     DOWNLOADS("Downloads"),
     PLAYBACK("Playback"),
+    TRANSITIONS("Music Transitions"),
     AUTOMIX_PERFORMANCE("Automix performance"),
     CONTENT_PREFERENCES("Content Preferences"),
     APPEARANCE("Appearance"),
+    GRAPHICS("Graphics & Performance"),
     LOCAL_MUSIC("Local music"),
     SPOTIFY_CANVAS("Spotify Canvas"),
     STREAMING("Streaming"),
     INTEGRATIONS("Integrations"),
     DISCORD_RPC("Discord"),
     LASTFM("Last.fm"),
+    PO_TOKEN("PO Token Generator"),
     ADDONS("Sources & Addons"),
     EQUALIZER("Equalizer & DSP"),
     BACKUP_RESTORE("Backup & Restore"),
@@ -306,16 +309,32 @@ object SettingsSearchCatalog {
 
         // ── Appearance Toggles & Values ──
         Candidate(
-            SettingsSearchHit.MenuHit("val_theme_mode", "Theme Mode", s.themeMode.name.lowercase().replaceFirstChar { it.uppercase() }, "Appearance", SettingsDestination.APPEARANCE, Icons.Rounded.Palette),
-            "dark light system oled black white"
+            SettingsSearchHit.MenuHit("val_theme_mode", "Theme Mode", if (s.themeMode == com.nivak.player.domain.model.AppThemeMode.LIGHT) "Light" else "Dark", "Appearance", SettingsDestination.APPEARANCE, Icons.Rounded.Palette),
+            "dark light theme mode"
         ),
         Candidate(
-            SettingsSearchHit.MenuHit("val_color_profile", "Color Profile", s.colorProfile.displayName, "Appearance", SettingsDestination.APPEARANCE, Icons.Rounded.Gradient),
-            "accent color palette theme"
+            SettingsSearchHit.MenuHit("val_oled_dark", "OLED Dark", if (s.pureBlackDark) "Pure black (#000000)" else "Off", "Appearance", SettingsDestination.APPEARANCE, Icons.Rounded.Opacity),
+            "oled pure black amoled dark"
         ),
         Candidate(
-            SettingsSearchHit.ToggleHit("tog_dynamic_color", "Material You Dynamic Color", "Match system wallpaper palette", "Appearance", SettingsDestination.APPEARANCE, Icons.Rounded.ColorLens, s.dynamicColor, onToggle = cb.onDynamicColorChange),
-            "monet wallpaper android 12 palette"
+            SettingsSearchHit.ToggleHit("tog_dynamic_color", "Dynamic Theme (Playing Song)", "Theme Home, MiniPlayer & NavBar from active artwork", "Appearance", SettingsDestination.APPEARANCE, Icons.Rounded.ColorLens, s.dynamicSongTheme, onToggle = cb.onDynamicColorChange),
+            "dynamic color song artwork palette miniplayer navbar"
+        ),
+        Candidate(
+            SettingsSearchHit.MenuHit("val_quick_picks_mode", "Quick Picks Display Mode", s.quickPicksDisplayMode.displayName, "Appearance • Home", SettingsDestination.APPEARANCE, Icons.Rounded.Style),
+            "carousel card list quick picks home"
+        ),
+        Candidate(
+            SettingsSearchHit.MenuHit("val_home_bg_style", "Home Background Effect", s.homeBackgroundStyle.displayName, "Appearance • Graphics", SettingsDestination.GRAPHICS, Icons.Rounded.Wallpaper),
+            "particles tonal circles rings mesh grid snow space lava aurora pixel dot"
+        ),
+        Candidate(
+            SettingsSearchHit.MenuHit("menu_graphics_perf", "Graphics & Performance", "Blur effects, background, parallax & refresh rate", "Appearance", SettingsDestination.GRAPHICS, Icons.Rounded.Speed),
+            "gpu graphics performance blur radius parallax startup background"
+        ),
+        Candidate(
+            SettingsSearchHit.MenuHit("menu_transitions", "Music Transitions", s.transitionMode.displayName, "Playback • Transitions", SettingsDestination.TRANSITIONS, Icons.Rounded.SwapHoriz),
+            "crossfade crossmix automix transitions overlap tempo"
         ),
         Candidate(
             SettingsSearchHit.ToggleHit("tog_reduced_glass", "Reduced Glass Effect", "Pause blur and heavy fluid gradients", "Appearance", SettingsDestination.APPEARANCE, Icons.Rounded.Opacity, s.reducedEffects, onToggle = cb.onReducedEffectsChange),

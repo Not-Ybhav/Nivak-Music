@@ -37,14 +37,20 @@ import com.nivak.player.domain.model.AudioPipelineTelemetry
 import com.nivak.player.domain.model.AutoMixPerformanceMode
 import com.nivak.player.domain.model.AutoMixStyle
 import com.nivak.player.domain.model.ColorProfile
+import com.nivak.player.domain.model.CrossmixLength
+import com.nivak.player.domain.model.CrossmixStyle
 import com.nivak.player.domain.model.DownloadQualityOption
 import com.nivak.player.domain.model.EqualizerInfo
 import com.nivak.player.domain.model.FolderItem
+import com.nivak.player.domain.model.HomeBackgroundStyle
 import com.nivak.player.domain.model.LyricsStyleMode
 import com.nivak.player.domain.model.MusicChangeTransition
 import com.nivak.player.domain.model.OutputPrecisionMode
 import com.nivak.player.domain.model.PlayerThemeStyle
+import com.nivak.player.domain.model.QuickPicksDisplayMode
 import com.nivak.player.domain.model.ScanProgress
+import com.nivak.player.domain.model.SettingsLayoutMode
+import com.nivak.player.domain.model.TransitionMode
 import com.nivak.player.player.AudioPipelineStateHolder
 import com.nivak.player.player.PlaybackController
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -94,7 +100,9 @@ class SettingsViewModel @Inject constructor(
     private val lastFmCredentialStore: LastFmCredentialStore,
     private val lastFmClient: LastFmClient,
     private val scrobbleRetryManager: ScrobbleRetryManager,
-    private val backupAndRestoreRepository: BackupAndRestoreRepository
+    private val backupAndRestoreRepository: BackupAndRestoreRepository,
+    private val poTokenGenerator: com.nivak.player.data.ytmusic.PoTokenGenerator,
+    private val ytMusicClient: com.nivak.player.data.ytmusic.YtMusicClient
 ) : ViewModel() {
 
     private data class IntegrationTransientState(
@@ -253,6 +261,87 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch { settingsDataStore.setThemeMode(mode) }
     }
 
+    fun setPureBlackDark(enabled: Boolean) {
+        viewModelScope.launch { settingsDataStore.setPureBlackDark(enabled) }
+    }
+
+    fun setDynamicSongTheme(enabled: Boolean) {
+        viewModelScope.launch { settingsDataStore.setDynamicSongTheme(enabled) }
+    }
+
+    fun setSettingsLayoutMode(mode: SettingsLayoutMode) {
+        viewModelScope.launch { settingsDataStore.setSettingsLayoutMode(mode) }
+    }
+
+    fun setQuickPicksDisplayMode(mode: QuickPicksDisplayMode) {
+        viewModelScope.launch { settingsDataStore.setQuickPicksDisplayMode(mode) }
+    }
+
+    fun setRichCarouselCards(enabled: Boolean) {
+        viewModelScope.launch { settingsDataStore.setRichCarouselCards(enabled) }
+    }
+
+    fun setHomeBackgroundStyle(style: HomeBackgroundStyle) {
+        viewModelScope.launch { settingsDataStore.setHomeBackgroundStyle(style) }
+    }
+
+    fun setHomeBackgroundBrightness(value: Float) {
+        viewModelScope.launch { settingsDataStore.setHomeBackgroundBrightness(value) }
+    }
+
+    fun setRandomBackgroundOnStartup(enabled: Boolean) {
+        viewModelScope.launch { settingsDataStore.setRandomBackgroundOnStartup(enabled) }
+    }
+
+    fun setHomeBackgroundParallaxEnabled(enabled: Boolean) {
+        viewModelScope.launch { settingsDataStore.setHomeBackgroundParallaxEnabled(enabled) }
+    }
+
+    fun setBlurNavBar(enabled: Boolean) {
+        viewModelScope.launch { settingsDataStore.setBlurNavBar(enabled) }
+    }
+
+    fun setBlurRadiusDp(radius: Float) {
+        viewModelScope.launch { settingsDataStore.setBlurRadiusDp(radius) }
+    }
+
+    fun setTransitionBlur(enabled: Boolean) {
+        viewModelScope.launch { settingsDataStore.setTransitionBlur(enabled) }
+    }
+
+    fun setTransitionMode(mode: TransitionMode) {
+        viewModelScope.launch {
+            settingsDataStore.setTransitionMode(mode)
+            playbackController.showStatusMessage("Transition: ${mode.displayName}")
+        }
+    }
+
+    fun setCrossmixLength(length: CrossmixLength) {
+        viewModelScope.launch {
+            settingsDataStore.setCrossmixLength(length)
+            playbackController.showStatusMessage("Crossmix length: ${length.displayName}")
+        }
+    }
+
+    fun setCrossmixStyle(style: CrossmixStyle) {
+        viewModelScope.launch {
+            settingsDataStore.setCrossmixStyle(style)
+            playbackController.showStatusMessage("Crossmix style: ${style.displayName}")
+        }
+    }
+
+    fun setCrossmixTempoMatch(enabled: Boolean) {
+        viewModelScope.launch { settingsDataStore.setCrossmixTempoMatch(enabled) }
+    }
+
+    fun setCrossmixStunts(enabled: Boolean) {
+        viewModelScope.launch { settingsDataStore.setCrossmixStunts(enabled) }
+    }
+
+    fun setCrossmixAlwaysMix(enabled: Boolean) {
+        viewModelScope.launch { settingsDataStore.setCrossmixAlwaysMix(enabled) }
+    }
+
     fun setDefaultLibraryTab(tab: com.nivak.player.domain.model.LibraryFilter) {
         viewModelScope.launch {
             settingsDataStore.setDefaultLibraryTab(tab)
@@ -394,7 +483,7 @@ class SettingsViewModel @Inject constructor(
     }
 
     fun setDynamicColor(enabled: Boolean) {
-        viewModelScope.launch { settingsDataStore.setDynamicColor(enabled) }
+        viewModelScope.launch { settingsDataStore.setDynamicSongTheme(enabled) }
     }
 
     fun setReducedEffects(enabled: Boolean) {
@@ -1196,6 +1285,76 @@ class SettingsViewModel @Inject constructor(
 
     fun dismissBackupStatus() {
         _backupRestoreState.value = _backupRestoreState.value.copy(statusMessage = null, isError = false)
+    }
+
+    val poTokenUiState: StateFlow<com.nivak.player.data.ytmusic.PoTokenUiState> = poTokenGenerator.uiState
+
+    fun setPoTokenEnabled(enabled: Boolean) {
+        poTokenGenerator.setEnabled(enabled)
+        playbackController.showStatusMessage(
+            if (enabled) "PO Token enabled"
+            else "PO Token disabled"
+        )
+    }
+
+    fun saveManualPoToken(poToken: String, visitorData: String) {
+        poTokenGenerator.saveManualToken(poToken, visitorData)
+        playbackController.showStatusMessage(
+            if (poToken.isNotBlank()) "PO Token saved"
+            else "Saved Visitor Data"
+        )
+    }
+
+    fun generatePoTokenNow() {
+        viewModelScope.launch {
+            val res = poTokenGenerator.generateWithWebView(
+                visitorDataProvider = { ytMusicClient.resolveVisitorDataForPoToken() }
+            )
+            playbackController.showStatusMessage(
+                if (res.isSuccess) "PO Token & Visitor Data generated"
+                else res.exceptionOrNull()?.message ?: "Could not generate PO Token"
+            )
+        }
+    }
+
+    fun clearManualPoToken() {
+        poTokenGenerator.clearToken()
+        playbackController.showStatusMessage("PO Token cleared")
+    }
+
+    fun setAppLogsEnabled(enabled: Boolean) {
+        val enabledAtMs = com.nivak.player.util.AppLogger.setEnabled(appContext, enabled)
+        viewModelScope.launch {
+            settingsDataStore.setAppLogsEnabled(enabled, enabledAtMs)
+            playbackController.showStatusMessage(
+                if (enabled) {
+                    val fileName = com.nivak.player.util.AppLogger.currentLogFileName()
+                    "App logs enabled • saving $fileName (off in 24h)"
+                } else {
+                    "App logs turned off"
+                }
+            )
+        }
+    }
+
+    fun setAppLogsFolder(treeUri: Uri) {
+        val label = com.nivak.player.util.AppLogger.setLogFolderUri(appContext, treeUri)
+        val enabledAtMs = com.nivak.player.util.AppLogger.setEnabled(appContext, true)
+        viewModelScope.launch {
+            settingsDataStore.setAppLogsEnabled(true, enabledAtMs)
+            val fileName = com.nivak.player.util.AppLogger.currentLogFileName()
+            playbackController.showStatusMessage("Logging to $label/$fileName (off in 24h)")
+        }
+    }
+
+    fun setSyncWithYtMusic(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsDataStore.setSyncWithYtMusic(enabled)
+            playbackController.showStatusMessage(
+                if (enabled) "Auto-sync with YouTube Music enabled"
+                else "Auto-sync with YouTube Music paused"
+            )
+        }
     }
 
     fun disconnectLastfm() {

@@ -343,6 +343,8 @@ fun OnlinePlaylistPageScreen(
     onAddSuggestion: ((YtMusicItem) -> Unit)? = null,
     onDismissSuggestion: ((YtMusicItem) -> Unit)? = null,
     onRefreshSuggestions: (() -> Unit)? = null,
+    isAlbumSaved: Boolean = false,
+    onToggleSaveAlbum: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     sharedCoverKey: String? = null
 ) {
@@ -542,13 +544,20 @@ fun OnlinePlaylistPageScreen(
                                     .background(Color.White.copy(alpha = 0.14f))
                                     .border(0.75.dp, Color.White.copy(alpha = 0.20f), CircleShape)
                                     .expressivePopWiggle()
-                                    .clickable { subscribed = !subscribed },
+                                    .clickable {
+                                        if (page.isAlbum && onToggleSaveAlbum != null) {
+                                            onToggleSaveAlbum()
+                                        } else {
+                                            subscribed = !subscribed
+                                        }
+                                    },
                                 contentAlignment = Alignment.Center
                             ) {
+                                val starred = if (page.isAlbum && onToggleSaveAlbum != null) isAlbumSaved else subscribed
                                 Icon(
-                                    if (subscribed) Icons.Rounded.Star else Icons.Rounded.Add,
-                                    contentDescription = "Save",
-                                    tint = if (subscribed) Color(0xFFFFD54F) else Color.White,
+                                    if (starred) Icons.Rounded.Star else Icons.Rounded.Add,
+                                    contentDescription = if (starred) "Remove from Library" else "Save",
+                                    tint = if (starred) Color(0xFFFFD54F) else Color.White,
                                     modifier = Modifier.size(22.dp)
                                 )
                             }
@@ -906,9 +915,23 @@ fun OnlinePlaylistPageScreen(
                         onOpenArtist(page.artist)
                     })
                 }
-                add(ContextMenuAction(if (subscribed) "Subscribed" else "Subscribe", if (subscribed) Icons.Rounded.Star else Icons.Rounded.StarBorder) {
-                    subscribed = !subscribed
-                })
+                val menuStarred = if (page.isAlbum && onToggleSaveAlbum != null) isAlbumSaved else subscribed
+                add(
+                    ContextMenuAction(
+                        label = if (page.isAlbum) {
+                            if (menuStarred) "Remove from Albums" else "Save to Albums"
+                        } else {
+                            if (menuStarred) "Subscribed" else "Subscribe"
+                        },
+                        icon = if (menuStarred) Icons.Rounded.Star else Icons.Rounded.StarBorder
+                    ) {
+                        if (page.isAlbum && onToggleSaveAlbum != null) {
+                            onToggleSaveAlbum()
+                        } else {
+                            subscribed = !subscribed
+                        }
+                    }
+                )
                 if (page.isEditable && onRenamePlaylist != null) {
                     add(ContextMenuAction("Rename playlist", Icons.Rounded.Edit, dividerBefore = true) {
                         renameDraft = page.title

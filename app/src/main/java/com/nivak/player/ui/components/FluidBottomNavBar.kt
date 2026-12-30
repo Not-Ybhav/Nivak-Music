@@ -1,5 +1,7 @@
 package com.nivak.player.ui.components
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
@@ -53,6 +55,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
@@ -141,12 +144,39 @@ fun FluidBottomNavBar(
         else -> NavMorphState.TABS_EXPANDED
     }
 
-    val glassFill = if (tokens.isDark) Color(0xFF17181E).copy(alpha = 0.62f) else Color.White.copy(alpha = 0.70f)
-    val glassSheenTop = if (tokens.isDark) Color.White.copy(alpha = 0.11f) else Color.White.copy(alpha = 0.76f)
-    val glassSheenBot = if (tokens.isDark) Color.White.copy(alpha = 0.02f) else Color.White.copy(alpha = 0.48f)
-    val glassRimTop = if (tokens.isDark) Color.White.copy(alpha = 0.24f) else Color.Black.copy(alpha = 0.08f)
-    val glassRimBot = if (tokens.isDark) Color.White.copy(alpha = 0.06f) else Color.Black.copy(alpha = 0.04f)
-    val shadowSpot = Color.Black.copy(alpha = if (tokens.isDark) 0.42f else 0.10f)
+    val navGlassFill by animateColorAsState(
+        targetValue = tokens.navBarBg.copy(alpha = if (tokens.isDark) 0.78f else 0.86f),
+        animationSpec = tween(550),
+        label = "nav_glass_fill"
+    )
+    val playerGlassFill by animateColorAsState(
+        targetValue = tokens.miniPlayerTint.copy(alpha = if (tokens.isDark) 0.84f else 0.90f),
+        animationSpec = tween(550),
+        label = "player_glass_fill"
+    )
+    val glassSheenTop = if (tokens.isDark) {
+        lerp(Color.White, tokens.accentSoft, 0.35f).copy(alpha = 0.14f)
+    } else {
+        Color.White.copy(alpha = 0.80f)
+    }
+    val glassSheenBot = if (tokens.isDark) {
+        tokens.accent.copy(alpha = 0.05f)
+    } else {
+        tokens.accent.copy(alpha = 0.04f)
+    }
+    val glassRimTop = if (tokens.isDark) {
+        lerp(Color.White, tokens.accent, 0.45f).copy(alpha = 0.32f)
+    } else {
+        tokens.accent.copy(alpha = 0.22f)
+    }
+    val glassRimBot = if (tokens.isDark) {
+        tokens.accent.copy(alpha = 0.12f)
+    } else {
+        Color.Black.copy(alpha = 0.06f)
+    }
+    val shadowSpot = (if (tokens.isDark) lerp(Color.Black, tokens.accent, 0.18f) else Color.Black).copy(
+        alpha = if (tokens.isDark) 0.46f else 0.12f
+    )
 
     BoxWithConstraints(
         modifier = modifier
@@ -204,9 +234,9 @@ fun FluidBottomNavBar(
                         .height(62.dp)
                         .shadow(16.dp, CircleShape, spotColor = shadowSpot, ambientColor = shadowSpot)
                         .clip(CircleShape)
-                        .background(glassFill, CircleShape)
+                        .background(navGlassFill, CircleShape)
                         .background(Brush.verticalGradient(listOf(glassSheenTop, glassSheenBot)), CircleShape)
-                        .border(0.75.dp, Brush.verticalGradient(listOf(glassRimTop, glassRimBot)), CircleShape)
+                        .border(0.85.dp, Brush.verticalGradient(listOf(glassRimTop, glassRimBot)), CircleShape)
                 ) {
                     if (tabsExpandedAlpha > 0.01f) {
                         Box(modifier = Modifier.fillMaxSize().alpha(tabsExpandedAlpha.coerceIn(0f, 1f))) {
@@ -242,9 +272,9 @@ fun FluidBottomNavBar(
                         }
                         .shadow(16.dp, CircleShape, spotColor = shadowSpot, ambientColor = shadowSpot)
                         .clip(CircleShape)
-                        .background(glassFill, CircleShape)
+                        .background(playerGlassFill, CircleShape)
                         .background(Brush.verticalGradient(listOf(glassSheenTop, glassSheenBot)), CircleShape)
-                        .border(0.75.dp, Brush.verticalGradient(listOf(glassRimTop, glassRimBot)), CircleShape)
+                        .border(0.85.dp, Brush.verticalGradient(listOf(glassRimTop, glassRimBot)), CircleShape)
                 ) {
                     UnifiedPlayerMorphContent(
                         playbackState = playbackState,
@@ -287,8 +317,8 @@ private fun ExpandedTabsContent(
 
     val itemCount = tabs.size.coerceAtLeast(1)
     val animatedIndex = motion.position
-    val activeTint = if (tokens.isDark) Color.White else tokens.accent
-    val inactiveTint = if (tokens.isDark) Color(0xFF8A8A93) else tokens.navBarInactiveFg
+    val activeTint by animateColorAsState(tokens.navBarActiveFg, tween(400), label = "nav_active_tint")
+    val inactiveTint = tokens.navBarInactiveFg
 
     Box(
         modifier = Modifier
@@ -506,7 +536,7 @@ private fun TabsCircleContent(
         Icon(
             imageVector = activeItem.icon,
             contentDescription = activeItem.label,
-            tint = if (tokens.isDark) Color.White else tokens.accent,
+            tint = tokens.navBarActiveFg,
             modifier = Modifier.size(24.dp)
         )
     }
@@ -530,9 +560,9 @@ private fun UnifiedPlayerMorphContent(
     val currentProgress by rememberUpdatedState(progress)
 
     val contentAlpha = (progress * 3f - 1f).coerceIn(0f, 1f)
-    val ringActive = if (tokens.isDark) Color.White else tokens.accent
+    val ringActive by animateColorAsState(tokens.accent, tween(450), label = "mini_ring_active")
     val ringTrack = tokens.textPrimary.copy(alpha = 0.20f)
-    val fgPrimary = if (tokens.isDark) Color.White else Color(0xFF111318)
+    val fgPrimary = tokens.textPrimary
 
     Box(
         modifier = Modifier

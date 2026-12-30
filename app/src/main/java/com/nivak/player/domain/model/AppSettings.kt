@@ -2,8 +2,64 @@ package com.nivak.player.domain.model
 
 enum class AppThemeMode {
     DARK,
-    LIGHT,
-    SYSTEM
+    LIGHT;
+
+    companion object {
+        fun fromStored(value: String?): AppThemeMode = when {
+            value.equals("LIGHT", ignoreCase = true) -> LIGHT
+            else -> DARK
+        }
+    }
+}
+
+enum class SettingsLayoutMode(val displayName: String) {
+    LIST("List"),
+    BENTO("Boxy Grid")
+}
+
+enum class QuickPicksDisplayMode(val displayName: String, val subtitle: String) {
+    CAROUSEL("Carousel", "Swipeable rich hero artwork cards"),
+    CARD("Card", "Compact horizontal deck cards"),
+    LIST("List", "Classic stacked song rows")
+}
+
+enum class HomeBackgroundStyle(val displayName: String, val subtitle: String) {
+    OFF("None", "Clean flat theme surface"),
+    TONAL("Tonal glow", "Warm top ambient wash tinted by active song"),
+    CIRCLES("Circles", "Floating soft bokeh spheres with parallax"),
+    RINGS("Rings", "Concentric harmonic orbits with parallax"),
+    MESH("Mesh", "Flowing multi-point dynamic color mesh"),
+    GRID("Grid", "Outward-rippling animated dot wave matrix"),
+    PARTICLES("Particles", "Drifting stardust & dynamic ambient glow"),
+    SNOW("Snow", "Soft layered drifting snowfall"),
+    SPACE("Space", "Hyperspace starfield with occasional meteors"),
+    LAVA("Lava Lamp", "Slow organic floating lava blobs"),
+    AURORA_FIELD("Aurora Field", "Flowing northern lights bands"),
+    PIXEL_SNOW("Pixel Snow", "Retro pixel-snapped drifting snow"),
+    AURORA_SNOW("Aurora + Snow", "Northern lights blended with snowfall"),
+    SIGNAL_FLOW("Signal Flow", "Rhythmic sine-wave dot streams"),
+    DOT_GRID("Dot Grid", "Architectural breathing dot matrix")
+}
+
+enum class TransitionMode(val displayName: String, val subtitle: String) {
+    OFF("Off", "Instant track-to-track switch"),
+    CROSSFADE("Crossfade", "Equal-power fixed overlap blend"),
+    AUTOMIX("Automix", "Dynamic dual-player beat & vocal mix"),
+    CROSSMIX("Crossmix", "Phrase- and tempo-aware smart audio mix")
+}
+
+enum class CrossmixLength(val displayName: String, val seconds: Int) {
+    SHORT("Short", 4),
+    MEDIUM("Medium", 8),
+    LONG("Long", 14),
+    EXTENDED("Extended", 20)
+}
+
+enum class CrossmixStyle(val displayName: String, val description: String) {
+    EVERYDAY("Everyday", "Smooth, versatile phrase hand-over"),
+    LIFT("Lift", "Rising energy incoming filter sweep"),
+    FALL("Fall", "Gentle atmospheric decay transition"),
+    FLAVOUR("Flavour", "Expressive beat-locked switch")
 }
 
 enum class ColorProfile(val displayName: String, val primaryHex: Long, val accentHex: Long, val surfaceHex: Long) {
@@ -54,6 +110,7 @@ enum class LyricsBackgroundMode(val displayName: String, val subtitle: String) {
 }
 
 enum class ProgressBarStyle(val displayName: String, val subtitle: String) {
+    STARDUST("Stardust", "Glowing capsule bar with drifting stardust particles"),
     STANDARD("Standard", "Minimal rounded track with seek thumb"),
     LINEAR("Linear", "Sleek hairline bar that expands on drag"),
     WAVY("Wavy", "Animated squiggly wave synced to playback"),
@@ -206,7 +263,19 @@ data class AppSettings(
     val onboardingCompleted: Boolean = false,
     val userName: String = "",
     val themeMode: AppThemeMode = AppThemeMode.DARK,
+    val pureBlackDark: Boolean = false,
+    val dynamicSongTheme: Boolean = true,
     val colorProfile: ColorProfile = ColorProfile.CHROME,
+    val settingsLayoutMode: SettingsLayoutMode = SettingsLayoutMode.BENTO,
+    val quickPicksDisplayMode: QuickPicksDisplayMode = QuickPicksDisplayMode.CAROUSEL,
+    val richCarouselCards: Boolean = true,
+    val homeBackgroundStyle: HomeBackgroundStyle = HomeBackgroundStyle.PARTICLES,
+    val homeBackgroundBrightness: Float = 0.55f,
+    val randomBackgroundOnStartup: Boolean = false,
+    val homeBackgroundParallaxEnabled: Boolean = true,
+    val blurNavBar: Boolean = true,
+    val blurRadiusDp: Float = 16f,
+    val transitionBlur: Boolean = true,
     val playerTheme: PlayerThemeStyle = PlayerThemeStyle.IMMERSIVE,
     val lyricsStyle: LyricsStyleMode = LyricsStyleMode.APPLE_MUSIC,
     val lyricsBackgroundMode: LyricsBackgroundMode = LyricsBackgroundMode.ANIMATED_GRADIENT,
@@ -219,7 +288,7 @@ data class AppSettings(
     val spotifyCanvasPrioritize: Boolean = false,
     val spotifyCanvasAutoHideControls: Boolean = true,
     val lyricsShareShowLogo: Boolean = true,
-    val dynamicColor: Boolean = false,
+    val dynamicColor: Boolean = true,
     val reducedEffects: Boolean = false,
     val linearProgressBar: Boolean = false,
     val liveBackground: Boolean = true,
@@ -229,9 +298,15 @@ data class AppSettings(
     val lyricsProviderOrder: List<String> = LyricsProvider.defaultOrder.map { it.name },
     val lyricsOffsetMs: Int = 0,
     val gaplessPlayback: Boolean = true,
+    val transitionMode: TransitionMode = TransitionMode.OFF,
     val autoMixEnabled: Boolean = false,
     val autoMixStyle: AutoMixStyle = AutoMixStyle.SMOOTH_BLEND,
     val crossfadeSeconds: Int = 0,
+    val crossmixLength: CrossmixLength = CrossmixLength.MEDIUM,
+    val crossmixStyle: CrossmixStyle = CrossmixStyle.EVERYDAY,
+    val crossmixTempoMatch: Boolean = true,
+    val crossmixStunts: Boolean = true,
+    val crossmixAlwaysMix: Boolean = false,
     val equalizerEnabled: Boolean = false,
     val equalizerPresetIndex: Int = 0,
     val equalizerBandLevelsMb: List<Int> = emptyList(),
@@ -289,7 +364,7 @@ data class AppSettings(
     val hiddenHomeSections: Set<String> = emptySet(),
     val replaceMusicVideosWithTracks: Boolean = true,
     val hideRecents: Boolean = false,
-    val hideVideosFromHome: Boolean = true,
+    val hideVideosFromHome: Boolean = false,
     val hideTopPicks: Boolean = false,
     val hideFindYourMood: Boolean = false,
     val hideCategoryChips: Boolean = false,
@@ -332,7 +407,12 @@ data class AppSettings(
     val socialDisplayName: String = "",
     val socialAvatar: String = "",
     val socialStatusMode: String = "ONLINE",
-    val memberSinceMs: Long = 0L
+    val memberSinceMs: Long = 0L,
+    // App Logs (opt-in, auto-off after 24h)
+    val appLogsEnabled: Boolean = false,
+    val appLogsEnabledAtMs: Long = 0L,
+    // Automatic YouTube Music Library Sync (ON by default)
+    val syncWithYtMusic: Boolean = true
 )
 
 data class SleepTimerState(

@@ -304,6 +304,46 @@ class MainViewModel @Inject constructor(
     fun skipNext() = playbackController.skipNext()
     fun skipPrevious() = playbackController.skipPrevious()
     fun seekTo(posMs: Long) = playbackController.seekTo(posMs)
+
+    fun testTransitionOnCurrentSong(
+        crossfadeSec: Int,
+        transitionMode: com.nivak.player.domain.model.TransitionMode,
+        crossmixLength: com.nivak.player.domain.model.CrossmixLength
+    ) {
+        val state = playbackState.value
+        val song = state.currentSong
+        if (song == null) {
+            playbackController.showStatusMessage("Start playing a song first")
+            return
+        }
+        if (state.queue.size < 2) {
+            playbackController.showStatusMessage("Add another song to the queue to preview transition")
+            return
+        }
+        val duration = state.durationMs
+        if (duration <= 10_000L) {
+            playbackController.showStatusMessage("Track is still buffering — try again in a moment")
+            return
+        }
+        val effectiveSec = when (transitionMode) {
+            com.nivak.player.domain.model.TransitionMode.OFF -> 3
+            com.nivak.player.domain.model.TransitionMode.CROSSFADE -> crossfadeSec.coerceIn(1, 12)
+            com.nivak.player.domain.model.TransitionMode.AUTOMIX -> crossfadeSec.coerceIn(3, 9)
+            com.nivak.player.domain.model.TransitionMode.CROSSMIX -> when (crossmixLength) {
+                com.nivak.player.domain.model.CrossmixLength.SHORT -> 6
+                com.nivak.player.domain.model.CrossmixLength.MEDIUM -> 9
+                com.nivak.player.domain.model.CrossmixLength.LONG -> 12
+                com.nivak.player.domain.model.CrossmixLength.EXTENDED -> 16
+            }
+        }
+        val targetLeadMs = (effectiveSec * 1000L + 1800L).coerceAtMost((duration - 2500L).coerceAtLeast(3000L))
+        val targetPos = (duration - targetLeadMs).coerceAtLeast(0L)
+        if (!state.isPlaying) {
+            playbackController.togglePlayPause()
+        }
+        playbackController.seekTo(targetPos)
+        playbackController.showStatusMessage("Testing ${transitionMode.displayName} transition…")
+    }
     fun toggleShuffle() = playbackController.toggleShuffle()
     fun cycleRepeatMode() = playbackController.cycleRepeatMode()
     fun setRepeatMode(mode: RepeatModeState) = playbackController.setRepeatMode(mode)

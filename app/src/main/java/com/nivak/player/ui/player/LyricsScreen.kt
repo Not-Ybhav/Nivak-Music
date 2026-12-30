@@ -752,7 +752,7 @@ fun LyricsScreen(
                             AnimatedPlayPauseButton(
                                 isPlaying = isPlaying,
                                 tint = inkColor,
-                                size = 46.dp,
+                                size = 56.dp,
                                 haloColor = inkColor,
                                 onClick = {
                                     interactionNonce++

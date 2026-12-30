@@ -149,8 +149,10 @@ import com.nivak.player.ui.theme.LocalAppAnimatedScope
 import com.nivak.player.ui.theme.LocalPrefersReducedMotion
 import com.nivak.player.ui.theme.LocalStableStatusBarTopDp
 import com.nivak.player.ui.theme.NivakFloatingPopupPill
+import com.nivak.player.domain.model.AppThemeMode
 import com.nivak.player.ui.theme.NivakMotion
 import com.nivak.player.ui.theme.NivakTheme
+import com.nivak.player.ui.theme.rememberArtworkPalette4
 import com.nivak.player.ui.theme.rememberStableStatusBarTopDp
 import com.nivak.player.ui.theme.stableStatusBarsPadding
 import kotlinx.coroutines.CoroutineStart
@@ -247,10 +249,20 @@ fun NivakApp(
         }
     }
 
+    val currentArtworkUri = playbackState.currentSong?.artworkUri
+    val isDarkTheme = settings.themeMode != AppThemeMode.LIGHT
+    val dynamicSongPalette = rememberArtworkPalette4(
+        artworkUri = if (settings.dynamicSongTheme) currentArtworkUri else null,
+        fallbackColors = emptyList(),
+        isDark = isDarkTheme
+    )
+
     NivakTheme(
         themeMode = settings.themeMode,
+        pureBlack = settings.pureBlackDark,
         colorProfile = settings.colorProfile,
-        dynamicColor = settings.dynamicColor,
+        dynamicColor = settings.dynamicSongTheme,
+        songPalette = if (settings.dynamicSongTheme && !currentArtworkUri.isNullOrBlank()) dynamicSongPalette else emptyList(),
         hapticsEnabled = settings.hapticsEnabled,
         reducedEffects = settings.reducedEffects
     ) {
@@ -282,6 +294,10 @@ fun NivakApp(
         var activeTabIndex by rememberSaveable { mutableIntStateOf(0) }
         var previousTabIndex by remember { mutableIntStateOf(0) }
         var visitedTabs by remember { mutableStateOf(setOf(0)) }
+
+        LaunchedEffect(currentRoute, activeTabIndex) {
+            com.nivak.player.util.AppLogger.log("Nav", "route=${currentRoute ?: "tabs"} tab=$activeTabIndex")
+        }
 
         val homeListState = rememberLazyListState()
         val searchListState = rememberLazyListState()
@@ -449,17 +465,40 @@ fun NivakApp(
         }
 
         val stableStatusTop = rememberStableStatusBarTopDp()
+        val startupRandomBg = remember {
+            com.nivak.player.domain.model.HomeBackgroundStyle.entries
+                .filter { it != com.nivak.player.domain.model.HomeBackgroundStyle.OFF }
+                .randomOrNull() ?: com.nivak.player.domain.model.HomeBackgroundStyle.PARTICLES
+        }
+        val effectiveHomeBgStyle = if (settings.randomBackgroundOnStartup) {
+            startupRandomBg
+        } else {
+            settings.homeBackgroundStyle
+        }
+        val hasGlobalAmbientBg = effectiveHomeBgStyle != com.nivak.player.domain.model.HomeBackgroundStyle.OFF
+
         CompositionLocalProvider(
             LocalPlaybackPositionFlow provides mainViewModel.playbackPositionState,
-            LocalStableStatusBarTopDp provides stableStatusTop
+            LocalStableStatusBarTopDp provides stableStatusTop,
+            com.nivak.player.ui.theme.LocalHasGlobalAmbientBg provides hasGlobalAmbientBg
         ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
                 .onSizeChanged { rootSizePx = it }
         ) {
+                if (hasGlobalAmbientBg) {
+                    com.nivak.player.ui.home.HomeScreenBackground(
+                        style = effectiveHomeBgStyle,
+                        brightness = settings.homeBackgroundBrightness,
+                        parallaxEnabled = settings.homeBackgroundParallaxEnabled,
+                        isPaused = isPlayerOverlayVisible,
+                        modifier = Modifier.matchParentSize()
+                    )
+                }
                 Scaffold(
-                    containerColor = MaterialTheme.colorScheme.background,
+                    containerColor = if (hasGlobalAmbientBg) Color.Transparent else MaterialTheme.colorScheme.background,
                     modifier = Modifier
                         .fillMaxSize()
                         .graphicsLayer {
@@ -572,6 +611,7 @@ fun NivakApp(
                                         val topPicks by homeViewModel.topPicks.collectAsState()
                                         val mixes by homeViewModel.mixes.collectAsState()
                                         val favArtists by homeViewModel.favoriteArtists.collectAsState()
+                                        val topAlbums by homeViewModel.topAlbums.collectAsState()
                                         val recentlyPlayed by homeViewModel.recentlyPlayed.collectAsState()
                                         val recentlyAdded by homeViewModel.recentlyAdded.collectAsState()
                                         val homeLocalPlaylists by homeViewModel.playlists.collectAsState()
@@ -583,6 +623,7 @@ fun NivakApp(
                                             topPicks = topPicks,
                                             mixes = mixes,
                                             favoriteArtists = favArtists,
+                                            topAlbums = topAlbums,
                                             recentlyPlayed = recentlyPlayed,
                                             recentlyAdded = recentlyAdded,
                                             scanProgress = scanProgress,
@@ -594,13 +635,17 @@ fun NivakApp(
                                             onTogglePin = mainViewModel::togglePin,
                                             onDiceClick = { mainViewModel.playRandomSong() },
                                             onOpenArtist = { artist -> addonViewModel.openYtArtistByName(artist) },
+                                            onOpenAlbum = { albumKey ->
+                                                navController.navigate("album/${Uri.encode(albumKey)}")
+                                            },
                                             onOpenMix = { mix -> navController.navigate("mix/${Uri.encode(mix.id)}") },
                                             onOpenSettings = { navController.navigate("settings") },
                                             onRescan = {
                                                 mainViewModel.triggerLibraryScan(forceFull = false)
                                                 addonViewModel.refreshYtMusicAccountAndFeed()
                                             },
-                                            modifier = Modifier.statusBarsPadding(),
+                                            modifier = Modifier,
+                                            transitionBlur = settings.transitionBlur,
                                             showSpeedDial = settings.showSpeedDial,
                                             homeSectionOrder = settings.homeSectionOrder,
                                             hiddenHomeSections = settings.hiddenHomeSections,
@@ -641,7 +686,12 @@ fun NivakApp(
                                             friendsUnreadCount = socialState.unreadSocialDotCount,
                                             onOpenFriends = {
                                                 navController.navigate("friends") { launchSingleTop = true }
-                                            }
+                                            },
+                                            currentPlayingSongId = playbackState.currentSong?.id,
+                                            quickPicksDisplayMode = settings.quickPicksDisplayMode,
+                                            richCarouselCards = settings.richCarouselCards,
+                                            homeBackgroundStyle = effectiveHomeBgStyle,
+                                            homeBackgroundBrightness = settings.homeBackgroundBrightness
                                         )
                                     }
 
@@ -1289,6 +1339,23 @@ fun NivakApp(
                                 socialState = socialState,
                                 onUpdateSocialProfile = mainViewModel::updateSocialProfile,
                                 onSetSocialStatus = mainViewModel::setSocialStatusMode,
+                                onAppLogsEnabledChange = settingsViewModel::setAppLogsEnabled,
+                                onAppLogsFolderSelected = settingsViewModel::setAppLogsFolder,
+                                onSyncWithYtMusicChange = { enabled ->
+                                    settingsViewModel.setSyncWithYtMusic(enabled)
+                                    if (enabled && ytSession.isSignedIn) {
+                                        addonViewModel.refreshYtMusicAccountAndFeed()
+                                    }
+                                },
+                                poTokenState = settingsViewModel.poTokenUiState.collectAsState().value,
+                                poTokenActions = remember(settingsViewModel) {
+                                    com.nivak.player.ui.settings.PoTokenSettingsActions(
+                                        onEnabledChange = settingsViewModel::setPoTokenEnabled,
+                                        onGenerateNow = settingsViewModel::generatePoTokenNow,
+                                        onSaveManualToken = settingsViewModel::saveManualPoToken,
+                                        onClearManualToken = settingsViewModel::clearManualPoToken
+                                    )
+                                },
                                 onShowMessage = mainViewModel::showMessage,
                                 onCheckForUpdates = settingsViewModel::checkForUpdates,
                                 onSelectUpdateAsset = settingsViewModel::selectUpdateAsset,
@@ -1321,7 +1388,33 @@ fun NivakApp(
                                 onSaveSpotifySpDc = settingsViewModel::saveSpotifySpDc,
                                 onRemoveSpotifySpDc = settingsViewModel::removeSpotifySpDc,
                                 onMusicTransitionChange = settingsViewModel::setMusicChangeTransition,
-                                onDynamicColorChange = settingsViewModel::setDynamicColor,
+                                onDynamicColorChange = settingsViewModel::setDynamicSongTheme,
+                                onPureBlackDarkChange = settingsViewModel::setPureBlackDark,
+                                onSettingsLayoutModeChange = settingsViewModel::setSettingsLayoutMode,
+                                onQuickPicksDisplayModeChange = settingsViewModel::setQuickPicksDisplayMode,
+                                onRichCarouselCardsChange = settingsViewModel::setRichCarouselCards,
+                                onHomeBackgroundStyleChange = settingsViewModel::setHomeBackgroundStyle,
+                                onHomeBackgroundBrightnessChange = settingsViewModel::setHomeBackgroundBrightness,
+                                onRandomBackgroundOnStartupChange = settingsViewModel::setRandomBackgroundOnStartup,
+                                onHomeBackgroundParallaxChange = settingsViewModel::setHomeBackgroundParallaxEnabled,
+                                onBlurNavBarChange = settingsViewModel::setBlurNavBar,
+                                onBlurRadiusDpChange = settingsViewModel::setBlurRadiusDp,
+                                onTransitionBlurChange = settingsViewModel::setTransitionBlur,
+                                onTransitionModeChange = settingsViewModel::setTransitionMode,
+                                onCrossmixLengthChange = settingsViewModel::setCrossmixLength,
+                                onCrossmixStyleChange = settingsViewModel::setCrossmixStyle,
+                                onCrossmixTempoMatchChange = settingsViewModel::setCrossmixTempoMatch,
+                                onCrossmixStuntsChange = settingsViewModel::setCrossmixStunts,
+                                onCrossmixAlwaysMixChange = settingsViewModel::setCrossmixAlwaysMix,
+                                autoMixStatusText = playbackState.autoMixHint,
+                                onTestTransition = {
+                                    mainViewModel.testTransitionOnCurrentSong(
+                                        crossfadeSec = st.crossfadeSeconds,
+                                        transitionMode = st.transitionMode,
+                                        crossmixLength = st.crossmixLength
+                                    )
+                                },
+                                hasCurrentQueueForTransitionTest = playbackState.currentSong != null && playbackState.queue.size >= 2,
                                 onReducedEffectsChange = settingsViewModel::setReducedEffects,
                                 onLinearProgressChange = settingsViewModel::setLinearProgressBar,
                                 onLiveBackgroundChange = settingsViewModel::setLiveBackground,
@@ -1753,6 +1846,10 @@ fun NivakApp(
                                 when (activeOverlay) {
                                     is com.nivak.player.ui.addons.AddonViewModel.OnlineOverlayPage.Playlist -> {
                                         val plPage = activeOverlay.page
+                                        val onlineLibSnap by addonViewModel.onlineLibrarySnapshot.collectAsState()
+                                        val isCurrentAlbumSaved = remember(onlineLibSnap.ytLibraryAlbums, plPage.browseId, plPage.title, plPage.artist, plPage.isAlbum) {
+                                            addonViewModel.isAlbumSaved(plPage)
+                                        }
                                         OnlinePlaylistPageScreen(
                                             page = plPage,
                                             isLoading = isLoadingOnlinePage,
@@ -1792,7 +1889,9 @@ fun NivakApp(
                                             onDisableCollaboration = addonViewModel::disableOnlinePlaylistCollaboration,
                                             onAddSuggestion = addonViewModel::addSuggestionToOnlinePlaylist,
                                             onDismissSuggestion = addonViewModel::dismissSuggestionFromOnlinePlaylist,
-                                            onRefreshSuggestions = addonViewModel::refreshOnlinePlaylistSuggestions
+                                            onRefreshSuggestions = addonViewModel::refreshOnlinePlaylistSuggestions,
+                                            isAlbumSaved = isCurrentAlbumSaved,
+                                            onToggleSaveAlbum = { addonViewModel.toggleSaveAlbum(plPage) }
                                         )
                                     }
                                     is com.nivak.player.ui.addons.AddonViewModel.OnlineOverlayPage.Artist -> {
@@ -1937,6 +2036,7 @@ fun NivakApp(
                             },
                             onMinimizeDragEnd = { velocityY ->
                                 val shouldMinimize = playerExpandAnim.value < 0.72f || velocityY > 850f
+                                com.nivak.player.util.AppLogger.log("Gesture", "Player swipe minimize=$shouldMinimize vel=${velocityY.toInt()}")
                                 val initVel = (-velocityY / latestDragTravelPx).coerceIn(-6f, 6f)
                                 animatePlayerExpanded(!shouldMinimize, initVel)
                             },

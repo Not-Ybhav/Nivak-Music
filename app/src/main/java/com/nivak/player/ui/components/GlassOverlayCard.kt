@@ -128,21 +128,21 @@ fun GlassOverlayCard(
     // Smoothly morph corners from rounded pill (~52dp) near the icon into crisp 28dp menu card
     val dynamicCorner = (52f + (28f - 52f) * dimP).coerceIn(22f, 52f).dp
     val shape = RoundedCornerShape(dynamicCorner)
-    val baseFill = if (tokens.isDark) Color(0xFF1F2126).copy(alpha = 0.72f) else Color(0xFFF6F8FC).copy(alpha = 0.90f)
-    val sheenTop = if (tokens.isDark) Color.White.copy(alpha = 0.15f) else Color.White.copy(alpha = 0.95f)
-    val sheenBot = if (tokens.isDark) Color.White.copy(alpha = 0.03f) else Color.White.copy(alpha = 0.70f)
-    val rimTop = if (tokens.isDark) Color.White.copy(alpha = 0.34f) else Color.White
-    val rimBot = if (tokens.isDark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.08f)
+    val baseFill = if (tokens.isDark) Color(0xFF13151B).copy(alpha = 0.96f) else Color(0xFFF6F8FC).copy(alpha = 0.97f)
+    val sheenTop = if (tokens.isDark) Color.White.copy(alpha = 0.05f) else Color.White.copy(alpha = 0.96f)
+    val sheenBot = if (tokens.isDark) Color.Black.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.78f)
+    val rimTop = if (tokens.isDark) Color.White.copy(alpha = 0.18f) else Color.White
+    val rimBot = if (tokens.isDark) Color.White.copy(alpha = 0.06f) else Color.Black.copy(alpha = 0.08f)
 
     val fgPrimary = if (tokens.isDark) Color.White else Color(0xFF111318)
-    val fgSecondary = if (tokens.isDark) Color.White.copy(alpha = 0.72f) else Color(0xFF4B5260)
-    val closeBtnBg = if (tokens.isDark) Color.White.copy(alpha = 0.18f) else Color.Black.copy(alpha = 0.07f)
+    val fgSecondary = if (tokens.isDark) Color.White.copy(alpha = 0.76f) else Color(0xFF4B5260)
+    val closeBtnBg = if (tokens.isDark) Color.White.copy(alpha = 0.16f) else Color.Black.copy(alpha = 0.07f)
 
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .zIndex(24f)
-            .background(Color.Black.copy(alpha = (if (tokens.isDark) 0.38f else 0.22f) * dimP))
+            .background(Color.Black.copy(alpha = (if (tokens.isDark) 0.60f else 0.30f) * dimP))
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,

@@ -32,17 +32,17 @@ fun LiquidSelectionPill(
     val lift = motion.liquidPresence
 
     val topFill = if (tokens.isDark) {
-        Color.White.copy(alpha = 0.15f + 0.09f * lift)
+        tokens.navBarActivePill.copy(alpha = (0.34f + 0.14f * lift).coerceAtMost(0.55f))
     } else {
-        tokens.accent.copy(alpha = 0.14f + 0.08f * lift)
+        tokens.accent.copy(alpha = 0.16f + 0.08f * lift)
     }
     val botFill = if (tokens.isDark) {
-        Color.White.copy(alpha = 0.09f + 0.05f * lift)
+        tokens.accent.copy(alpha = 0.12f + 0.07f * lift)
     } else {
-        tokens.accent.copy(alpha = 0.08f + 0.05f * lift)
+        tokens.accent.copy(alpha = 0.09f + 0.05f * lift)
     }
-    val rimTop = if (tokens.isDark) Color.White.copy(alpha = 0.28f * lift) else Color.White.copy(alpha = 0.90f * lift)
-    val rimBot = if (tokens.isDark) Color.White.copy(alpha = 0.06f * lift) else tokens.accent.copy(alpha = 0.10f * lift)
+    val rimTop = if (tokens.isDark) tokens.accentSoft.copy(alpha = 0.38f * lift) else Color.White.copy(alpha = 0.90f * lift)
+    val rimBot = if (tokens.isDark) tokens.accent.copy(alpha = 0.14f * lift) else tokens.accent.copy(alpha = 0.12f * lift)
 
     Box(
         modifier = modifier
