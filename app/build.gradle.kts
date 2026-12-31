@@ -30,8 +30,8 @@ val keystoreProps = Properties().apply {
         keystorePropsFile.inputStream().use { load(it) }
     }
 }
-val propVersionCode = (project.findProperty("NIVAK_VERSION_CODE") as? String)?.toIntOrNull() ?: 250
-val propVersionName = (project.findProperty("NIVAK_VERSION_NAME") as? String)?.takeIf { it.isNotBlank() } ?: "2.5.0"
+val propVersionCode = (project.findProperty("NIVAK_VERSION_CODE") as? String)?.toIntOrNull() ?: 260
+val propVersionName = (project.findProperty("NIVAK_VERSION_NAME") as? String)?.takeIf { it.isNotBlank() } ?: "2.6.0"
 
 val localProps = Properties().apply {
     val f = rootProject.file("local.properties")
@@ -230,6 +230,10 @@ dependencies {
     // Images & Palette
     implementation(libs.coil.compose)
     implementation(libs.androidx.palette.ktx)
+
+    // Frosted Liquid Glass backdrop blur
+    implementation(libs.haze)
+    implementation(libs.haze.materials)
 
     // Home screen widgets (Jetpack Glance + rounded shapes)
     implementation(libs.androidx.glance.appwidget)

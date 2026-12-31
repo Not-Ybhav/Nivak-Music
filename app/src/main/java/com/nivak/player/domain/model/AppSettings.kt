@@ -55,11 +55,71 @@ enum class CrossmixLength(val displayName: String, val seconds: Int) {
     EXTENDED("Extended", 20)
 }
 
-enum class CrossmixStyle(val displayName: String, val description: String) {
-    EVERYDAY("Everyday", "Smooth, versatile phrase hand-over"),
-    LIFT("Lift", "Rising energy incoming filter sweep"),
-    FALL("Fall", "Gentle atmospheric decay transition"),
-    FLAVOUR("Flavour", "Expressive beat-locked switch")
+enum class CrossmixTempoMatch(val displayName: String) {
+    OFF("Off"),
+    GENTLE("Gentle"),
+    FULL("Full")
+}
+
+enum class CrossmixStyleCategory(val displayName: String) {
+    EVERYDAY("Everyday"),
+    LIFT("Energy lift"),
+    FALL("Energy fall"),
+    FLAVOUR("Flavour")
+}
+
+enum class CrossmixStyle(
+    val displayName: String,
+    val description: String,
+    val category: CrossmixStyleCategory? = null
+) {
+    AUTO("Auto (Let Nivak choose)", "Let Nivak pick the one that fits each pair", null),
+
+    // Everyday
+    SILK_BLEND("Silk blend", "Smooth vocal-aware cross-sweep", CrossmixStyleCategory.EVERYDAY),
+    BASS_SWAP("Bass swap", "Tight low-end handoff on the bar", CrossmixStyleCategory.EVERYDAY),
+    FILTER_SWEEP("Filter sweep", "Warm resonant low-pass hand-over", CrossmixStyleCategory.EVERYDAY),
+    ECHO_OUT("Echo out", "Spacious delay tail fade-out", CrossmixStyleCategory.EVERYDAY),
+    VOCAL_HANDOFF("Vocal hand-off", "Keeps lead vocals clear between phrases", CrossmixStyleCategory.EVERYDAY),
+    DROP_CUT("Drop cut", "Tight punchy bar-aligned switch", CrossmixStyleCategory.EVERYDAY),
+    HARMONIC_GLIDE("Harmonic glide", "Matched tonal blend across keys", CrossmixStyleCategory.EVERYDAY),
+    FAR_AWAY("Fade to far", "Softening distance fade", CrossmixStyleCategory.EVERYDAY),
+    DAMPEN("Dampen", "Subtle high-shelf warmth fade", CrossmixStyleCategory.EVERYDAY),
+
+    // Energy lift
+    HIGH_PASS_LIFT("High-pass lift", "Rising high-pass sweep into peak", CrossmixStyleCategory.LIFT),
+    BACKSPIN("Backspin", "Punchy deck rewind drop-in", CrossmixStyleCategory.LIFT),
+    LOOP_ROLL("Loop roll", "Tightening beat loop build", CrossmixStyleCategory.LIFT),
+    RISER_BUILD("Riser build", "Climbing air sweep to next chorus", CrossmixStyleCategory.LIFT),
+    THUNDER_DROP("Thunder drop", "Sudden impact into full beat", CrossmixStyleCategory.LIFT),
+
+    // Energy fall
+    TAPE_STOP("Tape stop", "Analog platter wind-down", CrossmixStyleCategory.FALL),
+    POWER_DOWN("Power down", "Deep motor-off pitch fall", CrossmixStyleCategory.FALL),
+    DOWNLIFTER("Downlifter", "Floating ambient descent", CrossmixStyleCategory.FALL),
+
+    // Flavour
+    DUB_THROW("Dub throw", "Saturated delay throw-out", CrossmixStyleCategory.FLAVOUR),
+    REVERB_WASH("Reverb wash", "Lush lush hall tail transition", CrossmixStyleCategory.FLAVOUR),
+    REWIND_WASH("Rewind wash", "Spinning reverse reverb tail", CrossmixStyleCategory.FLAVOUR),
+    STUTTER_GATE("Stutter gate", "Syncopated rhythmic gate cut", CrossmixStyleCategory.FLAVOUR),
+    PHASER_GLIDE("Phaser glide", "Sweeping modulated stereo blend", CrossmixStyleCategory.FLAVOUR),
+    LOFI_MELT("Lo-fi melt", "Warm bandwidth-limited vintage fade", CrossmixStyleCategory.FLAVOUR),
+    SPATIAL_ORBIT("Spatial orbit", "Panning circular stereo motion", CrossmixStyleCategory.FLAVOUR),
+    DOPPLER_PASS("Doppler pass", "Fast stereo fly-by sweep", CrossmixStyleCategory.FLAVOUR),
+    GATE_FADE("Gate fade", "Pulsing rhythmic volume gate", CrossmixStyleCategory.FLAVOUR),
+    BREAKDOWN_BRIDGE("Breakdown bridge", "Stripped-back ambient bridge", CrossmixStyleCategory.FLAVOUR);
+
+    companion object {
+        fun fromStored(value: String?): CrossmixStyle = when {
+            value == null -> AUTO
+            value.equals("EVERYDAY", ignoreCase = true) -> AUTO
+            value.equals("LIFT", ignoreCase = true) -> HIGH_PASS_LIFT
+            value.equals("FALL", ignoreCase = true) -> DOWNLIFTER
+            value.equals("FLAVOUR", ignoreCase = true) -> BASS_SWAP
+            else -> runCatching { valueOf(value) }.getOrDefault(AUTO)
+        }
+    }
 }
 
 enum class ColorProfile(val displayName: String, val primaryHex: Long, val accentHex: Long, val surfaceHex: Long) {
@@ -208,6 +268,21 @@ enum class OutputPrecisionMode(val displayName: String) {
     FLOAT_32("32-bit float")
 }
 
+enum class AudioPassMode(val minSdk: Int) {
+    SONG_RATE(34),
+    BIT_PERFECT(34),
+    DIRECT_USB(24),
+    EXCLUSIVE_USB(27),
+    EXCLUSIVE_DAC(27);
+
+    val exclusive: Boolean get() = this != SONG_RATE
+
+    companion object {
+        val Default: AudioPassMode
+            get() = if (android.os.Build.VERSION.SDK_INT >= 34) SONG_RATE else DIRECT_USB
+    }
+}
+
 enum class AutoMixPerformanceMode(
     val displayName: String,
     val description: String,
@@ -273,6 +348,9 @@ data class AppSettings(
     val homeBackgroundBrightness: Float = 0.55f,
     val randomBackgroundOnStartup: Boolean = false,
     val homeBackgroundParallaxEnabled: Boolean = true,
+    val customBackgroundImageUri: String = "",
+    val customBackgroundBlurLevel: Float = 40f,
+    val colorFromCustomBg: Boolean = false,
     val blurNavBar: Boolean = true,
     val blurRadiusDp: Float = 16f,
     val transitionBlur: Boolean = true,
@@ -303,8 +381,8 @@ data class AppSettings(
     val autoMixStyle: AutoMixStyle = AutoMixStyle.SMOOTH_BLEND,
     val crossfadeSeconds: Int = 0,
     val crossmixLength: CrossmixLength = CrossmixLength.MEDIUM,
-    val crossmixStyle: CrossmixStyle = CrossmixStyle.EVERYDAY,
-    val crossmixTempoMatch: Boolean = true,
+    val crossmixStyle: CrossmixStyle = CrossmixStyle.AUTO,
+    val crossmixTempoMatch: CrossmixTempoMatch = CrossmixTempoMatch.FULL,
     val crossmixStunts: Boolean = true,
     val crossmixAlwaysMix: Boolean = false,
     val equalizerEnabled: Boolean = false,
@@ -335,10 +413,17 @@ data class AppSettings(
     val hideVideoSongs: Boolean = false,
     val showSpeedDial: Boolean = true,
     val hideStatusBar: Boolean = false,
-    // Audio & Playback engine preferences (BitChord parity)
+    // Audio & Playback engine preferences (BitChord parity + Audio Lab / Audio Pass)
+    val audioLabStateJson: String = "",
     val outputPrecisionMode: OutputPrecisionMode = OutputPrecisionMode.PCM_16,
     val preferUsbDac: Boolean = true,
     val bitPerfectOutput: Boolean = false,
+    val hiFiResampler: Boolean = false,
+    val audioPassEnabled: Boolean = false,
+    val audioPassMode: AudioPassMode = AudioPassMode.Default,
+    val audioPassFixedVolume: Boolean = false,
+    val audioPassRestoreJson: String = "",
+    val memoryCacheEnabled: Boolean = false,
     val loudnessNormalization: Boolean = false,
     val loudnessDisableOnSpeaker: Boolean = true,
     val autoMixMixAlbumTracks: Boolean = true,

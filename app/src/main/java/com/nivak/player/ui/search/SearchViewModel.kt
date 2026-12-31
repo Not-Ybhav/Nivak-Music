@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.nivak.player.data.repository.MusicRepository
 import com.nivak.player.data.repository.PlaylistRepository
+import com.nivak.player.data.repository.RecentSearchUiItem
 import com.nivak.player.data.repository.SearchRepository
 import com.nivak.player.domain.model.SearchResult
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -37,6 +38,9 @@ class SearchViewModel @Inject constructor(
     val isSearching: StateFlow<Boolean> = _isSearching.asStateFlow()
 
     val recentSearches: StateFlow<List<String>> = searchRepository.recentSearches
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val recentSearchItems: StateFlow<List<RecentSearchUiItem>> = searchRepository.recentSearchItems
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     init {
@@ -83,6 +87,27 @@ class SearchViewModel @Inject constructor(
         _query.value = q
         viewModelScope.launch {
             searchRepository.saveRecentSearch(q)
+        }
+    }
+
+    fun submitQueryWithMeta(
+        query: String,
+        title: String,
+        subtitle: String?,
+        artworkUrl: String?,
+        isArtist: Boolean = false
+    ) {
+        val effectiveQuery = query.trim().ifBlank { title.trim() }
+        if (effectiveQuery.isNotBlank()) {
+            viewModelScope.launch {
+                searchRepository.saveRecentSearch(
+                    query = effectiveQuery,
+                    title = title,
+                    subtitle = subtitle,
+                    artworkUrl = artworkUrl,
+                    isArtist = isArtist
+                )
+            }
         }
     }
 

@@ -41,7 +41,7 @@ class SettingsSearchTest {
 
         val autoMixHits = SettingsSearchCatalog.search("automix", AppSettings(autoMixEnabled = false), callbacks)
         val autoMixToggle = autoMixHits.filterIsInstance<SettingsSearchHit.ToggleHit>()
-            .firstOrNull { it.destination == SettingsDestination.PLAYBACK && it.title.contains("AutoMix", ignoreCase = true) }
+            .firstOrNull { it.destination == SettingsDestination.TRANSITIONS && it.title.contains("AutoMix", ignoreCase = true) }
         assertTrue("Expected AutoMix toggle hit", autoMixToggle != null)
         assertFalse(autoMixToggle!!.checked)
         autoMixToggle.onToggle(true)
@@ -59,10 +59,10 @@ class SettingsSearchTest {
     @Test
     fun `keyword searches match 32-bit output and loudness normalization`() {
         val floatHits = SettingsSearchCatalog.search("32-bit", AppSettings())
-        assertTrue(floatHits.any { it.destination == SettingsDestination.PLAYBACK })
+        assertTrue(floatHits.any { it.destination == SettingsDestination.AUDIO_LAB_PASS })
 
         val loudnessHits = SettingsSearchCatalog.search("loudness", AppSettings())
-        assertTrue(loudnessHits.any { it is SettingsSearchHit.ToggleHit && it.destination == SettingsDestination.PLAYBACK })
+        assertTrue(loudnessHits.any { it is SettingsSearchHit.ToggleHit && it.destination == SettingsDestination.AUDIO_LAB_FX })
     }
 
     @Test

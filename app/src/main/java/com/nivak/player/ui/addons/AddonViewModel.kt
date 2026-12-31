@@ -118,8 +118,13 @@ class AddonViewModel @Inject constructor(
         .map { it.directStreamFromAddons }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
-    val trackLengthToleranceSec: StateFlow<Int> = settingsDataStore.settings
-        .map { it.addonTrackLengthToleranceSec }
+    private val _liveToleranceSec = MutableStateFlow<Int?>(null)
+    private var tolerancePersistJob: Job? = null
+
+    val trackLengthToleranceSec: StateFlow<Int> = combine(
+        settingsDataStore.settings.map { it.addonTrackLengthToleranceSec },
+        _liveToleranceSec
+    ) { persisted, live -> live ?: persisted }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 5)
 
     val hideVideoSongs: StateFlow<Boolean> = settingsDataStore.settings
@@ -622,6 +627,12 @@ class AddonViewModel @Inject constructor(
     fun openYtCollection(item: YtMusicItem) {
         val browseId = item.browseId ?: item.id
         if (item.kind == YtMusicItemKind.ARTIST || browseId.startsWith("UC")) {
+            onlineLibraryStore.recordArtistPlay(
+                artistName = item.title,
+                artworkUrl = item.artworkUrl,
+                browseId = browseId,
+                isOnline = true
+            )
             val placeholder = YtMusicArtistPage(
                 browseId = browseId,
                 name = item.title,
@@ -638,7 +649,27 @@ class AddonViewModel @Inject constructor(
             }
             return
         }
-        onlineLibraryStore.recordPlaylistPlay("yt:${browseId}")
+        if (item.kind == YtMusicItemKind.ALBUM) {
+            onlineLibraryStore.recordAlbumOpenOrPlay(
+                key = "yt:$browseId",
+                title = item.title,
+                artist = item.artist.ifBlank { item.subtitle },
+                artworkUrl = item.artworkUrl,
+                browseId = browseId,
+                albumKey = null,
+                isOnline = true
+            )
+        } else {
+            onlineLibraryStore.recordPlaylistOpenOrPlay(
+                key = "yt:$browseId",
+                title = item.title,
+                subtitle = item.subtitle.ifBlank { item.artist },
+                artworkUrl = item.artworkUrl,
+                browseId = browseId,
+                localPlaylistId = null,
+                isOnline = true
+            )
+        }
         pushOnlinePage(
             OnlineOverlayPage.Playlist(
                 YtMusicCollectionPage(
@@ -747,6 +778,12 @@ class AddonViewModel @Inject constructor(
             val bid = hit?.browseId ?: hit?.id
             if (!bid.isNullOrBlank()) {
                 val page = ytMusicClient.fetchArtistPage(bid, fallbackName = primaryName, fallbackBanner = hit?.artworkUrl)
+                onlineLibraryStore.recordArtistPlay(
+                    artistName = page.name,
+                    artworkUrl = page.bannerUrl ?: hit?.artworkUrl,
+                    browseId = page.browseId,
+                    isOnline = true
+                )
                 val effectiveSub = page.isSubscribed || onlineLibraryStore.isArtistSubscribed(page.browseId, page.name)
                 _onlinePageStack.update { stack ->
                     stack.map { entry ->
@@ -1094,11 +1131,6 @@ class AddonViewModel @Inject constructor(
     ) {
         if (items.isEmpty()) return
         viewModelScope.launch {
-            val playlistId = if (isAlbum && collectionTitle.isNotBlank()) {
-                runCatching { playlistRepository.createPlaylist(collectionTitle, collectionArtwork) }.getOrNull()
-            } else {
-                null
-            }
             items.forEach { item ->
                 downloadManager.enqueueTrack(
                     AddonSearchTrack(
@@ -1111,12 +1143,11 @@ class AddonViewModel @Inject constructor(
                         durationSec = item.durationSec,
                         artworkUrl = item.artworkUrl ?: collectionArtwork
                     ),
-                    targetPlaylistId = playlistId
+                    targetPlaylistId = null
                 )
             }
             playbackController.showStatusMessage(
-                if (playlistId != null) "Downloading album \"$collectionTitle\" (${items.size} tracks) & saving playlist"
-                else "Queued ${items.size} tracks for download"
+                "Queued ${items.size} tracks to Downloads"
             )
         }
     }
@@ -1246,7 +1277,14 @@ class AddonViewModel @Inject constructor(
     }
 
     fun setTrackLengthToleranceSec(seconds: Int) {
-        viewModelScope.launch { settingsDataStore.setAddonTrackLengthToleranceSec(seconds) }
+        val clamped = seconds.coerceIn(1, 20)
+        _liveToleranceSec.value = clamped
+        tolerancePersistJob?.cancel()
+        tolerancePersistJob = viewModelScope.launch {
+            kotlinx.coroutines.delay(140L)
+            settingsDataStore.setAddonTrackLengthToleranceSec(clamped)
+            _liveToleranceSec.value = null
+        }
     }
 
     fun setBuiltInYtMusicEnabled(enabled: Boolean) {

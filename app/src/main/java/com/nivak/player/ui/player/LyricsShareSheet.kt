@@ -735,16 +735,16 @@ private fun LiveAnimatedLyricsCardPreview(
     }
 
     val cycleUs = (((timeline?.durationMs ?: 10_000L) + 1_100L).coerceAtLeast(1_500L)) * 1000L
-    // Ping-pong two pre-allocated bitmaps + prepareToDraw() so HWUI uploads every rendered frame cleanly.
+    // Triple-buffer pre-allocated bitmaps + prepareToDraw() so RenderThread never reads a buffer mid-redraw.
     val frameBuffers = remember(painter) {
-        Array(2) { Bitmap.createBitmap(painter.width, painter.height, Bitmap.Config.ARGB_8888) }
+        Array(3) { Bitmap.createBitmap(painter.width, painter.height, Bitmap.Config.ARGB_8888) }
     }
     var bufIndex by remember(painter) { mutableStateOf(0) }
 
     Canvas(modifier = modifier) {
         val elapsedUs = elapsedNanos / 1000L
         val trackMs = timeline?.trackMsAt(elapsedUs % cycleUs)
-        val idx = (bufIndex + 1) and 1
+        val idx = (bufIndex + 1) % frameBuffers.size
         bufIndex = idx
         val frameBitmap = frameBuffers[idx]
         painter.render(

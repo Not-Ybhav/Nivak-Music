@@ -49,17 +49,34 @@ class LastFmClient @Inject constructor(
         endpoint = normalizeEndpointOrDefault(raw)
     }
 
+    fun resolveCredentials(): Pair<String, String>? {
+        credentialStore.readApiCredentials()?.let { return it }
+        return if (endpoint == LIBREFM_API_ENDPOINT) {
+            LIBREFM_COMPAT_API_KEY to LIBREFM_COMPAT_SECRET
+        } else {
+            null
+        }
+    }
+
     fun getAuthUrl(token: String, apiKey: String): String {
         return if (endpoint == LIBREFM_API_ENDPOINT) {
             "https://libre.fm/api/auth?api_key=$apiKey&token=$token"
         } else {
-            "https://www.last.fm/api/auth/?api_key=$apiKey&token=$token"
+            "https://www.last.fm/api/auth?api_key=$apiKey&token=$token"
+        }
+    }
+
+    fun getLoginAuthUrl(token: String, apiKey: String): String {
+        return if (endpoint == LIBREFM_API_ENDPOINT) {
+            "https://libre.fm/login?next=/api/auth%3Fapi_key%3D$apiKey%26token%3D$token"
+        } else {
+            "https://www.last.fm/login?next=/api/auth%3Fapi_key%3D$apiKey%26token%3D$token"
         }
     }
 
     suspend fun getToken(): Result<String> = runCatching {
-        val creds = credentialStore.readApiCredentials()
-            ?: throw LastFmException(10, "Last.fm API key and secret are required")
+        val creds = resolveCredentials()
+            ?: throw LastFmException(10, "Last.fm client key is not bundled in this build (Last.fm Pro API required)")
         val raw = postSigned(
             apiEndpoint = endpoint,
             apiKey = creds.first,
@@ -74,8 +91,8 @@ class LastFmClient @Inject constructor(
     }
 
     suspend fun getSession(token: String): Result<LastFmSessionInfo> = runCatching {
-        val creds = credentialStore.readApiCredentials()
-            ?: throw LastFmException(10, "Last.fm API key and secret are required")
+        val creds = resolveCredentials()
+            ?: throw LastFmException(10, "Last.fm client key is not bundled in this build (Last.fm Pro API required)")
         val raw = postSigned(
             apiEndpoint = endpoint,
             apiKey = creds.first,
@@ -115,7 +132,7 @@ class LastFmClient @Inject constructor(
         album: String? = null,
         durationSeconds: Int? = null
     ): Result<Unit> = runCatching {
-        val creds = credentialStore.readApiCredentials()
+        val creds = resolveCredentials()
             ?: throw LastFmException(10, "Last.fm API credentials not configured")
         val sk = credentialStore.readSessionKey()
             ?: throw LastFmException(9, "Last.fm session key missing")
@@ -141,7 +158,7 @@ class LastFmClient @Inject constructor(
         album: String? = null,
         durationSeconds: Int? = null
     ): Result<Unit> = runCatching {
-        val creds = credentialStore.readApiCredentials()
+        val creds = resolveCredentials()
             ?: throw LastFmException(10, "Last.fm API credentials not configured")
         val sk = credentialStore.readSessionKey()
             ?: throw LastFmException(9, "Last.fm session key missing")
@@ -206,6 +223,8 @@ class LastFmClient @Inject constructor(
     companion object {
         const val DEFAULT_API_ENDPOINT = "https://ws.audioscrobbler.com/2.0/"
         const val LIBREFM_API_ENDPOINT = "https://libre.fm/2.0/"
+        const val LIBREFM_COMPAT_API_KEY = "nivakplayer"
+        const val LIBREFM_COMPAT_SECRET = "nivakplayer"
         const val USER_AGENT = "Nivak (https://github.com/Not-Ybhav/Nivak-Music)"
         const val ERROR_TOKEN_UNAUTHORIZED = 14
         const val ERROR_TOKEN_EXPIRED = 15

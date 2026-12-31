@@ -774,14 +774,13 @@ internal fun SupernovaPlayerLayout(
                 )
             }
             Spacer(modifier = Modifier.width(12.dp))
-            Icon(
-                imageVector = if (song.isLiked) com.nivak.player.ui.components.NivakModernIcons.HeartFilled else com.nivak.player.ui.components.NivakModernIcons.HeartOutline,
-                contentDescription = "Like",
-                tint = if (song.isLiked) Color(0xFFFF4D6D) else Color.White.copy(alpha = 0.86f),
-                modifier = Modifier
-                    .size(25.dp)
-                    .pressableScale(pressedScale = 0.84f)
-                    .clickable { haptics.confirm(); actions.onToggleLike(song.id) }
+            com.nivak.player.ui.components.AnimatedHeartLikeButton(
+                songId = song.id,
+                isLiked = song.isLiked,
+                onClick = { haptics.confirm(); actions.onToggleLike(song.id) },
+                inactiveTint = Color.White.copy(alpha = 0.86f),
+                buttonSize = 32.dp,
+                iconSize = 24.dp
             )
         }
 
@@ -2686,11 +2685,13 @@ internal fun CassettePlayerLayout(
                 )
             }
             Spacer(modifier = Modifier.width(10.dp))
-            Icon(
-                imageVector = if (song.isLiked) com.nivak.player.ui.components.NivakModernIcons.HeartFilled else com.nivak.player.ui.components.NivakModernIcons.HeartOutline,
-                contentDescription = "Like",
-                tint = if (song.isLiked) Color(0xFFFF4D6D) else inkPrimary.copy(alpha = 0.80f),
-                modifier = Modifier.size(24.dp).pressableScale(0.84f).clickable { haptics.confirm(); actions.onToggleLike(song.id) }
+            com.nivak.player.ui.components.AnimatedHeartLikeButton(
+                songId = song.id,
+                isLiked = song.isLiked,
+                onClick = { haptics.confirm(); actions.onToggleLike(song.id) },
+                inactiveTint = inkPrimary.copy(alpha = 0.80f),
+                buttonSize = 32.dp,
+                iconSize = 24.dp
             )
             Spacer(modifier = Modifier.width(14.dp))
             Icon(

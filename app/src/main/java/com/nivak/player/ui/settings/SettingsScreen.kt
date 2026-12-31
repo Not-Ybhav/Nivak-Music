@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import kotlin.math.roundToInt
 import androidx.core.content.ContextCompat
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -116,11 +117,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -186,7 +183,12 @@ import com.nivak.player.data.updates.AnnouncementsUiState
 import com.nivak.player.data.updates.ReleaseAsset
 import com.nivak.player.data.updates.UpdateUiState
 import com.nivak.player.ui.components.AlbumArt
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import com.nivak.player.ui.components.ContextMenuAction
 import com.nivak.player.ui.components.GlassOverlayCard
+import com.nivak.player.ui.components.NivakContextMenu
 import com.nivak.player.ui.components.NivakModernIcons
 import com.nivak.player.ui.components.SocialUserAvatar
 import com.nivak.player.ui.components.encodeSocialAvatarBase64
@@ -211,6 +213,12 @@ import com.nivak.player.domain.model.QuickPicksDisplayMode
 import com.nivak.player.domain.model.ScanProgress
 import com.nivak.player.domain.model.SettingsLayoutMode
 import com.nivak.player.domain.model.TransitionMode
+import com.nivak.player.ui.audiolab.AudioFxScreen
+import com.nivak.player.ui.audiolab.AudioLabEqualizerScreen
+import com.nivak.player.ui.audiolab.AudioLabScreen
+import com.nivak.player.ui.audiolab.AudioPassScreen
+import com.nivak.player.ui.audiolab.AudioPitchSpeedScreen
+import com.nivak.player.ui.audiolab.stage.StageScreen
 import com.nivak.player.ui.player.LyricsBackgroundPickerDialog
 import com.nivak.player.ui.player.LyricsBackgroundSwatch
 import com.nivak.player.ui.player.LyricsStylePickerDialog
@@ -350,18 +358,24 @@ fun SettingsScreen(
     onHomeBackgroundBrightnessChange: (Float) -> Unit = {},
     onRandomBackgroundOnStartupChange: (Boolean) -> Unit = {},
     onHomeBackgroundParallaxChange: (Boolean) -> Unit = {},
+    onCustomBackgroundPicked: (Uri) -> Unit = {},
+    onClearCustomBackground: () -> Unit = {},
+    onCustomBgBlurChange: (Float) -> Unit = {},
+    onColorFromCustomBgChange: (Boolean) -> Unit = {},
     onBlurNavBarChange: (Boolean) -> Unit = {},
     onBlurRadiusDpChange: (Float) -> Unit = {},
     onTransitionBlurChange: (Boolean) -> Unit = {},
     onTransitionModeChange: (TransitionMode) -> Unit = {},
     onCrossmixLengthChange: (CrossmixLength) -> Unit = {},
     onCrossmixStyleChange: (CrossmixStyle) -> Unit = {},
-    onCrossmixTempoMatchChange: (Boolean) -> Unit = {},
+    onCrossmixTempoMatchChange: (com.nivak.player.domain.model.CrossmixTempoMatch) -> Unit = {},
     onCrossmixStuntsChange: (Boolean) -> Unit = {},
     onCrossmixAlwaysMixChange: (Boolean) -> Unit = {},
     autoMixStatusText: String = "",
     onTestTransition: () -> Unit = {},
     hasCurrentQueueForTransitionTest: Boolean = false,
+    isPlaying: Boolean = false,
+    addonSourceSummary: String = "",
     modifier: Modifier = Modifier
 ) {
     val tokens = NivakThemeTokens.colors
@@ -426,11 +440,24 @@ fun SettingsScreen(
         }
     }
 
+    val customBgPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri: Uri? ->
+        if (uri != null) onCustomBackgroundPicked(uri)
+    }
+
     var graphicsBackDest by remember { mutableStateOf(SettingsDestination.MAIN) }
 
     BackHandler(enabled = page != SettingsDestination.MAIN) {
         page = when (page) {
-            SettingsDestination.TRANSITIONS, SettingsDestination.EQUALIZER, SettingsDestination.AUTOMIX_PERFORMANCE -> SettingsDestination.PLAYBACK
+            SettingsDestination.EQUALIZER,
+            SettingsDestination.AUDIO_LAB_STAGE,
+            SettingsDestination.AUDIO_LAB_FX,
+            SettingsDestination.AUDIO_LAB_PITCH_SPEED,
+            SettingsDestination.AUDIO_LAB_PASS,
+            SettingsDestination.TRANSITIONS,
+            SettingsDestination.ADDONS -> SettingsDestination.AUDIO_LAB
+            SettingsDestination.AUTOMIX_PERFORMANCE -> SettingsDestination.TRANSITIONS
             SettingsDestination.SPOTIFY_CANVAS -> SettingsDestination.APPEARANCE
             SettingsDestination.GRAPHICS -> graphicsBackDest
             SettingsDestination.DISCORD_RPC, SettingsDestination.LASTFM, SettingsDestination.PO_TOKEN -> SettingsDestination.PROFILE
@@ -447,6 +474,7 @@ fun SettingsScreen(
         preferenceActions,
         integrationsActions,
         onDynamicColorChange,
+        onColorFromCustomBgChange,
         onReducedEffectsChange,
         onForceMaxRefreshRateChange,
         onHideStatusBarChange,
@@ -467,6 +495,7 @@ fun SettingsScreen(
     ) {
         SettingsSearchCallbacks(
             onDynamicColorChange = onDynamicColorChange,
+            onColorFromCustomBgChange = onColorFromCustomBgChange,
             onReducedEffectsChange = onReducedEffectsChange,
             onForceMaxRefreshRateChange = onForceMaxRefreshRateChange,
             onHideStatusBarChange = onHideStatusBarChange,
@@ -714,15 +743,19 @@ fun SettingsScreen(
                                     SettingsMenuItemModel(
                                         key = "appearance",
                                         title = "Appearance",
-                                        subtitle = "Theme, OLED, player & lyrics",
+                                        subtitle = "Display, player styles, canvas & lyrics",
                                         icon = Icons.Rounded.Palette,
                                         tint = Color(0xFF8B5CF6),
                                         onClick = { page = SettingsDestination.APPEARANCE }
                                     ),
                                     SettingsMenuItemModel(
                                         key = "graphics",
-                                        title = "Graphics & Perf",
-                                        subtitle = settings.homeBackgroundStyle.displayName,
+                                        title = "Look and Feel",
+                                        subtitle = if (settings.customBackgroundImageUri.isNotBlank()) {
+                                            "Custom wallpaper • Blur ${settings.customBackgroundBlurLevel.toInt()}"
+                                        } else {
+                                            settings.homeBackgroundStyle.displayName
+                                        },
                                         icon = Icons.Rounded.BlurOn,
                                         tint = Color(0xFF14B8A6),
                                         onClick = {
@@ -733,7 +766,7 @@ fun SettingsScreen(
                                     SettingsMenuItemModel(
                                         key = "playback",
                                         title = "Playback",
-                                        subtitle = "${settings.transitionMode.displayName} • ${settings.outputPrecisionMode.displayName}",
+                                        subtitle = "Skip silence, buffering, Bluetooth & gapless",
                                         icon = Icons.Rounded.PlayArrow,
                                         tint = Color(0xFFEC4899),
                                         onClick = { page = SettingsDestination.PLAYBACK }
@@ -747,12 +780,12 @@ fun SettingsScreen(
                                         onClick = { page = SettingsDestination.CONTENT_PREFERENCES }
                                     ),
                                     SettingsMenuItemModel(
-                                        key = "equalizer",
-                                        title = "Equalizer & DSP",
-                                        subtitle = if (settings.equalizerEnabled) "Active equalizer" else "Tone & clarity",
+                                        key = "audio_lab",
+                                        title = "Audio Lab",
+                                        subtitle = "Equalizer, spatial audio & DSP",
                                         icon = Icons.Rounded.Equalizer,
                                         tint = Color(0xFFF59E0B),
-                                        onClick = { page = SettingsDestination.EQUALIZER }
+                                        onClick = { page = SettingsDestination.AUDIO_LAB }
                                     )
                                 )
                             ),
@@ -769,18 +802,6 @@ fun SettingsScreen(
                                             onClick = { page = SettingsDestination.STREAMING }
                                         )
                                     )
-                                    if (addonsPageContent != null) {
-                                        add(
-                                            SettingsMenuItemModel(
-                                                key = "addons",
-                                                title = "Sources & Addons",
-                                                subtitle = "BitChord addons & YT fallback",
-                                                icon = Icons.Rounded.AutoAwesome,
-                                                tint = Color(0xFF10B981),
-                                                onClick = { page = SettingsDestination.ADDONS }
-                                            )
-                                        )
-                                    }
                                     add(
                                         SettingsMenuItemModel(
                                             key = "local_music",
@@ -961,19 +982,9 @@ fun SettingsScreen(
                 SettingsDestination.PLAYBACK -> {
                     PlaybackBitChordPage(
                         settings = settings,
-                        telemetry = audioPipelineTelemetry,
-                        activeRouteLabel = activeRouteLabel,
-                        floatConfigured = floatOutputConfigured,
-                        actions = preferenceActions.copy(
-                            onOpenAutomixPerformance = { page = SettingsDestination.AUTOMIX_PERFORMANCE }
-                        ),
-                        onAutoMixEnabledChange = onAutoMixEnabledChange,
-                        onOpenAutoMixStyleDialog = { showAutoMixDialog = true },
+                        actions = preferenceActions,
                         onGaplessChange = onGaplessChange,
-                        onCrossfadeChange = onCrossfadeChange,
                         onHapticsChange = onHapticsChange,
-                        onOpenTransitions = { page = SettingsDestination.TRANSITIONS },
-                        onOpenEqualizer = { page = SettingsDestination.EQUALIZER },
                         onBack = { page = SettingsDestination.MAIN }
                     )
                 }
@@ -996,7 +1007,7 @@ fun SettingsScreen(
                         onCrossmixAlwaysMixChange = onCrossmixAlwaysMixChange,
                         onTestTransition = onTestTransition,
                         hasQueueForTest = hasCurrentQueueForTransitionTest,
-                        onBack = { page = SettingsDestination.PLAYBACK }
+                        onBack = { page = SettingsDestination.AUDIO_LAB }
                     )
                 }
 
@@ -1006,7 +1017,52 @@ fun SettingsScreen(
                         onSelectMode = { mode ->
                             preferenceActions.onAutoMixPerformanceChange(mode)
                         },
-                        onBack = { page = SettingsDestination.PLAYBACK }
+                        onBack = { page = SettingsDestination.TRANSITIONS }
+                    )
+                }
+
+                SettingsDestination.AUDIO_LAB -> {
+                    AudioLabScreen(
+                        settings = settings,
+                        isPlaying = isPlaying,
+                        addonSourceSummary = addonSourceSummary,
+                        onBack = { page = SettingsDestination.MAIN },
+                        onOpenStage = { page = SettingsDestination.AUDIO_LAB_STAGE },
+                        onOpenEqualizer = { page = SettingsDestination.EQUALIZER },
+                        onOpenFx = { page = SettingsDestination.AUDIO_LAB_FX },
+                        onOpenPitchSpeed = { page = SettingsDestination.AUDIO_LAB_PITCH_SPEED },
+                        onOpenQuality = { page = SettingsDestination.ADDONS },
+                        onOpenTransitions = { page = SettingsDestination.TRANSITIONS },
+                        onOpenPass = { page = SettingsDestination.AUDIO_LAB_PASS },
+                    )
+                }
+
+                SettingsDestination.AUDIO_LAB_STAGE -> {
+                    StageScreen(
+                        onBack = { page = SettingsDestination.AUDIO_LAB },
+                        isPlaying = isPlaying,
+                    )
+                }
+
+                SettingsDestination.AUDIO_LAB_FX -> {
+                    AudioFxScreen(
+                        onBack = { page = SettingsDestination.AUDIO_LAB },
+                        onOpenStage = { page = SettingsDestination.AUDIO_LAB_STAGE },
+                        isPlaying = isPlaying,
+                    )
+                }
+
+                SettingsDestination.AUDIO_LAB_PITCH_SPEED -> {
+                    AudioPitchSpeedScreen(
+                        onBack = { page = SettingsDestination.AUDIO_LAB },
+                        isPlaying = isPlaying,
+                    )
+                }
+
+                SettingsDestination.AUDIO_LAB_PASS -> {
+                    AudioPassScreen(
+                        onBack = { page = SettingsDestination.AUDIO_LAB },
+                        isPlaying = isPlaying,
                     )
                 }
 
@@ -1030,72 +1086,38 @@ fun SettingsScreen(
 
                 SettingsDestination.APPEARANCE -> {
                     SubPageShell(title = "Appearance", onBack = { page = SettingsDestination.MAIN }) {
-                        // -- 1. APP COLORS & DISPLAY --
-                        item { PreferenceGroupHeading("Theme & Dynamic Colors", showTopDivider = false) }
+                        // -- 1. DISPLAY & HOME --
+                        item { PreferenceGroupHeading("Display & Home", showTopDivider = false) }
                         item {
-                            // 2-option Light / Dark mode segmented pill matching user request
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 8.dp)
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .background(tokens.surfaceElevated)
-                                    .border(0.75.dp, tokens.glassBorder, RoundedCornerShape(999.dp))
-                                    .padding(4.dp)
-                            ) {
-                                listOf(AppThemeMode.LIGHT to "Light", AppThemeMode.DARK to "Dark").forEach { (mode, label) ->
-                                    val selected = settings.themeMode == mode
-                                    val pillBg by animateColorAsState(
-                                        targetValue = if (selected) tokens.accent else Color.Transparent,
-                                        animationSpec = tween(200),
-                                        label = "theme_pill_${mode.name}"
-                                    )
-                                    Box(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .clip(RoundedCornerShape(999.dp))
-                                            .background(pillBg)
-                                            .clickable { onThemeModeChange(mode) }
-                                            .padding(vertical = 10.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(
-                                            text = label,
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                            color = if (selected) tokens.onAccent else tokens.textSecondary
-                                        )
-                                    }
+                            IconSettingRow(
+                                icon = Icons.Rounded.BlurOn,
+                                title = "Look and Feel",
+                                subtitle = if (settings.customBackgroundImageUri.isNotBlank()) {
+                                    "Theme, custom wallpaper, blur & effects"
+                                } else {
+                                    "Theme, ${settings.homeBackgroundStyle.displayName} • ${if (settings.blurNavBar) "Blur ${settings.blurRadiusDp.toInt()}dp" else "Blur off"}"
+                                },
+                                onClick = {
+                                    graphicsBackDest = SettingsDestination.APPEARANCE
+                                    page = SettingsDestination.GRAPHICS
                                 }
-                            }
-                        }
-                        if (settings.themeMode != AppThemeMode.LIGHT) {
-                            item {
-                                IconToggleRow(
-                                    icon = Icons.Rounded.Opacity,
-                                    title = "OLED Dark",
-                                    subtitle = if (settings.pureBlackDark) "Pure #000000 black background" else "Deep slate dark surface",
-                                    checked = settings.pureBlackDark,
-                                    onCheckedChange = onPureBlackDarkChange
-                                )
-                            }
+                            )
                         }
                         item {
-                            IconToggleRow(
-                                icon = Icons.Rounded.ColorLens,
-                                title = "Dynamic Theme",
-                                subtitle = "Theme Home, MiniPlayer, NavBar & accents from playing song",
-                                checked = settings.dynamicSongTheme,
-                                onCheckedChange = onDynamicColorChange
+                            IconValueRow(
+                                icon = Icons.Rounded.GridView,
+                                title = "Quick Picks display mode",
+                                value = settings.quickPicksDisplayMode.displayName,
+                                onClick = { showQuickPicksModeDialog = true }
                             )
                         }
                         item {
                             IconToggleRow(
-                                icon = Icons.Rounded.Opacity,
-                                title = "Reduced Glass Effect",
-                                subtitle = if (settings.reducedEffects) "Blur & fluid gradients paused" else "Blur, glass haze and transitions are on",
-                                checked = settings.reducedEffects,
-                                onCheckedChange = onReducedEffectsChange
+                                icon = Icons.Rounded.AutoAwesome,
+                                title = "Rich carousel cards",
+                                subtitle = "Include mixes & playlists in the Home hero carousel",
+                                checked = settings.richCarouselCards,
+                                onCheckedChange = onRichCarouselCardsChange
                             )
                         }
                         item {
@@ -1115,7 +1137,7 @@ fun SettingsScreen(
                             IconToggleRow(
                                 icon = Icons.Rounded.Fullscreen,
                                 title = "Hide Status Bar",
-                                subtitle = "Hide in full player, lyrics, playlists, albums, artists & canvas",
+                                subtitle = "Hide in Home, full player, lyrics & collections",
                                 checked = settings.hideStatusBar,
                                 onCheckedChange = onHideStatusBarChange
                             )
@@ -1139,37 +1161,6 @@ fun SettingsScreen(
                                 title = "Tactile Haptics",
                                 checked = settings.hapticsEnabled,
                                 onCheckedChange = onHapticsChange
-                            )
-                        }
-
-                        // -- 2. HOME & GRAPHICS (Yuma-inspired) --
-                        item { PreferenceGroupHeading("Home & Graphics", showTopDivider = true) }
-                        item {
-                            IconSettingRow(
-                                icon = Icons.Rounded.BlurOn,
-                                title = "Graphics & Performance",
-                                subtitle = "${settings.homeBackgroundStyle.displayName} • ${if (settings.blurNavBar) "Blur ${settings.blurRadiusDp.toInt()}dp" else "Blur off"}",
-                                onClick = {
-                                    graphicsBackDest = SettingsDestination.APPEARANCE
-                                    page = SettingsDestination.GRAPHICS
-                                }
-                            )
-                        }
-                        item {
-                            IconValueRow(
-                                icon = Icons.Rounded.GridView,
-                                title = "Quick Picks display mode",
-                                value = settings.quickPicksDisplayMode.displayName,
-                                onClick = { showQuickPicksModeDialog = true }
-                            )
-                        }
-                        item {
-                            IconToggleRow(
-                                icon = Icons.Rounded.AutoAwesome,
-                                title = "Rich carousel cards",
-                                subtitle = "Include mixes & playlists in the Home hero carousel",
-                                checked = settings.richCarouselCards,
-                                onCheckedChange = onRichCarouselCardsChange
                             )
                         }
 
@@ -1350,13 +1341,14 @@ fun SettingsScreen(
                 }
 
                 SettingsDestination.GRAPHICS -> {
-                    SubPageShell(title = "Graphics & Performance", onBack = { page = graphicsBackDest }) {
+                    val hasCustomBg = settings.customBackgroundImageUri.isNotBlank()
+                    SubPageShell(title = "Look and Feel", onBack = { page = graphicsBackDest }) {
                         item {
                             DeviceLoadHudCard(
                                 blurEnabled = settings.blurNavBar && !settings.reducedEffects,
                                 blurRadiusDp = settings.blurRadiusDp,
-                                bgStyle = settings.homeBackgroundStyle,
-                                parallaxEnabled = settings.homeBackgroundParallaxEnabled,
+                                bgStyle = if (hasCustomBg) HomeBackgroundStyle.OFF else settings.homeBackgroundStyle,
+                                parallaxEnabled = !hasCustomBg && settings.homeBackgroundParallaxEnabled,
                                 forceMaxRefreshRate = settings.forceMaxRefreshRate,
                                 reducedEffects = settings.reducedEffects,
                                 modifier = Modifier
@@ -1365,21 +1357,209 @@ fun SettingsScreen(
                             )
                         }
 
-                        item { PreferenceGroupHeading("Ambient Background", showTopDivider = false, addTopSpacing = true) }
+                        item { PreferenceGroupHeading("Theme & Dynamic Colors", showTopDivider = false, addTopSpacing = true) }
+                        item {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 8.dp)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(tokens.surfaceElevated)
+                                    .border(0.75.dp, tokens.glassBorder, RoundedCornerShape(999.dp))
+                                    .padding(4.dp)
+                            ) {
+                                listOf(AppThemeMode.LIGHT to "Light", AppThemeMode.DARK to "Dark").forEach { (mode, label) ->
+                                    val selected = settings.themeMode == mode
+                                    val pillBg by animateColorAsState(
+                                        targetValue = if (selected) tokens.accent else Color.Transparent,
+                                        animationSpec = tween(200),
+                                        label = "lf_theme_pill_${mode.name}"
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(pillBg)
+                                            .clickable { onThemeModeChange(mode) }
+                                            .padding(vertical = 10.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (selected) tokens.onAccent else tokens.textSecondary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        if (settings.themeMode != AppThemeMode.LIGHT) {
+                            item {
+                                IconToggleRow(
+                                    icon = Icons.Rounded.Opacity,
+                                    title = "OLED Dark",
+                                    subtitle = if (settings.pureBlackDark) "Pure #000000 black background" else "Deep slate dark surface",
+                                    checked = settings.pureBlackDark,
+                                    onCheckedChange = onPureBlackDarkChange
+                                )
+                            }
+                        }
+                        item {
+                            IconToggleRow(
+                                icon = Icons.Rounded.ColorLens,
+                                title = "Dynamic Theme",
+                                subtitle = "Theme Home, MiniPlayer, NavBar & accents from playing song",
+                                checked = settings.dynamicSongTheme,
+                                onCheckedChange = onDynamicColorChange
+                            )
+                        }
+
+                        item { PreferenceGroupHeading("Background", showTopDivider = true) }
                         item {
                             IconValueRow(
                                 icon = Icons.Rounded.Wallpaper,
                                 title = "Home background",
-                                value = settings.homeBackgroundStyle.displayName,
+                                value = if (hasCustomBg) "Disabled" else settings.homeBackgroundStyle.displayName,
+                                enabled = !hasCustomBg,
                                 onClick = { showHomeBgStyleDialog = true }
                             )
+                        }
+                        item {
+                            val rowShape = RoundedCornerShape(20.dp)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .scrollCurveItem()
+                                    .padding(vertical = 4.dp)
+                                    .clip(rowShape)
+                                    .background(tokens.surfaceElevated)
+                                    .border(
+                                        width = if (hasCustomBg) 1.dp else 0.75.dp,
+                                        color = if (hasCustomBg) tokens.accent.copy(alpha = 0.55f) else tokens.glassBorder,
+                                        shape = rowShape
+                                    )
+                                    .pressableScale(pressedScale = 0.98f)
+                                    .clickable { customBgPicker.launch("image/*") }
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(CircleShape)
+                                        .background(tokens.accentSoft.copy(alpha = 0.22f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (hasCustomBg) {
+                                        AlbumArt(
+                                            artworkUri = settings.customBackgroundImageUri,
+                                            seed = "bg",
+                                            shape = CircleShape,
+                                            maxSizePx = 128,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Image,
+                                            contentDescription = null,
+                                            tint = tokens.accent,
+                                            modifier = Modifier.size(19.dp)
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.width(14.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Custom image background",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = tokens.textPrimary
+                                    )
+                                    Text(
+                                        text = if (hasCustomBg) {
+                                            "Fixed wallpaper active • tap to change"
+                                        } else {
+                                            "Pick any photo from your device files"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = tokens.textMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                if (hasCustomBg) {
+                                    IconButton(
+                                        onClick = onClearCustomBackground,
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = "Remove custom background",
+                                            tint = tokens.textSecondary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Image,
+                                        contentDescription = "Choose image",
+                                        tint = tokens.accent,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                        }
+                        if (hasCustomBg) {
+                            item {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .scrollCurveItem()
+                                        .padding(horizontal = 4.dp, vertical = 8.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "Blur level",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = tokens.textPrimary
+                                        )
+                                        Text(
+                                            text = "${settings.customBackgroundBlurLevel.toInt()}",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = tokens.accent
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    M3DottedSlider(
+                                        value = settings.customBackgroundBlurLevel,
+                                        onValueChange = onCustomBgBlurChange,
+                                        valueRange = 0f..80f
+                                    )
+                                }
+                            }
+                            item {
+                                IconToggleRow(
+                                    icon = Icons.Rounded.ColorLens,
+                                    title = "Pick color from custom image",
+                                    subtitle = "Extract app theme colors from wallpaper (turns off Dynamic Theme)",
+                                    checked = settings.colorFromCustomBg,
+                                    onCheckedChange = onColorFromCustomBgChange
+                                )
+                            }
                         }
                         item {
                             IconToggleRow(
                                 icon = Icons.Rounded.AutoAwesome,
                                 title = "Random on startup",
-                                subtitle = "Pick a fresh ambient background each launch",
+                                subtitle = if (hasCustomBg) "Disabled while custom background is set" else "Pick a fresh ambient background each launch",
                                 checked = settings.randomBackgroundOnStartup,
+                                enabled = !hasCustomBg,
                                 onCheckedChange = onRandomBackgroundOnStartupChange
                             )
                         }
@@ -1387,12 +1567,13 @@ fun SettingsScreen(
                             IconToggleRow(
                                 icon = Icons.Rounded.SwapHoriz,
                                 title = "Motion parallax",
-                                subtitle = "Subtle accelerometer depth tilt for effects",
+                                subtitle = if (hasCustomBg) "Custom wallpaper stays fixed in place" else "Subtle accelerometer depth tilt for effects",
                                 checked = settings.homeBackgroundParallaxEnabled,
+                                enabled = !hasCustomBg,
                                 onCheckedChange = onHomeBackgroundParallaxChange
                             )
                         }
-                        if (settings.homeBackgroundStyle != HomeBackgroundStyle.OFF || settings.randomBackgroundOnStartup) {
+                        if (!hasCustomBg && (settings.homeBackgroundStyle != HomeBackgroundStyle.OFF || settings.randomBackgroundOnStartup)) {
                             item {
                                 Column(
                                     modifier = Modifier
@@ -1471,33 +1652,6 @@ fun SettingsScreen(
                                 onCheckedChange = onReducedEffectsChange
                             )
                         }
-
-                        item { PreferenceGroupHeading("Motion & Refresh", showTopDivider = true) }
-                        item {
-                            IconToggleRow(
-                                icon = Icons.Rounded.Speed,
-                                title = "Force Max Refresh Rate",
-                                subtitle = "Lock display to highest supported Hz",
-                                checked = settings.forceMaxRefreshRate,
-                                onCheckedChange = onForceMaxRefreshRateChange
-                            )
-                        }
-                        item {
-                            IconToggleRow(
-                                icon = Icons.Rounded.SlowMotionVideo,
-                                title = "Animated Song Covers",
-                                checked = settings.animatedArtworkEnabled,
-                                onCheckedChange = onAnimatedArtworkChange
-                            )
-                        }
-                        item {
-                            IconToggleRow(
-                                icon = Icons.Rounded.Person,
-                                title = "Animated Artist Canvas",
-                                checked = settings.animatedArtistCanvasEnabled,
-                                onCheckedChange = onAnimatedArtistCanvasChange
-                            )
-                        }
                         item { Spacer(modifier = Modifier.height(150.dp)) }
                     }
                 }
@@ -1558,83 +1712,11 @@ fun SettingsScreen(
                 }
 
                 SettingsDestination.EQUALIZER -> {
-                    SubPageShell(title = "Equalizer & DSP", onBack = { page = SettingsDestination.PLAYBACK }) {
-                        item {
-                            IconToggleRow(
-                                icon = Icons.Rounded.Equalizer,
-                                title = "Enable DSP Engine",
-                                checked = settings.equalizerEnabled,
-                                onCheckedChange = onEqualizerEnabledChange
-                            )
-                        }
-                        item {
-                            Column(modifier = Modifier.scrollCurveItem().padding(vertical = 8.dp)) {
-                                Text("Bass Boost • ${settings.bassBoostStrength / 10}%", style = MaterialTheme.typography.titleSmall, color = tokens.textPrimary)
-                                Spacer(modifier = Modifier.height(6.dp))
-                                M3DottedSlider(
-                                    value = settings.bassBoostStrength.toFloat(),
-                                    onValueChange = { onBassBoostChange(it.toInt()) },
-                                    enabled = settings.equalizerEnabled,
-                                    valueRange = 0f..1000f
-                                )
-                                Spacer(modifier = Modifier.height(10.dp))
-                                Text("3D Spatial Virtualizer • ${settings.virtualizerStrength / 10}%", style = MaterialTheme.typography.titleSmall, color = tokens.textPrimary)
-                                Spacer(modifier = Modifier.height(6.dp))
-                                M3DottedSlider(
-                                    value = settings.virtualizerStrength.toFloat(),
-                                    onValueChange = { onVirtualizerChange(it.toInt()) },
-                                    enabled = settings.equalizerEnabled,
-                                    valueRange = 0f..1000f
-                                )
-                            }
-                        }
-                        if (!eqInfo.isAvailable) {
-                            item {
-                                Text(
-                                    "Play any song to unlock hardware equalizer bands.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = tokens.textMuted,
-                                    modifier = Modifier.padding(top = 8.dp)
-                                )
-                            }
-                        } else {
-                            if (eqInfo.presetNames.isNotEmpty()) {
-                                item {
-                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        itemsIndexed(eqInfo.presetNames, key = { idx, _ -> "eq_p_$idx" }) { idx, name ->
-                                            FilterChip(
-                                                selected = settings.equalizerPresetIndex == idx,
-                                                onClick = { onSelectEqPreset(idx) },
-                                                enabled = settings.equalizerEnabled,
-                                                label = { Text(name) }
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                            itemsIndexed(eqInfo.centerFreqsHz, key = { bandIdx, hz -> "eq_b_${bandIdx}_$hz" }) { bandIdx, hz ->
-                                val levelMb = eqInfo.currentBandLevelsMb.getOrElse(bandIdx) { 0 }
-                                val freqLabel = if (hz >= 1000) "${hz / 1000} kHz" else "$hz Hz"
-                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                                    Text(freqLabel, style = MaterialTheme.typography.labelMedium, color = tokens.textPrimary, modifier = Modifier.width(56.dp))
-                                    Slider(
-                                        value = levelMb.toFloat(),
-                                        onValueChange = { onChangeEqBand(bandIdx, it.toInt()) },
-                                        enabled = settings.equalizerEnabled,
-                                        valueRange = eqInfo.minLevelMb.toFloat()..eqInfo.maxLevelMb.toFloat(),
-                                        colors = SliderDefaults.colors(
-                                            thumbColor = tokens.accent,
-                                            activeTrackColor = tokens.accent,
-                                            inactiveTrackColor = tokens.surfaceHighest
-                                        ),
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Text("${levelMb / 100} dB", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary, modifier = Modifier.width(42.dp))
-                                }
-                            }
-                        }
-                        item { Spacer(modifier = Modifier.height(150.dp)) }
-                    }
+                    AudioLabEqualizerScreen(
+                        onBack = { page = SettingsDestination.AUDIO_LAB },
+                        isPlaying = isPlaying,
+                        audioSessionId = audioPipelineTelemetry.audioSessionId,
+                    )
                 }
 
                 SettingsDestination.STREAMING -> {
@@ -1659,7 +1741,7 @@ fun SettingsScreen(
                 }
 
                 SettingsDestination.ADDONS -> {
-                    addonsPageContent?.invoke { page = SettingsDestination.MAIN }
+                    addonsPageContent?.invoke { page = SettingsDestination.AUDIO_LAB }
                 }
 
                 SettingsDestination.INTEGRATIONS -> {
@@ -2130,10 +2212,12 @@ private fun ProfileAndIntegrationsSubPage(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     // Tappable larger avatar with mini pencil badge for status selection
+                    var statusAnchorBounds by remember { mutableStateOf<Rect?>(null) }
                     Box {
                         Box(
                             modifier = Modifier
                                 .clip(CircleShape)
+                                .onGloballyPositioned { statusAnchorBounds = it.boundsInRoot() }
                                 .clickable { showStatusMenu = true }
                         ) {
                             SocialUserAvatar(
@@ -2160,43 +2244,20 @@ private fun ProfileAndIntegrationsSubPage(
                                 )
                             }
                         }
-                        DropdownMenu(
+                        NivakContextMenu(
                             expanded = showStatusMenu,
-                            onDismissRequest = { showStatusMenu = false },
-                            containerColor = tokens.surfaceElevated
-                        ) {
-                            FriendPresenceStatus.entries.forEach { st ->
+                            onDismiss = { showStatusMenu = false },
+                            title = "Presence Status",
+                            anchorBoundsInRoot = statusAnchorBounds,
+                            actions = FriendPresenceStatus.entries.map { st ->
                                 val selected = socialState.preferredStatus == st
-                                val dotColor = presenceStatusColor(st)
-                                DropdownMenuItem(
-                                    text = {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                        ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(9.dp)
-                                                    .clip(CircleShape)
-                                                    .background(dotColor)
-                                            )
-                                            Text(
-                                                text = st.label,
-                                                color = tokens.textPrimary,
-                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
-                                            )
-                                        }
-                                    },
-                                    trailingIcon = if (selected) {
-                                        { Icon(Icons.Rounded.Check, null, tint = tokens.accent, modifier = Modifier.size(18.dp)) }
-                                    } else null,
-                                    onClick = {
-                                        showStatusMenu = false
-                                        onSetSocialStatus(st)
-                                    }
+                                ContextMenuAction(
+                                    label = if (selected) "${st.label} (Active)" else st.label,
+                                    icon = if (selected) Icons.Rounded.Check else Icons.Rounded.Person,
+                                    onClick = { onSetSocialStatus(st) }
                                 )
                             }
-                        }
+                        )
                     }
 
                     Spacer(modifier = Modifier.width(18.dp))
@@ -2587,6 +2648,7 @@ private fun IconValueRow(
     icon: ImageVector,
     title: String,
     value: String,
+    enabled: Boolean = true,
     onClick: () -> Unit
 ) {
     val tokens = NivakThemeTokens.colors
@@ -2599,8 +2661,8 @@ private fun IconValueRow(
             .clip(shape)
             .background(tokens.surfaceElevated)
             .border(0.75.dp, tokens.glassBorder, shape)
-            .pressableScale(pressedScale = 0.98f)
-            .clickable(onClick = onClick)
+            .graphicsLayer { alpha = if (enabled) 1f else 0.48f }
+            .then(if (enabled) Modifier.pressableScale(pressedScale = 0.98f).clickable(onClick = onClick) else Modifier)
             .padding(horizontal = 14.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -2619,6 +2681,7 @@ private fun IconToggleRow(
     title: String,
     subtitle: String? = null,
     checked: Boolean,
+    enabled: Boolean = true,
     onCheckedChange: (Boolean) -> Unit
 ) {
     val tokens = NivakThemeTokens.colors
@@ -2631,7 +2694,8 @@ private fun IconToggleRow(
             .clip(shape)
             .background(tokens.surfaceElevated)
             .border(0.75.dp, tokens.glassBorder, shape)
-            .clickable { onCheckedChange(!checked) }
+            .graphicsLayer { alpha = if (enabled) 1f else 0.48f }
+            .then(if (enabled) Modifier.clickable { onCheckedChange(!checked) } else Modifier)
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -2644,7 +2708,10 @@ private fun IconToggleRow(
             }
         }
         Spacer(modifier = Modifier.width(10.dp))
-        NivakSwitch(checked = checked, onCheckedChange = onCheckedChange)
+        NivakSwitch(
+            checked = checked,
+            onCheckedChange = { if (enabled) onCheckedChange(it) }
+        )
     }
 }
 
@@ -3851,10 +3918,13 @@ private fun AboutNivakSubPage(
                     modifier = Modifier.size(24.dp)
                 )
             }
+            var moreAnchorBounds by remember { mutableStateOf<Rect?>(null) }
             Box {
                 IconButton(
                     onClick = { showMoreMenu = true },
-                    modifier = Modifier.size(40.dp)
+                    modifier = Modifier
+                        .size(40.dp)
+                        .onGloballyPositioned { moreAnchorBounds = it.boundsInRoot() }
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.MoreVert,
@@ -3863,28 +3933,22 @@ private fun AboutNivakSubPage(
                         modifier = Modifier.size(24.dp)
                     )
                 }
-                DropdownMenu(
+                NivakContextMenu(
                     expanded = showMoreMenu,
-                    onDismissRequest = { showMoreMenu = false },
-                    containerColor = tokens.surfaceElevated
-                ) {
-                    DropdownMenuItem(
-                        text = { Text("Download app logs", color = tokens.textPrimary) },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Rounded.Download,
-                                contentDescription = null,
-                                tint = tokens.textPrimary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        },
-                        onClick = {
-                            showMoreMenu = false
-                            val result = com.nivak.player.util.AppLogger.exportToDownloads(context)
-                            onShowMessage(result.message)
-                        }
+                    onDismiss = { showMoreMenu = false },
+                    title = "Options",
+                    anchorBoundsInRoot = moreAnchorBounds,
+                    actions = listOf(
+                        ContextMenuAction(
+                            label = "Download app logs",
+                            icon = Icons.Rounded.Download,
+                            onClick = {
+                                val result = com.nivak.player.util.AppLogger.exportToDownloads(context)
+                                onShowMessage(result.message)
+                            }
+                        )
                     )
-                }
+                )
             }
         }
 
@@ -4178,21 +4242,25 @@ private fun DeviceLoadHudCard(
     var score = 0f
     if (blurEnabled) {
         val ratio = ((blurRadiusDp - 6f) / 34f).coerceIn(0f, 1f)
-        score += 20f + ratio * 20f
+        score += 12f + ratio * 16f
     }
     val bgScore = when (bgStyle) {
-        HomeBackgroundStyle.OFF, HomeBackgroundStyle.TONAL, HomeBackgroundStyle.DOT_GRID -> 0f
-        HomeBackgroundStyle.CIRCLES, HomeBackgroundStyle.RINGS, HomeBackgroundStyle.GRID,
-        HomeBackgroundStyle.AURORA_FIELD, HomeBackgroundStyle.PIXEL_SNOW, HomeBackgroundStyle.SIGNAL_FLOW -> 15f
-        HomeBackgroundStyle.MESH, HomeBackgroundStyle.PARTICLES, HomeBackgroundStyle.SNOW,
-        HomeBackgroundStyle.SPACE, HomeBackgroundStyle.AURORA_SNOW -> 25f
-        HomeBackgroundStyle.LAVA -> 35f
+        HomeBackgroundStyle.OFF, HomeBackgroundStyle.TONAL -> 0f
+        HomeBackgroundStyle.DOT_GRID -> 4f
+        HomeBackgroundStyle.CIRCLES, HomeBackgroundStyle.RINGS,
+        HomeBackgroundStyle.GRID, HomeBackgroundStyle.SIGNAL_FLOW -> 8f
+        HomeBackgroundStyle.AURORA_FIELD, HomeBackgroundStyle.PIXEL_SNOW,
+        HomeBackgroundStyle.PARTICLES, HomeBackgroundStyle.SNOW, HomeBackgroundStyle.SPACE -> 12f
+        HomeBackgroundStyle.MESH, HomeBackgroundStyle.AURORA_SNOW -> 15f
+        HomeBackgroundStyle.LAVA -> 20f
     }
     if (bgScore > 0f) {
-        score += bgScore + if (parallaxEnabled) 15f else 0f
+        score += bgScore + if (parallaxEnabled) 6f else 0f
     }
-    if (forceMaxRefreshRate) score += 15f
-    if (reducedEffects) score = (score - 15f).coerceAtLeast(0f)
+    if (forceMaxRefreshRate) score += 14f
+    if (reducedEffects) score = (score - 12f).coerceAtLeast(0f)
+
+    val isAnimatedBg = bgStyle != HomeBackgroundStyle.OFF && bgStyle != HomeBackgroundStyle.TONAL
 
     val rawFraction = (score / 100f).coerceIn(0f, 1f)
     val animatedFraction by animateFloatAsState(
@@ -4249,7 +4317,11 @@ private fun DeviceLoadHudCard(
                     .clip(RoundedCornerShape(4.dp))
             )
             Text(
-                text = "Render load: $pct% • ${tier.label}",
+                text = if (isAnimatedBg) {
+                    "Render load: $pct% • ${tier.label} • 36 fps capped"
+                } else {
+                    "Render load: $pct% • ${tier.label}"
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = tokens.textSecondary
             )

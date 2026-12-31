@@ -4,6 +4,7 @@ import android.content.Context
 import com.nivak.player.data.ytmusic.YtMusicItem
 import com.nivak.player.data.ytmusic.YtMusicItemKind
 import com.nivak.player.domain.model.ArtistGrouping
+import com.nivak.player.domain.model.Song
 import com.nivak.player.domain.search.FuzzySearchEngine
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
@@ -35,6 +36,33 @@ data class SpotifySavedPlaylistRecord(
     val createdAtMs: Long = System.currentTimeMillis()
 )
 
+data class RecentPlayedSongRecord(
+    val song: Song,
+    val lastPlayedAtMs: Long = 0L
+)
+
+data class RecentPlayedCollectionRecord(
+    val key: String,
+    val title: String,
+    val subtitle: String = "",
+    val artworkUrl: String? = null,
+    val isAlbum: Boolean = false,
+    val browseId: String? = null,
+    val localPlaylistId: Long? = null,
+    val albumKey: String? = null,
+    val isOnline: Boolean = true,
+    val lastPlayedAtMs: Long = 0L
+)
+
+data class RecentPlayedArtistRecord(
+    val key: String,
+    val name: String,
+    val artworkUrl: String? = null,
+    val browseId: String? = null,
+    val isOnline: Boolean = false,
+    val lastPlayedAtMs: Long = 0L
+)
+
 data class OnlineLibrarySnapshot(
     val onlineLikedSongs: List<YtMusicItem> = emptyList(),
     val spotifyLikedSongs: List<YtMusicItem> = emptyList(),
@@ -44,6 +72,10 @@ data class OnlineLibrarySnapshot(
     val spotifyPlaylists: List<SpotifySavedPlaylistRecord> = emptyList(),
     val playlistStats: Map<String, LibraryPlayStat> = emptyMap(),
     val artistStats: Map<String, LibraryPlayStat> = emptyMap(),
+    val recentPlayedSongs: List<RecentPlayedSongRecord> = emptyList(),
+    val recentPlayedPlaylists: List<RecentPlayedCollectionRecord> = emptyList(),
+    val recentPlayedAlbums: List<RecentPlayedCollectionRecord> = emptyList(),
+    val recentPlayedArtists: List<RecentPlayedArtistRecord> = emptyList(),
     val hiddenOnlineAlbumKeys: Set<String> = emptySet(),
     val hiddenOnlineArtistKeys: Set<String> = emptySet(),
     val preferredModeName: String = "ONLINE"
@@ -81,6 +113,22 @@ class OnlineLibraryStore @Inject constructor(
                         spotifyPlaylists = (current.spotifyPlaylists + loaded.spotifyPlaylists).distinctBy { it.id },
                         playlistStats = loaded.playlistStats + current.playlistStats,
                         artistStats = loaded.artistStats + current.artistStats,
+                        recentPlayedSongs = (current.recentPlayedSongs + loaded.recentPlayedSongs)
+                            .distinctBy { trackDedupeKey(it.song.title, it.song.artist).ifBlank { it.song.id.toString() } }
+                            .sortedByDescending { it.lastPlayedAtMs }
+                            .take(40),
+                        recentPlayedPlaylists = (current.recentPlayedPlaylists + loaded.recentPlayedPlaylists)
+                            .distinctBy { it.key.lowercase() }
+                            .sortedByDescending { it.lastPlayedAtMs }
+                            .take(25),
+                        recentPlayedAlbums = (current.recentPlayedAlbums + loaded.recentPlayedAlbums)
+                            .distinctBy { it.key.lowercase() }
+                            .sortedByDescending { it.lastPlayedAtMs }
+                            .take(25),
+                        recentPlayedArtists = (current.recentPlayedArtists + loaded.recentPlayedArtists)
+                            .distinctBy { it.key.lowercase() }
+                            .sortedByDescending { it.lastPlayedAtMs }
+                            .take(25),
                         hiddenOnlineAlbumKeys = current.hiddenOnlineAlbumKeys + loaded.hiddenOnlineAlbumKeys,
                         hiddenOnlineArtistKeys = current.hiddenOnlineArtistKeys + loaded.hiddenOnlineArtistKeys,
                         preferredModeName = current.preferredModeName.ifBlank { loaded.preferredModeName }
@@ -138,19 +186,160 @@ class OnlineLibraryStore @Inject constructor(
         }
     }
 
-    fun recordArtistPlay(artistName: String) {
-        val key = ArtistGrouping.normalizeKey(ArtistGrouping.stripFeaturedCredits(artistName))
+    fun recordArtistPlay(
+        artistName: String,
+        artworkUrl: String? = null,
+        browseId: String? = null,
+        isOnline: Boolean = false
+    ) {
+        val cleanName = ArtistGrouping.stripFeaturedCredits(artistName).trim().ifBlank { artistName.trim() }
+        val key = ArtistGrouping.normalizeKey(cleanName)
         if (key.isBlank() || key == "unknown artist") return
         val now = System.currentTimeMillis()
         updateAndPersist { cur ->
             val prev = cur.artistStats[key] ?: LibraryPlayStat()
+            val existingArtist = cur.recentPlayedArtists.firstOrNull { it.key == key }
+            val nextRecord = RecentPlayedArtistRecord(
+                key = key,
+                name = cleanName,
+                artworkUrl = artworkUrl?.takeIf { it.isNotBlank() } ?: existingArtist?.artworkUrl,
+                browseId = browseId?.takeIf { it.isNotBlank() } ?: existingArtist?.browseId,
+                isOnline = isOnline || (existingArtist?.isOnline == true),
+                lastPlayedAtMs = now
+            )
+            val nextRecentArtists = (listOf(nextRecord) + cur.recentPlayedArtists.filterNot { it.key == key }).take(25)
             cur.copy(
                 artistStats = cur.artistStats + (
                     key to LibraryPlayStat(
                         playCount = prev.playCount + 1,
                         lastPlayedAtMs = now
                     )
+                ),
+                recentPlayedArtists = nextRecentArtists
+            )
+        }
+    }
+
+    fun recordSongPlay(song: Song) {
+        if (song.title.isBlank()) return
+        val now = System.currentTimeMillis()
+        val dedupe = trackDedupeKey(song.title, song.artist).ifBlank { song.id.toString() }
+        val updatedSong = song.copy(lastPlayedAt = now)
+        updateAndPersist { cur ->
+            val filteredSongs = cur.recentPlayedSongs.filterNot {
+                it.song.id == song.id ||
+                    trackDedupeKey(it.song.title, it.song.artist) == dedupe
+            }
+            val nextSongs = (listOf(RecentPlayedSongRecord(updatedSong, now)) + filteredSongs).take(40)
+
+            val rawAlbum = song.album.trim()
+            val shouldRecordAlbum = rawAlbum.isNotBlank() &&
+                !rawAlbum.equals("YouTube Music", ignoreCase = true) &&
+                !rawAlbum.equals("Unknown Album", ignoreCase = true) &&
+                !rawAlbum.equals("Telegram", ignoreCase = true)
+            val nextAlbums = if (shouldRecordAlbum) {
+                val albArtist = song.albumArtist.ifBlank { song.artist }.trim()
+                val albKey = if (song.id > 0L) {
+                    "local_alb:${FuzzySearchEngine.normalize(rawAlbum)}::${FuzzySearchEngine.normalize(albArtist)}"
+                } else {
+                    "online_alb:${FuzzySearchEngine.normalize(rawAlbum)}::${FuzzySearchEngine.normalize(albArtist)}"
+                }
+                val existingAlb = cur.recentPlayedAlbums.firstOrNull { it.key == albKey }
+                val rec = RecentPlayedCollectionRecord(
+                    key = albKey,
+                    title = rawAlbum,
+                    subtitle = albArtist.ifBlank { "Album" },
+                    artworkUrl = song.artworkUri?.takeIf { it.isNotBlank() } ?: existingAlb?.artworkUrl,
+                    isAlbum = true,
+                    browseId = existingAlb?.browseId,
+                    localPlaylistId = null,
+                    albumKey = if (song.id > 0L) "${song.album}||${song.albumArtist}" else existingAlb?.albumKey,
+                    isOnline = song.id < 0L || (existingAlb?.isOnline == true && existingAlb.browseId != null),
+                    lastPlayedAtMs = now
                 )
+                (listOf(rec) + cur.recentPlayedAlbums.filterNot { it.key == albKey }).take(25)
+            } else {
+                cur.recentPlayedAlbums
+            }
+
+            cur.copy(
+                recentPlayedSongs = nextSongs,
+                recentPlayedAlbums = nextAlbums
+            )
+        }
+        if (song.artist.isNotBlank()) {
+            recordArtistPlay(
+                artistName = song.artist,
+                artworkUrl = song.artworkUri,
+                isOnline = song.id < 0L
+            )
+        }
+    }
+
+    fun recordPlaylistOpenOrPlay(
+        key: String,
+        title: String,
+        subtitle: String = "",
+        artworkUrl: String? = null,
+        browseId: String? = null,
+        localPlaylistId: Long? = null,
+        isOnline: Boolean = true
+    ) {
+        if (key.isBlank() || title.isBlank()) return
+        val now = System.currentTimeMillis()
+        updateAndPersist { cur ->
+            val prevStat = cur.playlistStats[key] ?: LibraryPlayStat()
+            val existing = cur.recentPlayedPlaylists.firstOrNull { it.key.equals(key, ignoreCase = true) }
+            val rec = RecentPlayedCollectionRecord(
+                key = key,
+                title = title.trim(),
+                subtitle = subtitle.trim().ifBlank { existing?.subtitle.orEmpty() },
+                artworkUrl = artworkUrl?.takeIf { it.isNotBlank() } ?: existing?.artworkUrl,
+                isAlbum = false,
+                browseId = browseId?.takeIf { it.isNotBlank() } ?: existing?.browseId,
+                localPlaylistId = localPlaylistId ?: existing?.localPlaylistId,
+                albumKey = null,
+                isOnline = isOnline,
+                lastPlayedAtMs = now
+            )
+            cur.copy(
+                playlistStats = cur.playlistStats + (key to LibraryPlayStat(prevStat.playCount + 1, now)),
+                recentPlayedPlaylists = (listOf(rec) + cur.recentPlayedPlaylists.filterNot {
+                    it.key.equals(key, ignoreCase = true)
+                }).take(25)
+            )
+        }
+    }
+
+    fun recordAlbumOpenOrPlay(
+        key: String,
+        title: String,
+        artist: String = "",
+        artworkUrl: String? = null,
+        browseId: String? = null,
+        albumKey: String? = null,
+        isOnline: Boolean = true
+    ) {
+        if (key.isBlank() || title.isBlank()) return
+        val now = System.currentTimeMillis()
+        updateAndPersist { cur ->
+            val existing = cur.recentPlayedAlbums.firstOrNull { it.key.equals(key, ignoreCase = true) }
+            val rec = RecentPlayedCollectionRecord(
+                key = key,
+                title = title.trim(),
+                subtitle = artist.trim().ifBlank { existing?.subtitle.orEmpty().ifBlank { "Album" } },
+                artworkUrl = artworkUrl?.takeIf { it.isNotBlank() } ?: existing?.artworkUrl,
+                isAlbum = true,
+                browseId = browseId?.takeIf { it.isNotBlank() } ?: existing?.browseId,
+                localPlaylistId = null,
+                albumKey = albumKey?.takeIf { it.isNotBlank() } ?: existing?.albumKey,
+                isOnline = isOnline,
+                lastPlayedAtMs = now
+            )
+            cur.copy(
+                recentPlayedAlbums = (listOf(rec) + cur.recentPlayedAlbums.filterNot {
+                    it.key.equals(key, ignoreCase = true)
+                }).take(25)
             )
         }
     }
@@ -414,6 +603,10 @@ class OnlineLibraryStore @Inject constructor(
                 spotifyPlaylists = spList,
                 playlistStats = parseStats(root.optJSONObject("playlistStats")),
                 artistStats = parseStats(root.optJSONObject("artistStats")),
+                recentPlayedSongs = parseRecentSongs(root.optJSONArray("recentPlayedSongs")),
+                recentPlayedPlaylists = parseRecentCollections(root.optJSONArray("recentPlayedPlaylists")),
+                recentPlayedAlbums = parseRecentCollections(root.optJSONArray("recentPlayedAlbums")),
+                recentPlayedArtists = parseRecentArtists(root.optJSONArray("recentPlayedArtists")),
                 hiddenOnlineAlbumKeys = parseStringSet(root.optJSONArray("hiddenOnlineAlbumKeys")),
                 hiddenOnlineArtistKeys = parseStringSet(root.optJSONArray("hiddenOnlineArtistKeys")),
                 preferredModeName = root.optString("preferredModeName", "ONLINE").ifBlank { "ONLINE" }
@@ -445,6 +638,10 @@ class OnlineLibraryStore @Inject constructor(
                 })
                 .put("playlistStats", statsToJson(snap.playlistStats))
                 .put("artistStats", statsToJson(snap.artistStats))
+                .put("recentPlayedSongs", recentSongsToJson(snap.recentPlayedSongs))
+                .put("recentPlayedPlaylists", recentCollectionsToJson(snap.recentPlayedPlaylists))
+                .put("recentPlayedAlbums", recentCollectionsToJson(snap.recentPlayedAlbums))
+                .put("recentPlayedArtists", recentArtistsToJson(snap.recentPlayedArtists))
                 .put("hiddenOnlineAlbumKeys", JSONArray(snap.hiddenOnlineAlbumKeys.toList()))
                 .put("hiddenOnlineArtistKeys", JSONArray(snap.hiddenOnlineArtistKeys.toList()))
                 .put("preferredModeName", snap.preferredModeName)
@@ -529,6 +726,160 @@ class OnlineLibraryStore @Inject constructor(
             if (v.isNotBlank()) out.add(v)
         }
         return out
+    }
+
+    private fun recentSongsToJson(records: List<RecentPlayedSongRecord>): JSONArray = JSONArray().apply {
+        records.forEach { rec ->
+            val s = rec.song
+            put(
+                JSONObject()
+                    .put("id", s.id)
+                    .put("title", s.title)
+                    .put("artist", s.artist)
+                    .put("album", s.album)
+                    .put("albumArtist", s.albumArtist)
+                    .put("albumId", s.albumId)
+                    .put("genre", s.genre)
+                    .put("year", s.year)
+                    .put("trackNumber", s.trackNumber)
+                    .put("durationMs", s.durationMs)
+                    .put("contentUri", s.contentUri)
+                    .put("artworkUri", s.artworkUri ?: "")
+                    .put("filePath", s.filePath)
+                    .put("folderPath", s.folderPath)
+                    .put("folderName", s.folderName)
+                    .put("fileSizeBytes", s.fileSizeBytes)
+                    .put("dateAddedSec", s.dateAddedSec)
+                    .put("isLossless", s.isLossless)
+                    .put("codec", s.codec)
+                    .put("bitrateKbps", s.bitrateKbps)
+                    .put("sampleRateHz", s.sampleRateHz)
+                    .put("bitDepth", s.bitDepth)
+                    .put("lastPlayedAtMs", rec.lastPlayedAtMs)
+            )
+        }
+    }
+
+    private fun parseRecentSongs(arr: JSONArray?): List<RecentPlayedSongRecord> {
+        if (arr == null) return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val title = o.optString("title")
+                val uri = o.optString("contentUri")
+                if (title.isBlank() || uri.isBlank()) continue
+                val playedAt = o.optLong("lastPlayedAtMs", 0L)
+                val id = o.optLong("id", 0L)
+                val filePath = o.optString("filePath", uri)
+                val song = Song(
+                    id = id,
+                    title = title,
+                    artist = o.optString("artist", "Unknown Artist"),
+                    album = o.optString("album", ""),
+                    albumArtist = o.optString("albumArtist", ""),
+                    albumId = o.optLong("albumId", 0L),
+                    genre = o.optString("genre", ""),
+                    year = o.optInt("year", 0),
+                    trackNumber = o.optInt("trackNumber", 0),
+                    durationMs = o.optLong("durationMs", 0L),
+                    contentUri = uri,
+                    artworkUri = o.optString("artworkUri").takeIf { it.isNotBlank() },
+                    filePath = filePath,
+                    folderPath = o.optString("folderPath", filePath),
+                    folderName = o.optString("folderName", if (id < 0L) "Online" else "Local"),
+                    fileSizeBytes = o.optLong("fileSizeBytes", 0L),
+                    dateAddedSec = o.optLong("dateAddedSec", playedAt / 1000L),
+                    codec = o.optString("codec", ""),
+                    bitrateKbps = o.optInt("bitrateKbps", 0),
+                    sampleRateHz = o.optInt("sampleRateHz", 0),
+                    bitDepth = o.optInt("bitDepth", 16),
+                    isLossless = o.optBoolean("isLossless", false),
+                    lastPlayedAt = playedAt
+                )
+                add(RecentPlayedSongRecord(song = song, lastPlayedAtMs = playedAt))
+            }
+        }
+    }
+
+    private fun recentCollectionsToJson(records: List<RecentPlayedCollectionRecord>): JSONArray = JSONArray().apply {
+        records.forEach { rec ->
+            put(
+                JSONObject()
+                    .put("key", rec.key)
+                    .put("title", rec.title)
+                    .put("subtitle", rec.subtitle)
+                    .put("artworkUrl", rec.artworkUrl ?: "")
+                    .put("isAlbum", rec.isAlbum)
+                    .put("browseId", rec.browseId ?: "")
+                    .put("localPlaylistId", rec.localPlaylistId ?: -1L)
+                    .put("albumKey", rec.albumKey ?: "")
+                    .put("isOnline", rec.isOnline)
+                    .put("lastPlayedAtMs", rec.lastPlayedAtMs)
+            )
+        }
+    }
+
+    private fun parseRecentCollections(arr: JSONArray?): List<RecentPlayedCollectionRecord> {
+        if (arr == null) return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val key = o.optString("key")
+                val title = o.optString("title")
+                if (key.isBlank() || title.isBlank()) continue
+                val localPlId = o.optLong("localPlaylistId", -1L).takeIf { it > 0L }
+                add(
+                    RecentPlayedCollectionRecord(
+                        key = key,
+                        title = title,
+                        subtitle = o.optString("subtitle", ""),
+                        artworkUrl = o.optString("artworkUrl").takeIf { it.isNotBlank() },
+                        isAlbum = o.optBoolean("isAlbum", false),
+                        browseId = o.optString("browseId").takeIf { it.isNotBlank() },
+                        localPlaylistId = localPlId,
+                        albumKey = o.optString("albumKey").takeIf { it.isNotBlank() },
+                        isOnline = o.optBoolean("isOnline", true),
+                        lastPlayedAtMs = o.optLong("lastPlayedAtMs", 0L)
+                    )
+                )
+            }
+        }
+    }
+
+    private fun recentArtistsToJson(records: List<RecentPlayedArtistRecord>): JSONArray = JSONArray().apply {
+        records.forEach { rec ->
+            put(
+                JSONObject()
+                    .put("key", rec.key)
+                    .put("name", rec.name)
+                    .put("artworkUrl", rec.artworkUrl ?: "")
+                    .put("browseId", rec.browseId ?: "")
+                    .put("isOnline", rec.isOnline)
+                    .put("lastPlayedAtMs", rec.lastPlayedAtMs)
+            )
+        }
+    }
+
+    private fun parseRecentArtists(arr: JSONArray?): List<RecentPlayedArtistRecord> {
+        if (arr == null) return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val key = o.optString("key")
+                val name = o.optString("name")
+                if (key.isBlank() || name.isBlank()) continue
+                add(
+                    RecentPlayedArtistRecord(
+                        key = key,
+                        name = name,
+                        artworkUrl = o.optString("artworkUrl").takeIf { it.isNotBlank() },
+                        browseId = o.optString("browseId").takeIf { it.isNotBlank() },
+                        isOnline = o.optBoolean("isOnline", false),
+                        lastPlayedAtMs = o.optLong("lastPlayedAtMs", 0L)
+                    )
+                )
+            }
+        }
     }
 
     companion object {

@@ -99,6 +99,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -134,11 +135,17 @@ val LocalStableStatusBarTopDp = compositionLocalOf { 0.dp }
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun rememberStableStatusBarTopDp(): Dp {
+    val context = LocalContext.current
+    val density = LocalDensity.current
     val visibleTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val ignoringTop = WindowInsets.statusBarsIgnoringVisibility.asPaddingValues().calculateTopPadding()
     val localCaptured = LocalStableStatusBarTopDp.current
+    val dimenFloor = remember(context, density) {
+        val resId = context.resources.getIdentifier("status_bar_height", "dimen", "android")
+        if (resId > 0) with(density) { context.resources.getDimensionPixelSize(resId).toDp() } else 0.dp
+    }
     var highestObserved by remember { mutableStateOf(0.dp) }
-    val liveBest = maxOf(visibleTop, ignoringTop, localCaptured)
+    val liveBest = maxOf(visibleTop, ignoringTop, localCaptured, dimenFloor)
     if (liveBest > highestObserved) {
         highestObserved = liveBest
     }

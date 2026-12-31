@@ -489,6 +489,8 @@ fun AddonsSettingsScreen(
                         .padding(horizontal = 2.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    var dragTolerance by remember { mutableStateOf<Float?>(null) }
+                    val displayTolerance = (dragTolerance?.toInt() ?: trackLengthToleranceSec).coerceIn(1, 20)
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(
                             Icons.Rounded.Tune,
@@ -511,15 +513,19 @@ fun AddonsSettingsScreen(
                             )
                         }
                         Text(
-                            text = "${trackLengthToleranceSec} s",
+                            text = "$displayTolerance s",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold,
                             color = tokens.textPrimary
                         )
                     }
                     Slider(
-                        value = trackLengthToleranceSec.toFloat(),
-                        onValueChange = { onChangeTrackLengthTolerance(it.toInt().coerceIn(1, 20)) },
+                        value = (dragTolerance ?: trackLengthToleranceSec.toFloat()).coerceIn(1f, 20f),
+                        onValueChange = { next ->
+                            dragTolerance = next
+                            onChangeTrackLengthTolerance(next.toInt().coerceIn(1, 20))
+                        },
+                        onValueChangeFinished = { dragTolerance = null },
                         valueRange = 1f..20f,
                         steps = 18,
                         colors = SliderDefaults.colors(

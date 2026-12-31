@@ -261,7 +261,7 @@ fun LibraryScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(tokens.background)
+            .background(if (com.nivak.player.ui.theme.LocalHasGlobalAmbientBg.current) Color.Transparent else tokens.background)
     ) {
         AnimatedContent(
             targetState = detailSection,
@@ -900,59 +900,102 @@ private fun OnlineLocalModeSwitch(
     modifier: Modifier = Modifier
 ) {
     val tokens = NivakThemeTokens.colors
-    val containerBg = if (tokens.isDark) Color(0xFF16161C) else tokens.surfaceElevated
-    val activePillBg = if (tokens.isDark) Color(0xFF333452) else tokens.accentSoft
+    val haptics = rememberNivakHaptics()
+    val scheme = MaterialTheme.colorScheme
 
     Row(
-        modifier = modifier
-            .clip(RoundedCornerShape(999.dp))
-            .background(containerBg)
-            .border(0.75.dp, tokens.divider, RoundedCornerShape(999.dp))
-            .padding(4.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         LibraryMode.entries.forEach { mode ->
             val selected = selectedMode == mode
-            val bg by animateColorAsState(
-                targetValue = if (selected) activePillBg else Color.Transparent,
-                animationSpec = tween(200),
-                label = "lib_mode_bg"
+            val cardShape = RoundedCornerShape(22.dp)
+            val cardBg by animateColorAsState(
+                targetValue = if (selected) tokens.selectedRowBg else tokens.surfaceElevated,
+                animationSpec = tween(220),
+                label = "lib_card_bg_${mode.name}"
             )
-            val fg by animateColorAsState(
-                targetValue = if (selected) {
-                    if (tokens.isDark) Color.White else tokens.accent
-                } else {
-                    tokens.textMuted
-                },
-                animationSpec = tween(200),
-                label = "lib_mode_fg"
+            val iconBg by animateColorAsState(
+                targetValue = if (selected) tokens.accent else tokens.surfaceHighest,
+                animationSpec = tween(220),
+                label = "lib_card_iconbg_${mode.name}"
             )
-            Row(
+            val iconTint by animateColorAsState(
+                targetValue = if (selected) tokens.onAccent else tokens.textSecondary,
+                animationSpec = tween(220),
+                label = "lib_card_icontint_${mode.name}"
+            )
+            val titleColor by animateColorAsState(
+                targetValue = if (selected) tokens.textPrimary else tokens.textSecondary,
+                animationSpec = tween(220),
+                label = "lib_card_title_${mode.name}"
+            )
+            val subText = if (mode == LibraryMode.ONLINE) "YT Music & likes" else "Offline & downloads"
+
+            Column(
                 modifier = Modifier
                     .weight(1f)
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(bg)
+                    .clip(cardShape)
+                    .background(cardBg)
+                    .border(
+                        width = if (selected) 1.35.dp else 0.85.dp,
+                        color = if (selected) tokens.accent else tokens.glassBorder,
+                        shape = cardShape
+                    )
                     .pressableScale(pressedScale = 0.96f)
-                    .clickable { onSelectMode(mode) }
-                    .padding(vertical = 10.dp),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically
+                    .clickable {
+                        haptics.tick()
+                        onSelectMode(mode)
+                    }
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Icon(
-                    imageVector = if (mode == LibraryMode.ONLINE) Icons.Rounded.LibraryMusic else Icons.Rounded.Download,
-                    contentDescription = null,
-                    tint = fg,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = mode.label,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                    color = fg,
-                    maxLines = 1
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(iconBg),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (mode == LibraryMode.ONLINE) Icons.Rounded.LibraryMusic else Icons.Rounded.Download,
+                            contentDescription = null,
+                            tint = iconTint,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    if (selected) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(scheme.primary)
+                        )
+                    }
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                    Text(
+                        text = mode.label,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                        color = titleColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = subText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = tokens.textMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
     }
@@ -1787,7 +1830,7 @@ private fun DetailEntityListRow(
             Modifier
                 .size(56.dp)
                 .sharedElement(
-                    state = rememberSharedContentState(key = "lib_art_$stableKey"),
+                    sharedContentState = rememberSharedContentState(key = "lib_art_$stableKey"),
                     animatedVisibilityScope = animatedScope,
                     boundsTransform = DetailFlowBoundsTransform
                 )
@@ -1920,7 +1963,7 @@ private fun DetailEntityGridCard(
                 .fillMaxSize()
                 .border(0.75.dp, tokens.glassBorder, imageShape)
                 .sharedElement(
-                    state = rememberSharedContentState(key = "lib_art_$stableKey"),
+                    sharedContentState = rememberSharedContentState(key = "lib_art_$stableKey"),
                     animatedVisibilityScope = animatedScope,
                     boundsTransform = DetailFlowBoundsTransform
                 )

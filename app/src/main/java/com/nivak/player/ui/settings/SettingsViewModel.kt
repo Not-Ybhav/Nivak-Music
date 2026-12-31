@@ -39,6 +39,7 @@ import com.nivak.player.domain.model.AutoMixStyle
 import com.nivak.player.domain.model.ColorProfile
 import com.nivak.player.domain.model.CrossmixLength
 import com.nivak.player.domain.model.CrossmixStyle
+import com.nivak.player.domain.model.CrossmixTempoMatch
 import com.nivak.player.domain.model.DownloadQualityOption
 import com.nivak.player.domain.model.EqualizerInfo
 import com.nivak.player.domain.model.FolderItem
@@ -61,6 +62,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -164,8 +166,51 @@ class SettingsViewModel @Inject constructor(
     private val _telegramUiState = MutableStateFlow(TelegramStreamUiState())
     val telegramUiState: StateFlow<TelegramStreamUiState> = _telegramUiState.asStateFlow()
 
-    val settings: StateFlow<AppSettings> = settingsDataStore.settings
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppSettings())
+    private data class LiveSliderOverrides(
+        val homeBackgroundBrightness: Float? = null,
+        val customBackgroundBlurLevel: Float? = null,
+        val blurRadiusDp: Float? = null,
+        val crossfadeSeconds: Int? = null,
+        val bassBoostStrength: Int? = null,
+        val virtualizerStrength: Int? = null,
+        val scrobbleMinDurationSec: Int? = null,
+        val scrobbleDelayPercent: Float? = null,
+        val scrobbleDelaySeconds: Int? = null
+    )
+
+    private val _liveSliderOverrides = MutableStateFlow(LiveSliderOverrides())
+    private val sliderPersistJobs = HashMap<String, Job>()
+
+    private fun scheduleSliderPersist(
+        key: String,
+        delayMs: Long = 140L,
+        clearOverride: (LiveSliderOverrides) -> LiveSliderOverrides,
+        persist: suspend () -> Unit
+    ) {
+        sliderPersistJobs[key]?.cancel()
+        sliderPersistJobs[key] = viewModelScope.launch {
+            kotlinx.coroutines.delay(delayMs)
+            persist()
+            _liveSliderOverrides.value = clearOverride(_liveSliderOverrides.value)
+        }
+    }
+
+    val settings: StateFlow<AppSettings> = combine(
+        settingsDataStore.settings,
+        _liveSliderOverrides
+    ) { base, ov ->
+        base.copy(
+            homeBackgroundBrightness = ov.homeBackgroundBrightness ?: base.homeBackgroundBrightness,
+            customBackgroundBlurLevel = ov.customBackgroundBlurLevel ?: base.customBackgroundBlurLevel,
+            blurRadiusDp = ov.blurRadiusDp ?: base.blurRadiusDp,
+            crossfadeSeconds = ov.crossfadeSeconds ?: base.crossfadeSeconds,
+            bassBoostStrength = ov.bassBoostStrength ?: base.bassBoostStrength,
+            virtualizerStrength = ov.virtualizerStrength ?: base.virtualizerStrength,
+            scrobbleMinDurationSec = ov.scrobbleMinDurationSec ?: base.scrobbleMinDurationSec,
+            scrobbleDelayPercent = ov.scrobbleDelayPercent ?: base.scrobbleDelayPercent,
+            scrobbleDelaySeconds = ov.scrobbleDelaySeconds ?: base.scrobbleDelaySeconds
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppSettings())
 
     private val _discoveredFolders = MutableStateFlow<List<FolderItem>>(emptyList())
 
@@ -286,7 +331,14 @@ class SettingsViewModel @Inject constructor(
     }
 
     fun setHomeBackgroundBrightness(value: Float) {
-        viewModelScope.launch { settingsDataStore.setHomeBackgroundBrightness(value) }
+        val clamped = value.coerceIn(0.15f, 1.0f)
+        _liveSliderOverrides.value = _liveSliderOverrides.value.copy(homeBackgroundBrightness = clamped)
+        scheduleSliderPersist(
+            key = "home_bg_brightness",
+            clearOverride = { it.copy(homeBackgroundBrightness = null) }
+        ) {
+            settingsDataStore.setHomeBackgroundBrightness(clamped)
+        }
     }
 
     fun setRandomBackgroundOnStartup(enabled: Boolean) {
@@ -297,12 +349,69 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch { settingsDataStore.setHomeBackgroundParallaxEnabled(enabled) }
     }
 
+    fun pickAndPersistCustomBackground(uri: android.net.Uri) {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val savedPath = runCatching {
+                val bgDir = java.io.File(appContext.filesDir, "custom_bg").apply { mkdirs() }
+                bgDir.listFiles()?.forEach { old -> runCatching { old.delete() } }
+                val raw = appContext.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@runCatching null
+                val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                android.graphics.BitmapFactory.decodeByteArray(raw, 0, raw.size, bounds)
+                var sample = 1
+                val maxSrc = maxOf(bounds.outWidth, bounds.outHeight)
+                while (maxSrc / sample > 2200) sample *= 2
+                val bmpOpts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
+                val decoded = android.graphics.BitmapFactory.decodeByteArray(raw, 0, raw.size, bmpOpts) ?: return@runCatching null
+                val outFile = java.io.File(bgDir, "bg_${System.currentTimeMillis()}.jpg")
+                java.io.FileOutputStream(outFile).use { out ->
+                    decoded.compress(android.graphics.Bitmap.CompressFormat.JPEG, 92, out)
+                }
+                decoded.recycle()
+                android.net.Uri.fromFile(outFile).toString()
+            }.getOrNull()
+            if (!savedPath.isNullOrBlank()) {
+                settingsDataStore.setCustomBackgroundImageUri(savedPath)
+            }
+        }
+    }
+
+    fun clearCustomBackgroundImage() {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                java.io.File(appContext.filesDir, "custom_bg").listFiles()?.forEach { it.delete() }
+            }
+            settingsDataStore.setCustomBackgroundImageUri("")
+        }
+    }
+
+    fun setCustomBackgroundBlurLevel(blur: Float) {
+        val clamped = blur.coerceIn(0f, 80f)
+        _liveSliderOverrides.value = _liveSliderOverrides.value.copy(customBackgroundBlurLevel = clamped)
+        scheduleSliderPersist(
+            key = "custom_bg_blur",
+            clearOverride = { it.copy(customBackgroundBlurLevel = null) }
+        ) {
+            settingsDataStore.setCustomBackgroundBlurLevel(clamped)
+        }
+    }
+
+    fun setColorFromCustomBg(enabled: Boolean) {
+        viewModelScope.launch { settingsDataStore.setColorFromCustomBg(enabled) }
+    }
+
     fun setBlurNavBar(enabled: Boolean) {
         viewModelScope.launch { settingsDataStore.setBlurNavBar(enabled) }
     }
 
     fun setBlurRadiusDp(radius: Float) {
-        viewModelScope.launch { settingsDataStore.setBlurRadiusDp(radius) }
+        val clamped = radius.coerceIn(6f, 40f)
+        _liveSliderOverrides.value = _liveSliderOverrides.value.copy(blurRadiusDp = clamped)
+        scheduleSliderPersist(
+            key = "blur_radius_dp",
+            clearOverride = { it.copy(blurRadiusDp = null) }
+        ) {
+            settingsDataStore.setBlurRadiusDp(clamped)
+        }
     }
 
     fun setTransitionBlur(enabled: Boolean) {
@@ -330,8 +439,8 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
-    fun setCrossmixTempoMatch(enabled: Boolean) {
-        viewModelScope.launch { settingsDataStore.setCrossmixTempoMatch(enabled) }
+    fun setCrossmixTempoMatch(mode: CrossmixTempoMatch) {
+        viewModelScope.launch { settingsDataStore.setCrossmixTempoMatch(mode) }
     }
 
     fun setCrossmixStunts(enabled: Boolean) {
@@ -525,7 +634,14 @@ class SettingsViewModel @Inject constructor(
     }
 
     fun setCrossfadeSeconds(seconds: Int) {
-        viewModelScope.launch { settingsDataStore.setCrossfadeSeconds(seconds) }
+        val clamped = seconds.coerceIn(0, 20)
+        _liveSliderOverrides.value = _liveSliderOverrides.value.copy(crossfadeSeconds = clamped)
+        scheduleSliderPersist(
+            key = "crossfade_seconds",
+            clearOverride = { it.copy(crossfadeSeconds = null) }
+        ) {
+            settingsDataStore.setCrossfadeSeconds(clamped)
+        }
     }
 
     fun setEqualizerEnabled(enabled: Boolean) {
@@ -546,18 +662,37 @@ class SettingsViewModel @Inject constructor(
         if (bandIndex in current.indices) {
             current[bandIndex] = levelMb
             _eqInfo.value = _eqInfo.value.copy(currentBandLevelsMb = current)
-            viewModelScope.launch { settingsDataStore.setEqualizerBands(current) }
+            scheduleSliderPersist(
+                key = "eq_bands",
+                clearOverride = { it }
+            ) {
+                settingsDataStore.setEqualizerBands(current)
+            }
         }
     }
 
     fun setBassBoost(strength: Int) {
-        playbackController.applyBassBoost(settings.value.equalizerEnabled, strength)
-        viewModelScope.launch { settingsDataStore.setBassBoostStrength(strength) }
+        val clamped = strength.coerceIn(0, 1000)
+        playbackController.applyBassBoost(settings.value.equalizerEnabled, clamped)
+        _liveSliderOverrides.value = _liveSliderOverrides.value.copy(bassBoostStrength = clamped)
+        scheduleSliderPersist(
+            key = "bass_boost",
+            clearOverride = { it.copy(bassBoostStrength = null) }
+        ) {
+            settingsDataStore.setBassBoostStrength(clamped)
+        }
     }
 
     fun setVirtualizer(strength: Int) {
-        playbackController.applyVirtualizer(settings.value.equalizerEnabled, strength)
-        viewModelScope.launch { settingsDataStore.setVirtualizerStrength(strength) }
+        val clamped = strength.coerceIn(0, 1000)
+        playbackController.applyVirtualizer(settings.value.equalizerEnabled, clamped)
+        _liveSliderOverrides.value = _liveSliderOverrides.value.copy(virtualizerStrength = clamped)
+        scheduleSliderPersist(
+            key = "virtualizer",
+            clearOverride = { it.copy(virtualizerStrength = null) }
+        ) {
+            settingsDataStore.setVirtualizerStrength(clamped)
+        }
     }
 
     fun setLrclibEnabled(enabled: Boolean) {
@@ -1070,21 +1205,31 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
-    fun startLastfmBrowserAuth() {
-        val creds = lastFmCredentialStore.readApiCredentials()
-        if (creds == null) {
-            _integrationTransient.value = _integrationTransient.value.copy(
-                lastfmAwaitingApproval = false,
-                lastfmError = "Please configure your Last.fm API key & shared secret first."
-            )
-            return
+    fun setLastfmEndpoint(endpoint: String) {
+        viewModelScope.launch {
+            val normalized = LastFmClient.normalizeEndpointOrDefault(endpoint)
+            lastFmClient.setEndpoint(normalized)
+            settingsDataStore.setLastfmEndpoint(normalized)
         }
+    }
+
+    fun startLastfmBrowserAuth() {
         lastfmAuthJob?.cancel()
-        _integrationTransient.value = _integrationTransient.value.copy(
-            lastfmAwaitingApproval = true,
-            lastfmError = null
-        )
         lastfmAuthJob = viewModelScope.launch {
+            val currentEndpoint = settingsDataStore.settings.first().lastfmEndpoint
+            lastFmClient.setEndpoint(currentEndpoint)
+            val creds = lastFmClient.resolveCredentials()
+            if (creds == null) {
+                _integrationTransient.value = _integrationTransient.value.copy(
+                    lastfmAwaitingApproval = false,
+                    lastfmError = "Last.fm now requires Last.fm Pro to generate API keys (add LASTFM_API_KEY and LASTFM_SECRET to local.properties), or enable Libre.fm below for free scrobbling."
+                )
+                return@launch
+            }
+            _integrationTransient.value = _integrationTransient.value.copy(
+                lastfmAwaitingApproval = true,
+                lastfmError = null
+            )
             val tokenRes = lastFmClient.getToken()
             val token = tokenRes.getOrElse { err ->
                 _integrationTransient.value = _integrationTransient.value.copy(
@@ -1149,15 +1294,36 @@ class SettingsViewModel @Inject constructor(
     }
 
     fun setScrobbleMinDurationSec(seconds: Int) {
-        viewModelScope.launch { settingsDataStore.setScrobbleMinDurationSec(seconds) }
+        val clamped = seconds.coerceIn(15, 120)
+        _liveSliderOverrides.value = _liveSliderOverrides.value.copy(scrobbleMinDurationSec = clamped)
+        scheduleSliderPersist(
+            key = "scrobble_min_dur",
+            clearOverride = { it.copy(scrobbleMinDurationSec = null) }
+        ) {
+            settingsDataStore.setScrobbleMinDurationSec(clamped)
+        }
     }
 
     fun setScrobbleDelayPercent(percent: Float) {
-        viewModelScope.launch { settingsDataStore.setScrobbleDelayPercent(percent) }
+        val clamped = percent.coerceIn(0.1f, 1.0f)
+        _liveSliderOverrides.value = _liveSliderOverrides.value.copy(scrobbleDelayPercent = clamped)
+        scheduleSliderPersist(
+            key = "scrobble_delay_pct",
+            clearOverride = { it.copy(scrobbleDelayPercent = null) }
+        ) {
+            settingsDataStore.setScrobbleDelayPercent(clamped)
+        }
     }
 
     fun setScrobbleDelaySeconds(seconds: Int) {
-        viewModelScope.launch { settingsDataStore.setScrobbleDelaySeconds(seconds) }
+        val clamped = seconds.coerceIn(30, 300)
+        _liveSliderOverrides.value = _liveSliderOverrides.value.copy(scrobbleDelaySeconds = clamped)
+        scheduleSliderPersist(
+            key = "scrobble_delay_sec",
+            clearOverride = { it.copy(scrobbleDelaySeconds = null) }
+        ) {
+            settingsDataStore.setScrobbleDelaySeconds(clamped)
+        }
     }
 
     fun flushPendingScrobbles() {

@@ -17,6 +17,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextLayoutResult
@@ -25,6 +26,7 @@ import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.ResolvedTextDirection
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import com.nivak.player.domain.model.LyricWord
@@ -100,39 +102,60 @@ private fun normalizeMonotonicSpans(spans: List<IntactWordSpan>): List<IntactWor
     return out
 }
 
+private fun containsRtlScript(text: String): Boolean {
+    for (ch in text) {
+        val dir = Character.getDirectionality(ch)
+        if (dir == Character.DIRECTIONALITY_RIGHT_TO_LEFT ||
+            dir == Character.DIRECTIONALITY_RIGHT_TO_LEFT_ARABIC ||
+            dir == Character.DIRECTIONALITY_RIGHT_TO_LEFT_EMBEDDING ||
+            dir == Character.DIRECTIONALITY_RIGHT_TO_LEFT_OVERRIDE
+        ) return true
+    }
+    return false
+}
+
 private fun wordVisualHorizontalBounds(
     layout: TextLayoutResult,
-    textLength: Int,
+    text: String,
     startChar: Int,
     endChar: Int,
     lineIdx: Int
 ): Pair<Float, Float>? {
+    val textLength = text.length
     val lStart = layout.getLineStart(lineIdx)
     val lEnd = layout.getLineEnd(lineIdx, visibleEnd = true)
     val s = startChar.coerceAtLeast(lStart).coerceAtMost(textLength)
     val e = endChar.coerceAtMost(lEnd).coerceAtMost(textLength)
     if (e <= s) return null
 
-    // Use HarfBuzz cursor positions first so Devanagari/Arabic matras & ligatures never jump
+    val isRtlLine = layout.getParagraphDirection(lStart.coerceIn(0, textLength.minus(1).coerceAtLeast(0))) ==
+        ResolvedTextDirection.Rtl || containsRtlScript(text.substring(s, e))
+
+    // For RTL / Arabic / Urdu words, always use per-glyph visual bounding boxes instead of
+    // BiDi caret positions, which can jump across spaces or punctuation boundaries.
+    var boxMin = Float.POSITIVE_INFINITY
+    var boxMax = Float.NEGATIVE_INFINITY
+    for (c in s until e) {
+        if (text[c].isWhitespace()) continue
+        val box = runCatching { layout.getBoundingBox(c) }.getOrNull() ?: continue
+        if (box.right > box.left) {
+            if (box.left < boxMin) boxMin = box.left
+            if (box.right > boxMax) boxMax = box.right
+        }
+    }
+    if (isRtlLine && boxMin.isFinite() && boxMax.isFinite()) {
+        return boxMin to boxMax
+    }
+
+    // Use HarfBuzz cursor positions first for Indic/Devanagari matras & conjuncts
     val x0 = layout.getHorizontalPosition(s, usePrimaryDirection = true)
     val x1 = layout.getHorizontalPosition(e, usePrimaryDirection = true)
     var minL = minOf(x0, x1)
     var maxR = maxOf(x0, x1)
 
-    if ((maxR - minL) < 1f) {
-        var boxMin = Float.POSITIVE_INFINITY
-        var boxMax = Float.NEGATIVE_INFINITY
-        for (c in s until e) {
-            val box = runCatching { layout.getBoundingBox(c) }.getOrNull() ?: continue
-            if (box.right > box.left) {
-                if (box.left < boxMin) boxMin = box.left
-                if (box.right > boxMax) boxMax = box.right
-            }
-        }
-        if (boxMin.isFinite() && boxMax.isFinite()) {
-            minL = boxMin
-            maxR = boxMax
-        }
+    if ((maxR - minL) < 1f && boxMin.isFinite() && boxMax.isFinite()) {
+        minL = boxMin
+        maxR = boxMax
     }
     return minL to maxR
 }
@@ -168,8 +191,16 @@ internal fun IntactLineWordWipe(
     }
     if (fullLine.isEmpty()) return
 
-    val resolvedStyle = remember(textStyle, centered) {
-        textStyle.copy(textAlign = if (centered) TextAlign.Center else TextAlign.Start)
+    val isRtlParagraph = remember(fullLine) { containsRtlScript(fullLine) }
+    val resolvedStyle = remember(textStyle, centered, isRtlParagraph) {
+        textStyle.copy(
+            textDirection = TextDirection.Content,
+            textAlign = when {
+                centered -> TextAlign.Center
+                isRtlParagraph -> TextAlign.Right
+                else -> TextAlign.Start
+            }
+        )
     }
 
     BoxWithConstraints(
@@ -193,13 +224,13 @@ internal fun IntactLineWordWipe(
                 constraints = Constraints(minWidth = maxWidthPx, maxWidth = maxWidthPx)
             )
         }
-        val lineWordBounds = remember(layout, spans) {
+        val lineWordBounds = remember(layout, spans, fullLine) {
             Array(layout.lineCount) { lineIdx ->
                 val lStart = layout.getLineStart(lineIdx)
                 val lEnd = layout.getLineEnd(lineIdx, visibleEnd = true)
                 spans.map { span ->
                     if (span.endChar > lStart && span.startChar < lEnd) {
-                        wordVisualHorizontalBounds(layout, fullLine.length, span.startChar, span.endChar, lineIdx)
+                        wordVisualHorizontalBounds(layout, fullLine, span.startChar, span.endChar, lineIdx)
                     } else null
                 }
             }
@@ -224,20 +255,21 @@ internal fun IntactLineWordWipe(
                 ((positionMs - activeSpan.word.startMs).toFloat() / dur).coerceIn(0f, 1f)
             } else 0f
 
-            val dimColor = inkColor.copy(alpha = if (isDark) 0.34f else 0.28f)
+            val dimAlpha = if (isDark) 0.34f else 0.28f
+            val dimColor = inkColor.copy(alpha = dimAlpha)
             val topLeft = Offset(0f, vPadPx)
 
-            // 1. Intact base full-line pass in dim ink (never splits conjuncts/matras)
-            drawText(
-                textLayoutResult = layout,
-                color = dimColor,
-                topLeft = topLeft
-            )
-
-            if (activeSpanIdx < 0) return@Canvas
+            if (activeSpanIdx < 0) {
+                drawText(
+                    textLayoutResult = layout,
+                    color = dimColor,
+                    topLeft = topLeft
+                )
+                return@Canvas
+            }
 
             val softHaloColor = if (isDark) glowColor.copy(alpha = 0.20f) else Color.Transparent
-            val featherPx = 12.dp.toPx()
+            val featherPx = 14.dp.toPx()
             val canvasW = size.width
             val canvasH = size.height
             val matraOverhang = vPadPx * 0.65f
@@ -247,7 +279,8 @@ internal fun IntactLineWordWipe(
                 val lEnd = layout.getLineEnd(lineIdx, visibleEnd = true)
                 val clipTop = if (lineIdx == 0) 0f else (vPadPx + layout.getLineTop(lineIdx) - matraOverhang).coerceAtLeast(0f)
                 val clipBottom = if (lineIdx == layout.lineCount - 1) canvasH else (vPadPx + layout.getLineBottom(lineIdx) + matraOverhang).coerceAtMost(canvasH)
-                val isRtl = layout.getParagraphDirection(lStart.coerceIn(0, fullLine.lastIndex.coerceAtLeast(0))) ==
+                val isRtl = isRtlParagraph ||
+                    layout.getParagraphDirection(lStart.coerceIn(0, fullLine.lastIndex.coerceAtLeast(0))) ==
                     ResolvedTextDirection.Rtl
 
                 val lastPastInLineIdx = (0 until activeSpanIdx).lastOrNull { idx ->
@@ -270,21 +303,43 @@ internal fun IntactLineWordWipe(
                                 clipRect(left = -hPadPx, top = clipTop, right = b.second, bottom = clipBottom) {
                                     drawText(textLayoutResult = layout, color = inkColor, topLeft = topLeft)
                                 }
+                                clipRect(left = b.second, top = clipTop, right = canvasW + hPadPx, bottom = clipBottom) {
+                                    drawText(textLayoutResult = layout, color = dimColor, topLeft = topLeft)
+                                }
                             } else {
                                 clipRect(left = b.first, top = clipTop, right = canvasW + hPadPx, bottom = clipBottom) {
                                     drawText(textLayoutResult = layout, color = inkColor, topLeft = topLeft)
                                 }
+                                clipRect(left = -hPadPx, top = clipTop, right = b.first, bottom = clipBottom) {
+                                    drawText(textLayoutResult = layout, color = dimColor, topLeft = topLeft)
+                                }
                             }
+                        } else {
+                            clipRect(left = -hPadPx, top = clipTop, right = canvasW + hPadPx, bottom = clipBottom) {
+                                drawText(textLayoutResult = layout, color = dimColor, topLeft = topLeft)
+                            }
+                        }
+                    } else {
+                        clipRect(left = -hPadPx, top = clipTop, right = canvasW + hPadPx, bottom = clipBottom) {
+                            drawText(textLayoutResult = layout, color = dimColor, topLeft = topLeft)
                         }
                     }
                     continue
                 }
 
-                // Active word is inside this visual line: smoothly wipe cached pixel bounds [left .. right]
-                val bounds = lineWordBounds[lineIdx].getOrNull(activeSpanIdx) ?: continue
+                // Active word is inside this visual line: non-overlapping lit / feathered / unlit slices
+                // prevent translucent double-alpha stacking shimmer on Arabic & Hindi scripts.
+                val bounds = lineWordBounds[lineIdx].getOrNull(activeSpanIdx)
+                if (bounds == null) {
+                    clipRect(left = -hPadPx, top = clipTop, right = canvasW + hPadPx, bottom = clipBottom) {
+                        drawText(textLayoutResult = layout, color = dimColor, topLeft = topLeft)
+                    }
+                    continue
+                }
 
                 if (!isRtl) {
-                    val wipeX = bounds.first + (bounds.second - bounds.first) * activeWordProgress
+                    val wipeX = (bounds.first + (bounds.second - bounds.first) * activeWordProgress)
+                        .coerceIn(-hPadPx, canvasW + hPadPx)
                     clipRect(left = -hPadPx, top = clipTop, right = wipeX, bottom = clipBottom) {
                         if (isSingingNow && softHaloColor.alpha > 0.01f) {
                             drawText(
@@ -295,36 +350,46 @@ internal fun IntactLineWordWipe(
                         }
                         drawText(textLayoutResult = layout, color = inkColor, topLeft = topLeft)
                     }
-                    val step = featherPx / 2f
-                    val alphas = floatArrayOf(0.68f, 0.34f)
-                    for (s in 0..1) {
-                        val sl = wipeX + s * step
-                        val sr = sl + step
+                    val steps = 4
+                    val stepW = featherPx / steps
+                    for (s in 0 until steps) {
+                        val sl = wipeX + s * stepW
+                        val sr = sl + stepW
+                        val frac = (s + 0.5f) / steps.toFloat()
+                        val col = lerp(inkColor, dimColor, frac)
                         clipRect(left = sl, top = clipTop, right = sr, bottom = clipBottom) {
-                            drawText(
-                                textLayoutResult = layout,
-                                color = inkColor.copy(alpha = alphas[s]),
-                                topLeft = topLeft
-                            )
+                            drawText(textLayoutResult = layout, color = col, topLeft = topLeft)
                         }
+                    }
+                    clipRect(left = wipeX + featherPx, top = clipTop, right = canvasW + hPadPx, bottom = clipBottom) {
+                        drawText(textLayoutResult = layout, color = dimColor, topLeft = topLeft)
                     }
                 } else {
-                    val wipeX = bounds.second - (bounds.second - bounds.first) * activeWordProgress
+                    val wipeX = (bounds.second - (bounds.second - bounds.first) * activeWordProgress)
+                        .coerceIn(-hPadPx, canvasW + hPadPx)
                     clipRect(left = wipeX, top = clipTop, right = canvasW + hPadPx, bottom = clipBottom) {
-                        drawText(textLayoutResult = layout, color = inkColor, topLeft = topLeft)
-                    }
-                    val step = featherPx / 2f
-                    val alphas = floatArrayOf(0.68f, 0.34f)
-                    for (s in 0..1) {
-                        val sr = wipeX - s * step
-                        val sl = sr - step
-                        clipRect(left = sl, top = clipTop, right = sr, bottom = clipBottom) {
+                        if (isSingingNow && softHaloColor.alpha > 0.01f) {
                             drawText(
                                 textLayoutResult = layout,
-                                color = inkColor.copy(alpha = alphas[s]),
-                                topLeft = topLeft
+                                color = softHaloColor,
+                                topLeft = Offset(topLeft.x, topLeft.y + 0.5f)
                             )
                         }
+                        drawText(textLayoutResult = layout, color = inkColor, topLeft = topLeft)
+                    }
+                    val steps = 4
+                    val stepW = featherPx / steps
+                    for (s in 0 until steps) {
+                        val sr = wipeX - s * stepW
+                        val sl = sr - stepW
+                        val frac = (s + 0.5f) / steps.toFloat()
+                        val col = lerp(inkColor, dimColor, frac)
+                        clipRect(left = sl, top = clipTop, right = sr, bottom = clipBottom) {
+                            drawText(textLayoutResult = layout, color = col, topLeft = topLeft)
+                        }
+                    }
+                    clipRect(left = -hPadPx, top = clipTop, right = (wipeX - featherPx).coerceAtLeast(-hPadPx), bottom = clipBottom) {
+                        drawText(textLayoutResult = layout, color = dimColor, topLeft = topLeft)
                     }
                 }
             }

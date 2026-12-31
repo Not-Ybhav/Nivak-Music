@@ -2119,7 +2119,7 @@ fun OnlineShelfDetailScreen(
                                         modifier = Modifier
                                             .size(56.dp)
                                             .sharedElement(
-                                                state = rememberSharedContentState(key = "shelf_art_$stableKey"),
+                                                sharedContentState = rememberSharedContentState(key = "shelf_art_$stableKey"),
                                                 animatedVisibilityScope = this@AnimatedContent,
                                                 boundsTransform = ShelfFlowBoundsTransform
                                             )
@@ -2199,7 +2199,7 @@ fun OnlineShelfDetailScreen(
                                             .fillMaxWidth()
                                             .aspectRatio(1f)
                                             .sharedElement(
-                                                state = rememberSharedContentState(key = "shelf_art_$stableKey"),
+                                                sharedContentState = rememberSharedContentState(key = "shelf_art_$stableKey"),
                                                 animatedVisibilityScope = this@AnimatedContent,
                                                 boundsTransform = ShelfFlowBoundsTransform
                                             )

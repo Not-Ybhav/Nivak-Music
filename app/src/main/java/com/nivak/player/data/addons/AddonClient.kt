@@ -303,10 +303,12 @@ class AddonClient @Inject constructor(
     suspend fun resolveAddonUpgradeResult(
         orderedAddons: List<BitChordAddon>,
         track: AddonSearchTrack,
-        toleranceSec: Int
+        toleranceSec: Int,
+        excludedAddonIds: Set<String> = emptySet()
     ): AddonResult<Pair<AddonSearchTrack, AddonResolvedStream>> = coroutineScope {
-        val active = orderedAddons.filter { it.enabled && !it.requiresBitChordAuth }
+        val active = orderedAddons.filter { it.enabled && !it.requiresBitChordAuth && it.id !in excludedAddonIds }
         if (active.isEmpty()) return@coroutineScope AddonResult.Error("No enabled addons")
+        val searchCacheByAddon = ConcurrentHashMap<String, List<AddonSearchTrack>>()
         val pending = active.map { addon ->
             async(Dispatchers.IO) {
                 if (addon.id == track.addonId && track.addonId.isNotBlank()) {
@@ -316,15 +318,26 @@ class AddonClient @Inject constructor(
                         is AddonResult.Error -> res
                     }
                 } else {
-                    when (val matchRes = findMatchingTrackResult(addon, track, toleranceSec)) {
+                    val primaryArtist = track.artist.split(",", "&", "feat.", "ft.").firstOrNull()?.trim().orEmpty()
+                    val cleanTitle = cleanQueryTitle(track.title, primaryArtist)
+                    val q = "$cleanTitle $primaryArtist".trim()
+                    when (val searchRes = searchSingle(addon, q, title = cleanTitle, artist = primaryArtist)) {
+                        is AddonResult.Error -> searchRes
                         is AddonResult.Success -> {
-                            val matched = matchRes.data
-                            when (val streamRes = resolveStream(addon, matched.trackId, matched.streamUrl, matched.format)) {
-                                is AddonResult.Success -> AddonResult.Success(matched to streamRes.data)
-                                is AddonResult.Error -> streamRes
+                            searchCacheByAddon[addon.id] = searchRes.data
+                            val best = searchRes.data.mapNotNull { cand ->
+                                val score = scoreMatch(target = track, candidate = cand, toleranceSec = toleranceSec)
+                                if (score >= 70) cand to score else null
+                            }.maxByOrNull { (_, score) -> score }?.first
+                            if (best == null) {
+                                AddonResult.Error("No matching track on ${addon.displayName}", code = 404)
+                            } else {
+                                when (val streamRes = resolveStream(addon, best.trackId, best.streamUrl, best.format)) {
+                                    is AddonResult.Success -> AddonResult.Success(best to streamRes.data)
+                                    is AddonResult.Error -> streamRes
+                                }
                             }
                         }
-                        is AddonResult.Error -> matchRes
                     }
                 }
             }
@@ -351,10 +364,28 @@ class AddonClient @Inject constructor(
                 }
             }
             if (bestFallback != null) {
-                AddonResult.Success(bestFallback)
-            } else {
-                lastQuotaOrAuthError ?: AddonResult.Error("No lossless upgrade match found", code = 404)
+                return@coroutineScope AddonResult.Success(bestFallback)
             }
+
+            // Relaxed duration fallback for YT Music vs streaming master intro/outro differences:
+            // requires strict title + artist match (score >= 120) within relaxed tolerance.
+            val relaxedTolerance = maxOf(toleranceSec + 10, 16)
+            if (track.durationSec > 0 && lastQuotaOrAuthError == null && searchCacheByAddon.isNotEmpty()) {
+                for (addon in active) {
+                    val cached = searchCacheByAddon[addon.id].orEmpty()
+                    if (cached.isEmpty()) continue
+                    val strongCand = cached.mapNotNull { cand ->
+                        val score = scoreMatch(target = track, candidate = cand, toleranceSec = relaxedTolerance)
+                        if (score >= 120) cand to score else null
+                    }.maxByOrNull { (_, score) -> score }?.first ?: continue
+                    val streamRes = resolveStream(addon, strongCand.trackId, strongCand.streamUrl, strongCand.format)
+                    if (streamRes is AddonResult.Success) {
+                        return@coroutineScope AddonResult.Success(strongCand to streamRes.data)
+                    }
+                }
+            }
+
+            lastQuotaOrAuthError ?: AddonResult.Error("No lossless upgrade match found", code = 404)
         } finally {
             pending.forEach { it.cancel() }
         }

@@ -12,11 +12,13 @@ import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.nivak.player.domain.model.AppSettings
 import com.nivak.player.domain.model.AppThemeMode
+import com.nivak.player.domain.model.AudioPassMode
 import com.nivak.player.domain.model.AutoMixPerformanceMode
 import com.nivak.player.domain.model.AutoMixStyle
 import com.nivak.player.domain.model.ColorProfile
 import com.nivak.player.domain.model.CrossmixLength
 import com.nivak.player.domain.model.CrossmixStyle
+import com.nivak.player.domain.model.CrossmixTempoMatch
 import com.nivak.player.domain.model.DownloadQualityOption
 import com.nivak.player.domain.model.HomeBackgroundStyle
 import com.nivak.player.domain.model.HomeSectionItem
@@ -59,13 +61,16 @@ class SettingsDataStore @Inject constructor(
         val HOME_BACKGROUND_BRIGHTNESS = floatPreferencesKey("home_background_brightness")
         val RANDOM_BG_ON_STARTUP = booleanPreferencesKey("random_bg_on_startup")
         val HOME_BG_PARALLAX = booleanPreferencesKey("home_bg_parallax")
+        val CUSTOM_BG_IMAGE_URI = stringPreferencesKey("custom_bg_image_uri")
+        val CUSTOM_BG_BLUR_LEVEL = floatPreferencesKey("custom_bg_blur_level")
+        val COLOR_FROM_CUSTOM_BG = booleanPreferencesKey("color_from_custom_bg")
         val BLUR_NAV_BAR = booleanPreferencesKey("blur_nav_bar")
         val BLUR_RADIUS_DP = floatPreferencesKey("blur_radius_dp")
         val TRANSITION_BLUR = booleanPreferencesKey("transition_blur")
         val TRANSITION_MODE = stringPreferencesKey("transition_mode")
         val CROSSMIX_LENGTH = stringPreferencesKey("crossmix_length")
         val CROSSMIX_STYLE = stringPreferencesKey("crossmix_style")
-        val CROSSMIX_TEMPO_MATCH = booleanPreferencesKey("crossmix_tempo_match")
+        val CROSSMIX_TEMPO_MATCH_MODE = stringPreferencesKey("crossmix_tempo_match_mode")
         val CROSSMIX_STUNTS = booleanPreferencesKey("crossmix_stunts")
         val CROSSMIX_ALWAYS_MIX = booleanPreferencesKey("crossmix_always_mix")
         val PLAYER_THEME = stringPreferencesKey("player_theme")
@@ -122,9 +127,16 @@ class SettingsDataStore @Inject constructor(
         val HIDE_VIDEO_SONGS = booleanPreferencesKey("hide_video_songs")
         val SHOW_SPEED_DIAL = booleanPreferencesKey("show_speed_dial")
         val HIDE_STATUS_BAR = booleanPreferencesKey("hide_status_bar")
+        val AUDIO_LAB_STATE_JSON = stringPreferencesKey("audio_lab_state_json")
         val OUTPUT_PRECISION = stringPreferencesKey("output_precision_mode")
         val PREFER_USB_DAC = booleanPreferencesKey("prefer_usb_dac")
         val BIT_PERFECT_OUTPUT = booleanPreferencesKey("bit_perfect_output")
+        val HIFI_RESAMPLER = booleanPreferencesKey("hi_fi_resampler")
+        val AUDIO_PASS_ENABLED = booleanPreferencesKey("audio_pass_enabled")
+        val AUDIO_PASS_MODE = stringPreferencesKey("audio_pass_mode")
+        val AUDIO_PASS_FIXED_VOLUME = booleanPreferencesKey("audio_pass_fixed_volume")
+        val AUDIO_PASS_RESTORE_JSON = stringPreferencesKey("audio_pass_restore_json")
+        val MEMORY_CACHE_ENABLED = booleanPreferencesKey("memory_cache_enabled")
         val LOUDNESS_NORMALIZATION = booleanPreferencesKey("loudness_normalization")
         val LOUDNESS_DISABLE_ON_SPEAKER = booleanPreferencesKey("loudness_disable_on_speaker")
         val AUTOMIX_MIX_ALBUM = booleanPreferencesKey("automix_mix_album")
@@ -232,9 +244,10 @@ class SettingsDataStore @Inject constructor(
         val crossmixLength = prefs[Keys.CROSSMIX_LENGTH]?.let {
             runCatching { CrossmixLength.valueOf(it) }.getOrDefault(CrossmixLength.MEDIUM)
         } ?: CrossmixLength.MEDIUM
-        val crossmixStyle = prefs[Keys.CROSSMIX_STYLE]?.let {
-            runCatching { CrossmixStyle.valueOf(it) }.getOrDefault(CrossmixStyle.EVERYDAY)
-        } ?: CrossmixStyle.EVERYDAY
+        val crossmixStyle = CrossmixStyle.fromStored(prefs[Keys.CROSSMIX_STYLE])
+        val crossmixTempoMatch = prefs[Keys.CROSSMIX_TEMPO_MATCH_MODE]?.let {
+            runCatching { CrossmixTempoMatch.valueOf(it) }.getOrDefault(CrossmixTempoMatch.FULL)
+        } ?: CrossmixTempoMatch.FULL
 
         val playerTheme = PlayerThemeStyle.fromStored(prefs[Keys.PLAYER_THEME])
 
@@ -293,6 +306,9 @@ class SettingsDataStore @Inject constructor(
             homeBackgroundBrightness = (prefs[Keys.HOME_BACKGROUND_BRIGHTNESS] ?: 0.55f).coerceIn(0.15f, 1.0f),
             randomBackgroundOnStartup = prefs[Keys.RANDOM_BG_ON_STARTUP] ?: false,
             homeBackgroundParallaxEnabled = prefs[Keys.HOME_BG_PARALLAX] ?: true,
+            customBackgroundImageUri = prefs[Keys.CUSTOM_BG_IMAGE_URI] ?: "",
+            customBackgroundBlurLevel = (prefs[Keys.CUSTOM_BG_BLUR_LEVEL] ?: 40f).coerceIn(0f, 80f),
+            colorFromCustomBg = prefs[Keys.COLOR_FROM_CUSTOM_BG] ?: false,
             blurNavBar = prefs[Keys.BLUR_NAV_BAR] ?: true,
             blurRadiusDp = (prefs[Keys.BLUR_RADIUS_DP] ?: 16f).coerceIn(4f, 36f),
             transitionBlur = prefs[Keys.TRANSITION_BLUR] ?: true,
@@ -324,7 +340,7 @@ class SettingsDataStore @Inject constructor(
             crossfadeSeconds = crossfadeSeconds,
             crossmixLength = crossmixLength,
             crossmixStyle = crossmixStyle,
-            crossmixTempoMatch = prefs[Keys.CROSSMIX_TEMPO_MATCH] ?: true,
+            crossmixTempoMatch = crossmixTempoMatch,
             crossmixStunts = prefs[Keys.CROSSMIX_STUNTS] ?: true,
             crossmixAlwaysMix = prefs[Keys.CROSSMIX_ALWAYS_MIX] ?: false,
             equalizerEnabled = prefs[Keys.EQUALIZER_ENABLED] ?: false,
@@ -355,11 +371,20 @@ class SettingsDataStore @Inject constructor(
             hideVideoSongs = prefs[Keys.HIDE_VIDEO_SONGS] ?: (prefs[Keys.HIDE_VIDEOS_FROM_HOME] ?: false),
             showSpeedDial = prefs[Keys.SHOW_SPEED_DIAL] ?: true,
             hideStatusBar = prefs[Keys.HIDE_STATUS_BAR] ?: false,
+            audioLabStateJson = prefs[Keys.AUDIO_LAB_STATE_JSON] ?: "",
             outputPrecisionMode = prefs[Keys.OUTPUT_PRECISION]?.let {
                 runCatching { OutputPrecisionMode.valueOf(it) }.getOrDefault(OutputPrecisionMode.PCM_16)
             } ?: OutputPrecisionMode.PCM_16,
-            preferUsbDac = prefs[Keys.PREFER_USB_DAC] ?: true,
-            bitPerfectOutput = false,
+            preferUsbDac = prefs[Keys.PREFER_USB_DAC] ?: false,
+            bitPerfectOutput = prefs[Keys.BIT_PERFECT_OUTPUT] ?: false,
+            hiFiResampler = prefs[Keys.HIFI_RESAMPLER] ?: false,
+            audioPassEnabled = prefs[Keys.AUDIO_PASS_ENABLED] ?: false,
+            audioPassMode = prefs[Keys.AUDIO_PASS_MODE]?.let {
+                runCatching { AudioPassMode.valueOf(it) }.getOrDefault(AudioPassMode.Default)
+            } ?: AudioPassMode.Default,
+            audioPassFixedVolume = prefs[Keys.AUDIO_PASS_FIXED_VOLUME] ?: false,
+            audioPassRestoreJson = prefs[Keys.AUDIO_PASS_RESTORE_JSON] ?: "",
+            memoryCacheEnabled = prefs[Keys.MEMORY_CACHE_ENABLED] ?: false,
             loudnessNormalization = prefs[Keys.LOUDNESS_NORMALIZATION] ?: false,
             loudnessDisableOnSpeaker = prefs[Keys.LOUDNESS_DISABLE_ON_SPEAKER] ?: true,
             autoMixMixAlbumTracks = prefs[Keys.AUTOMIX_MIX_ALBUM] ?: true,
@@ -473,6 +498,9 @@ class SettingsDataStore @Inject constructor(
         context.settingsDataStore.edit { prefs ->
             prefs[Keys.DYNAMIC_SONG_THEME] = enabled
             prefs[Keys.DYNAMIC_COLOR] = enabled
+            if (enabled) {
+                prefs[Keys.COLOR_FROM_CUSTOM_BG] = false
+            }
         }
     }
 
@@ -502,6 +530,29 @@ class SettingsDataStore @Inject constructor(
 
     suspend fun setHomeBackgroundParallaxEnabled(enabled: Boolean) {
         context.settingsDataStore.edit { prefs -> prefs[Keys.HOME_BG_PARALLAX] = enabled }
+    }
+
+    suspend fun setCustomBackgroundImageUri(uri: String) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.CUSTOM_BG_IMAGE_URI] = uri
+            if (uri.isBlank()) {
+                prefs[Keys.COLOR_FROM_CUSTOM_BG] = false
+            }
+        }
+    }
+
+    suspend fun setCustomBackgroundBlurLevel(blur: Float) {
+        context.settingsDataStore.edit { prefs -> prefs[Keys.CUSTOM_BG_BLUR_LEVEL] = blur.coerceIn(0f, 80f) }
+    }
+
+    suspend fun setColorFromCustomBg(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.COLOR_FROM_CUSTOM_BG] = enabled
+            if (enabled) {
+                prefs[Keys.DYNAMIC_SONG_THEME] = false
+                prefs[Keys.DYNAMIC_COLOR] = false
+            }
+        }
     }
 
     suspend fun setBlurNavBar(enabled: Boolean) {
@@ -548,8 +599,8 @@ class SettingsDataStore @Inject constructor(
         context.settingsDataStore.edit { prefs -> prefs[Keys.CROSSMIX_STYLE] = style.name }
     }
 
-    suspend fun setCrossmixTempoMatch(enabled: Boolean) {
-        context.settingsDataStore.edit { prefs -> prefs[Keys.CROSSMIX_TEMPO_MATCH] = enabled }
+    suspend fun setCrossmixTempoMatch(mode: CrossmixTempoMatch) {
+        context.settingsDataStore.edit { prefs -> prefs[Keys.CROSSMIX_TEMPO_MATCH_MODE] = mode.name }
     }
 
     suspend fun setCrossmixStunts(enabled: Boolean) {
@@ -830,6 +881,10 @@ class SettingsDataStore @Inject constructor(
         }
     }
 
+    suspend fun setAudioLabStateJson(json: String) {
+        context.settingsDataStore.edit { prefs -> prefs[Keys.AUDIO_LAB_STATE_JSON] = json }
+    }
+
     suspend fun setOutputPrecisionMode(mode: OutputPrecisionMode) {
         context.settingsDataStore.edit { prefs -> prefs[Keys.OUTPUT_PRECISION] = mode.name }
     }
@@ -840,6 +895,52 @@ class SettingsDataStore @Inject constructor(
 
     suspend fun setBitPerfectOutput(enabled: Boolean) {
         context.settingsDataStore.edit { prefs -> prefs[Keys.BIT_PERFECT_OUTPUT] = enabled }
+    }
+
+    suspend fun setHiFiResampler(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs -> prefs[Keys.HIFI_RESAMPLER] = enabled }
+    }
+
+    suspend fun setAudioPassEnabled(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.AUDIO_PASS_ENABLED] = enabled
+            prefs[Keys.BIT_PERFECT_OUTPUT] = enabled
+        }
+    }
+
+    suspend fun setAudioPassMode(mode: AudioPassMode) {
+        context.settingsDataStore.edit { prefs -> prefs[Keys.AUDIO_PASS_MODE] = mode.name }
+    }
+
+    suspend fun setAudioPassFixedVolume(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs -> prefs[Keys.AUDIO_PASS_FIXED_VOLUME] = enabled }
+    }
+
+    suspend fun setAudioPassRestoreJson(json: String?) {
+        context.settingsDataStore.edit { prefs ->
+            if (json.isNullOrBlank()) prefs.remove(Keys.AUDIO_PASS_RESTORE_JSON)
+            else prefs[Keys.AUDIO_PASS_RESTORE_JSON] = json
+        }
+    }
+
+    suspend fun setMemoryCacheEnabled(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs -> prefs[Keys.MEMORY_CACHE_ENABLED] = enabled }
+    }
+
+    suspend fun updateAudioPassPreferences(transform: (androidx.datastore.preferences.core.MutablePreferences) -> Unit) {
+        context.settingsDataStore.edit(transform)
+    }
+
+    object AudioPassPrefKeys {
+        val AUDIO_PASS_ENABLED = Keys.AUDIO_PASS_ENABLED
+        val AUDIO_PASS_MODE = Keys.AUDIO_PASS_MODE
+        val AUDIO_PASS_RESTORE_JSON = Keys.AUDIO_PASS_RESTORE_JSON
+        val LOUDNESS_NORMALIZATION = Keys.LOUDNESS_NORMALIZATION
+        val TRANSITION_MODE = Keys.TRANSITION_MODE
+        val AUTOMIX_ENABLED = Keys.AUTOMIX_ENABLED
+        val CROSSFADE_SECONDS = Keys.CROSSFADE_SECONDS
+        val SKIP_SILENCE = Keys.SKIP_SILENCE
+        val HAPTICS_ENABLED = Keys.HAPTICS_ENABLED
     }
 
     suspend fun setLoudnessNormalization(enabled: Boolean) {

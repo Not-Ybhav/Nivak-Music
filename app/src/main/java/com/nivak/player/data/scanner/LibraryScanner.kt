@@ -94,12 +94,18 @@ class LibraryScanner @Inject constructor(
         if (_scanProgress.value.isScanning) return@withContext 0
 
         val configuredFolders = settingsDataStore.settings.first().localMusicFolders
-        val allowedRoots = (configuredFolders + extraFolders)
+        @Suppress("DEPRECATION")
+        val nivakDownloadsDir = File(
+            android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_MUSIC),
+            "NivakDownloads"
+        )
+        val autoDownloadRoots = if (nivakDownloadsDir.exists()) setOf(nivakDownloadsDir.absolutePath) else emptySet()
+        val allowedRoots = (configuredFolders + extraFolders + autoDownloadRoots)
             .map { normalizeFolderPath(it) }
             .filter { it.isNotBlank() }
             .toSet()
 
-        // Never sweep the whole device automatically; only scan folders added by the user (or explicit download dir)
+        // Never sweep the whole device automatically; only scan folders added by the user (or app downloads dir)
         if (allowedRoots.isEmpty()) {
             val existingLocal = songDao.getAllSongsOnce().filter { s ->
                 s.id >= 0L && !s.folderPath.contains("/Nivak", ignoreCase = true)
@@ -182,14 +188,6 @@ class LibraryScanner @Inject constructor(
                     }
 
                     val contentUri = ContentUris.withAppendedId(collection, id)
-                    val albumId = c.getLong(albumIdCol)
-                    val artworkUri = if (albumId > 0L) {
-                        ContentUris.withAppendedId(
-                            Uri.parse("content://media/external/audio/albumart"),
-                            albumId
-                        ).toString()
-                    } else null
-
                     val folderFile = if (filePath.isNotBlank()) File(filePath).parentFile else null
                     val folderPath = folderFile?.absolutePath ?: "Unknown"
                     val folderName = folderFile?.name ?: "Music"
@@ -199,8 +197,20 @@ class LibraryScanner @Inject constructor(
                         continue
                     }
 
-                    val dateModifiedSec = c.getLong(dateModCol)
                     val existing = existingById[id]
+                    val albumId = c.getLong(albumIdCol)
+                    val cachedFileCover = existing?.artworkUri?.takeIf { it.startsWith("file://") }
+                    val extractedEmbeddedCover = cachedFileCover ?: if (albumId <= 0L || filePath.contains("NivakDownloads", ignoreCase = true)) {
+                        extractEmbeddedArtworkToCache(id, contentUri, filePath)
+                    } else null
+                    val artworkUri = extractedEmbeddedCover ?: if (albumId > 0L) {
+                        ContentUris.withAppendedId(
+                            Uri.parse("content://media/external/audio/albumart"),
+                            albumId
+                        ).toString()
+                    } else null
+
+                    val dateModifiedSec = c.getLong(dateModCol)
                     discoveredIds.add(id)
 
                     if (!forceFullRescan && existing != null && existing.lastModifiedSec == dateModifiedSec && existing.codec.isNotBlank()) {
@@ -291,5 +301,29 @@ class LibraryScanner @Inject constructor(
         } finally {
             _scanProgress.value = ScanProgress(isScanning = false, scanned = 0, total = 0)
         }
+    }
+
+    private fun extractEmbeddedArtworkToCache(songId: Long, contentUri: Uri, filePath: String): String? {
+        return runCatching {
+            val coversDir = File(context.filesDir, "download_covers").apply { mkdirs() }
+            val outFile = File(coversDir, "song_$songId.jpg")
+            if (outFile.exists() && outFile.length() > 0L) {
+                return Uri.fromFile(outFile).toString()
+            }
+            val mmr = android.media.MediaMetadataRetriever()
+            try {
+                try {
+                    mmr.setDataSource(context, contentUri)
+                } catch (_: Throwable) {
+                    if (filePath.isNotBlank()) mmr.setDataSource(filePath) else return null
+                }
+                val pic = mmr.embeddedPicture ?: return null
+                if (pic.isEmpty()) return null
+                outFile.writeBytes(pic)
+                Uri.fromFile(outFile).toString()
+            } finally {
+                runCatching { mmr.release() }
+            }
+        }.getOrNull()
     }
 }

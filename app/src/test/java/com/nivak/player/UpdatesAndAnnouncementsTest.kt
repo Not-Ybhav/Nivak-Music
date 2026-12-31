@@ -171,7 +171,7 @@ class UpdatesAndAnnouncementsTest {
         assertNotNull("Expected announcements.json at repo root", target)
         val items = UpdateMetadataParser.parseAnnouncementsJson(target!!.readText(Charsets.UTF_8))
         assertTrue("announcements.json should contain active release announcement", items.isNotEmpty())
-        assertEquals("hotfix-2026-12-30-android11-streaming", items.first().id)
+        assertEquals("release-2.6.0-2026-12-31", items.first().id)
         assertTrue(items.all { it.id.isNotBlank() && it.title.isNotBlank() && it.message.isNotBlank() })
     }
 }

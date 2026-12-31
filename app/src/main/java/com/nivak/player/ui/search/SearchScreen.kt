@@ -129,10 +129,14 @@ fun SearchScreen(
     results: SearchResult,
     isSearching: Boolean,
     recentSearches: List<String>,
+    recentSearchItems: List<com.nivak.player.data.repository.RecentSearchUiItem> = recentSearches.map {
+        com.nivak.player.data.repository.RecentSearchUiItem(it)
+    },
     currentSongId: Long?,
     listState: LazyListState,
     onQueryChange: (String) -> Unit,
     onSubmitQuery: (String) -> Unit,
+    onSaveRecentMeta: (query: String, title: String, subtitle: String?, artworkUrl: String?, isArtist: Boolean) -> Unit = { _, _, _, _, _ -> },
     onDeleteRecent: (String) -> Unit,
     onClearRecent: () -> Unit,
     onPlaySong: (Song, List<Song>) -> Unit,
@@ -248,7 +252,7 @@ fun SearchScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(tokens.background)
+            .background(if (com.nivak.player.ui.theme.LocalHasGlobalAmbientBg.current) Color.Transparent else tokens.background)
     ) {
         // Header + Search Input Field
         Text(
@@ -420,8 +424,13 @@ fun SearchScreen(
             contentPadding = PaddingValues(top = 4.dp, bottom = 156.dp)
         ) {
             if (query.isBlank()) {
-                // 1. Recent Searches (newest first, X per item, Clear all button)
-                if (recentSearches.isNotEmpty()) {
+                // 1. Recent Searches (newest first with artwork thumbnail, subtitle, X per item, Clear all button)
+                val historyRows = if (recentSearchItems.isNotEmpty()) {
+                    recentSearchItems
+                } else {
+                    recentSearches.map { com.nivak.player.data.repository.RecentSearchUiItem(it) }
+                }
+                if (historyRows.isNotEmpty()) {
                     item(key = "recent_header") {
                         Row(
                             modifier = Modifier
@@ -436,28 +445,62 @@ fun SearchScreen(
                             }
                         }
                     }
-                    items(recentSearches, key = { "rec_${it.lowercase()}" }) { item ->
+                    items(historyRows, key = { "rec_${it.query.lowercase()}" }) { item ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
-                                    runSearchNow(item, saveHistory = true)
+                                    runSearchNow(item.title.ifBlank { item.query }, saveHistory = true)
                                     keyboardController?.hide()
                                 }
-                                .padding(horizontal = 20.dp, vertical = 9.dp),
+                                .padding(horizontal = 20.dp, vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(Icons.Rounded.History, contentDescription = null, tint = tokens.textMuted, modifier = Modifier.size(19.dp))
+                            if (!item.artworkUrl.isNullOrBlank()) {
+                                AlbumArt(
+                                    artworkUri = item.artworkUrl,
+                                    seed = item.title,
+                                    shape = if (item.isArtist) CircleShape else RoundedCornerShape(8.dp),
+                                    maxSizePx = 144,
+                                    modifier = Modifier.size(46.dp)
+                                )
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .size(46.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(tokens.surfaceElevated),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.History,
+                                        contentDescription = null,
+                                        tint = tokens.textMuted,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
                             Spacer(modifier = Modifier.width(12.dp))
-                            Text(
-                                text = item,
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = tokens.textPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                            IconButton(onClick = { onDeleteRecent(item) }, modifier = Modifier.size(30.dp)) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = item.title,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = FontWeight.Medium,
+                                    color = tokens.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                item.subtitle?.takeIf { it.isNotBlank() }?.let { sub ->
+                                    Text(
+                                        text = sub,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = tokens.textMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            IconButton(onClick = { onDeleteRecent(item.query) }, modifier = Modifier.size(30.dp)) {
                                 Icon(Icons.Rounded.Close, contentDescription = "Remove from history", tint = tokens.textMuted, modifier = Modifier.size(16.dp))
                             }
                         }
@@ -559,7 +602,7 @@ fun SearchScreen(
                                         .fillMaxWidth()
                                         .clickable {
                                             keyboardController?.hide()
-                                            onSubmitQuery(query)
+                                            onSaveRecentMeta(ent.title, ent.title, ent.subtitle.ifBlank { "Artist" }, ent.artworkUrl, true)
                                             onPlayYtItem(ent)
                                         }
                                         .padding(horizontal = 20.dp, vertical = 8.dp),
@@ -581,7 +624,7 @@ fun SearchScreen(
                                     isLiked = ent.id in likedOnlineKeys,
                                     onClick = {
                                         keyboardController?.hide()
-                                        onSubmitQuery(query)
+                                        onSaveRecentMeta(ent.title, ent.title, buildCleanYtSongSubtitle(ent), ent.artworkUrl, ent.kind == YtMusicItemKind.ARTIST)
                                         onPlayYtItem(ent)
                                     },
                                     onToggleLike = { onToggleLikeYtItem(ent) },
@@ -614,7 +657,7 @@ fun SearchScreen(
                                         item = top,
                                         onClick = {
                                             dismissKeyboard()
-                                            onSubmitQuery(query)
+                                            onSaveRecentMeta(top.title, top.title, top.subtitle.ifBlank { top.artist }, top.artworkUrl, top.kind == YtMusicItemKind.ARTIST)
                                             onPlayYtItem(top)
                                         },
                                         onMoreClick = { anchor -> activeMenu = SearchMenuTarget.Yt(top, anchor) }
@@ -656,7 +699,7 @@ fun SearchScreen(
                                         isLiked = songItem.id in likedOnlineKeys,
                                         onClick = {
                                             dismissKeyboard()
-                                            onSubmitQuery(query)
+                                            onSaveRecentMeta(songItem.title, songItem.title, buildCleanYtSongSubtitle(songItem), songItem.artworkUrl, false)
                                             onPlayYtItem(songItem)
                                         },
                                         onToggleLike = { onToggleLikeYtItem(songItem) },
@@ -680,7 +723,7 @@ fun SearchScreen(
                                             .fillMaxWidth()
                                             .clickable {
                                                 dismissKeyboard()
-                                                onSubmitQuery(query)
+                                                onSaveRecentMeta(artist.title, artist.title, artist.subtitle.ifBlank { "Artist" }, artist.artworkUrl, true)
                                                 onPlayYtItem(artist)
                                             }
                                             .padding(horizontal = 20.dp, vertical = 8.dp),
@@ -714,7 +757,7 @@ fun SearchScreen(
                                         isLiked = album.id in likedOnlineKeys,
                                         onClick = {
                                             dismissKeyboard()
-                                            onSubmitQuery(query)
+                                            onSaveRecentMeta(album.title, album.title, album.subtitle.ifBlank { album.artist.ifBlank { "Album" } }, album.artworkUrl, false)
                                             onPlayYtItem(album)
                                         },
                                         onToggleLike = { onToggleLikeYtItem(album) },
@@ -741,7 +784,7 @@ fun SearchScreen(
                                         isLiked = pl.id in likedOnlineKeys,
                                         onClick = {
                                             dismissKeyboard()
-                                            onSubmitQuery(query)
+                                            onSaveRecentMeta(pl.title, pl.title, pl.subtitle.ifBlank { "Playlist" }, pl.artworkUrl, false)
                                             onPlayYtItem(pl)
                                         },
                                         onToggleLike = { onToggleLikeYtItem(pl) },
@@ -823,7 +866,7 @@ fun SearchScreen(
                                         isLiked = key in likedOnlineKeys,
                                         onClick = {
                                             dismissKeyboard()
-                                            onSubmitQuery(query)
+                                            onSaveRecentMeta(addonTop.title, addonTop.title, addonTop.artist, addonTop.artworkUrl, false)
                                             onStreamOnlineTrack(addonTop)
                                         },
                                         onToggleLike = { onToggleLikeAddonTrack(addonTop) },
@@ -850,7 +893,7 @@ fun SearchScreen(
                                         isLiked = key in likedOnlineKeys,
                                         onClick = {
                                             dismissKeyboard()
-                                            onSubmitQuery(query)
+                                            onSaveRecentMeta(track.title, track.title, track.artist, track.artworkUrl, false)
                                             onStreamOnlineTrack(track)
                                         },
                                         onToggleLike = { onToggleLikeAddonTrack(track) },
@@ -1000,7 +1043,7 @@ fun SearchScreen(
                                         isPlaying = song.id == currentSongId,
                                         onClick = {
                                             dismissKeyboard()
-                                            onSubmitQuery(query)
+                                            onSaveRecentMeta(song.title, song.title, song.artist, song.artworkUri, false)
                                             onPlaySong(song, results.songs)
                                         },
                                         onToggleLike = { onToggleLikeLocalSong(song) },

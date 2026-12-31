@@ -32,11 +32,16 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -92,6 +97,8 @@ import com.nivak.player.domain.model.AppSettings
 import com.nivak.player.domain.model.AutoMixStyle
 import com.nivak.player.domain.model.CrossmixLength
 import com.nivak.player.domain.model.CrossmixStyle
+import com.nivak.player.domain.model.CrossmixStyleCategory
+import com.nivak.player.domain.model.CrossmixTempoMatch
 import com.nivak.player.domain.model.TransitionMode
 import com.nivak.player.ui.components.GlassOverlayCard
 import com.nivak.player.ui.theme.LocalHasGlobalAmbientBg
@@ -142,7 +149,7 @@ fun TransitionsSettingsPage(
     onOpenAutomixPerformance: () -> Unit,
     onCrossmixLengthChange: (CrossmixLength) -> Unit,
     onCrossmixStyleChange: (CrossmixStyle) -> Unit,
-    onCrossmixTempoMatchChange: (Boolean) -> Unit,
+    onCrossmixTempoMatchChange: (CrossmixTempoMatch) -> Unit,
     onCrossmixStuntsChange: (Boolean) -> Unit,
     onCrossmixAlwaysMixChange: (Boolean) -> Unit,
     onTestTransition: () -> Unit = {},
@@ -171,7 +178,7 @@ fun TransitionsSettingsPage(
     val transitionsEnabled = settings.transitionMode != TransitionMode.OFF
     val durationFloat = when (settings.transitionMode) {
         TransitionMode.CROSSMIX -> settings.crossmixLength.seconds.toFloat()
-        TransitionMode.AUTOMIX -> settings.crossfadeSeconds.coerceIn(3, 12).toFloat()
+        TransitionMode.AUTOMIX -> settings.crossfadeSeconds.coerceIn(1, 20).toFloat()
         else -> settings.crossfadeSeconds.coerceIn(1, 20).toFloat()
     }
     val overlapFraction = (0.14f + 0.38f * ((durationFloat - 1f) / 19f)).coerceIn(0.14f, 0.56f)
@@ -325,168 +332,88 @@ fun TransitionsSettingsPage(
                                         Spacer(modifier = Modifier.height(12.dp))
                                         when (mode) {
                                             TransitionMode.CROSSFADE -> {
-                                                val sec = settings.crossfadeSeconds.coerceIn(1, 20)
-                                                Row(
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                                    verticalAlignment = Alignment.CenterVertically
-                                                ) {
-                                                    Text(
-                                                        "Overlap duration",
-                                                        style = MaterialTheme.typography.titleSmall,
-                                                        fontWeight = FontWeight.SemiBold,
-                                                        color = tokens.textPrimary
-                                                    )
-                                                    Text(
-                                                        "${sec}s",
-                                                        style = MaterialTheme.typography.labelLarge,
-                                                        fontWeight = FontWeight.Bold,
-                                                        color = tokens.accent
-                                                    )
-                                                }
-                                                Spacer(modifier = Modifier.height(6.dp))
-                                                M3DottedSlider(
-                                                    value = sec.toFloat(),
-                                                    onValueChange = { onCrossfadeChange(it.roundToInt().coerceIn(1, 20)) },
-                                                    valueRange = 1f..20f
-                                                )
-                                                Spacer(modifier = Modifier.height(10.dp))
-                                                Row(
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                                ) {
-                                                    CrossfadeDurationPresets.forEach { preset ->
-                                                        val activePreset = sec == preset
-                                                        Box(
-                                                            modifier = Modifier
-                                                                .weight(1f)
-                                                                .clip(RoundedCornerShape(12.dp))
-                                                                .background(if (activePreset) tokens.accent else tokens.surfaceHighest)
-                                                                .pressableScale(0.94f)
-                                                                .clickable {
-                                                                    haptics.tick()
-                                                                    onCrossfadeChange(preset)
-                                                                }
-                                                                .padding(vertical = 8.dp),
-                                                            contentAlignment = Alignment.Center
-                                                        ) {
-                                                            Text(
-                                                                text = "${preset}s",
-                                                                style = MaterialTheme.typography.labelMedium,
-                                                                fontWeight = FontWeight.Bold,
-                                                                color = if (activePreset) tokens.onAccent else tokens.textSecondary
-                                                            )
-                                                        }
-                                                    }
-                                                }
-                                                Spacer(modifier = Modifier.height(10.dp))
-                                                TransitionInlineSwitchRow(
-                                                    title = "Keep gapless albums intact",
-                                                    subtitle = "Preserve continuous album transitions without fading",
-                                                    checked = settings.gaplessPlayback,
-                                                    onCheckedChange = onGaplessChange
+                                                FadeDurationOptions(
+                                                    description = "Fades the outgoing song down while fading the incoming song up over the selected overlap.",
+                                                    durationSeconds = settings.crossfadeSeconds.coerceIn(1, 20),
+                                                    onDurationChange = onCrossfadeChange,
+                                                    gapless = settings.gaplessPlayback,
+                                                    onGaplessChange = onGaplessChange
                                                 )
                                             }
 
                                             TransitionMode.AUTOMIX -> {
-                                                val sec = settings.crossfadeSeconds.coerceIn(3, 12)
-                                                Text(
-                                                    "Automix intensity",
-                                                    style = MaterialTheme.typography.titleSmall,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    color = tokens.textPrimary
+                                                FadeDurationOptions(
+                                                    description = "Overlaps the outgoing and incoming tracks with smooth volume & phrasing hand-over.",
+                                                    durationSeconds = settings.crossfadeSeconds.coerceIn(1, 20),
+                                                    onDurationChange = onCrossfadeChange,
+                                                    gapless = settings.gaplessPlayback,
+                                                    onGaplessChange = onGaplessChange
                                                 )
-                                                Spacer(modifier = Modifier.height(8.dp))
-                                                TransitionsSegmentedBar(
-                                                    options = AutoMixStyle.entries.map { "${it.displayName} (${it.defaultSeconds}s)" },
-                                                    selectedIndex = AutoMixStyle.entries.indexOf(settings.autoMixStyle),
-                                                    onSelect = { idx ->
-                                                        haptics.tick()
-                                                        onAutoMixStyleChange(AutoMixStyle.entries[idx])
-                                                    }
-                                                )
-                                                Spacer(modifier = Modifier.height(10.dp))
-                                                Row(
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                                    verticalAlignment = Alignment.CenterVertically
-                                                ) {
-                                                    Text(
-                                                        "Beat blend window",
-                                                        style = MaterialTheme.typography.bodyMedium,
-                                                        fontWeight = FontWeight.Medium,
-                                                        color = tokens.textPrimary
-                                                    )
-                                                    Text(
-                                                        "${sec}s",
-                                                        style = MaterialTheme.typography.labelLarge,
-                                                        fontWeight = FontWeight.Bold,
-                                                        color = tokens.accent
-                                                    )
-                                                }
-                                                Spacer(modifier = Modifier.height(4.dp))
-                                                M3DottedSlider(
-                                                    value = sec.toFloat(),
-                                                    onValueChange = { onCrossfadeChange(it.roundToInt().coerceIn(3, 12)) },
-                                                    valueRange = 3f..12f
-                                                )
-                                                Spacer(modifier = Modifier.height(8.dp))
-                                                TransitionInlineSwitchRow(
-                                                    title = "Mix album tracks",
-                                                    subtitle = "Allow smart crossfades between tracks of the same album",
-                                                    checked = settings.autoMixMixAlbumTracks,
-                                                    onCheckedChange = onAutoMixMixAlbumChange
-                                                )
-                                                TransitionInlineSwitchRow(
-                                                    title = "Mini-player art transition",
-                                                    subtitle = "Smoothly blend cover art on MiniPlayer during mix",
-                                                    checked = settings.autoMixMiniPlayerArtTransition,
-                                                    onCheckedChange = onAutoMixMiniArtChange
-                                                )
-                                                Row(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .clip(RoundedCornerShape(14.dp))
-                                                        .clickable(onClick = onOpenAutomixPerformance)
-                                                        .padding(vertical = 8.dp),
-                                                    verticalAlignment = Alignment.CenterVertically
-                                                ) {
-                                                    Icon(Icons.Rounded.Speed, null, tint = tokens.accent, modifier = Modifier.size(18.dp))
-                                                    Spacer(modifier = Modifier.width(10.dp))
-                                                    Text(
-                                                        "CPU Performance",
-                                                        style = MaterialTheme.typography.bodyMedium,
-                                                        color = tokens.textPrimary,
-                                                        modifier = Modifier.weight(1f)
-                                                    )
-                                                    Text(
-                                                        settings.autoMixPerformanceMode.displayName,
-                                                        style = MaterialTheme.typography.bodySmall,
-                                                        color = tokens.accent
-                                                    )
-                                                    Spacer(modifier = Modifier.width(4.dp))
-                                                    Icon(Icons.Rounded.ChevronRight, null, tint = tokens.textMuted, modifier = Modifier.size(18.dp))
-                                                }
                                             }
 
                                             TransitionMode.CROSSMIX -> {
                                                 Text(
-                                                    "Mix length",
+                                                    text = "DJ-style: reads tempo, beats, key, energy and vocals, then picks the best transition and beat-matches",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = tokens.textMuted
+                                                )
+                                                Spacer(modifier = Modifier.height(14.dp))
+                                                Text(
+                                                    "Length",
                                                     style = MaterialTheme.typography.titleSmall,
                                                     fontWeight = FontWeight.SemiBold,
                                                     color = tokens.textPrimary
                                                 )
+                                                Text(
+                                                    "How long the two songs play together",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = tokens.textMuted
+                                                )
                                                 Spacer(modifier = Modifier.height(8.dp))
                                                 val lengths = listOf(CrossmixLength.SHORT, CrossmixLength.MEDIUM, CrossmixLength.LONG)
                                                 TransitionsSegmentedBar(
-                                                    options = lengths.map { "${it.displayName} (${it.seconds}s)" },
-                                                    selectedIndex = lengths.indexOf(settings.crossmixLength).coerceAtLeast(1),
+                                                    options = lengths.map { it.displayName },
+                                                    selectedIndex = lengths.indexOf(settings.crossmixLength).coerceIn(0, 2),
                                                     onSelect = { idx ->
                                                         haptics.tick()
                                                         onCrossmixLengthChange(lengths[idx])
                                                     }
                                                 )
-                                                Spacer(modifier = Modifier.height(10.dp))
+                                                Spacer(modifier = Modifier.height(14.dp))
+                                                Text(
+                                                    "Tempo match",
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = tokens.textPrimary
+                                                )
+                                                Text(
+                                                    "How far the slower song may be sped up to match beats",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = tokens.textMuted
+                                                )
+                                                Spacer(modifier = Modifier.height(8.dp))
+                                                val tempoModes = CrossmixTempoMatch.entries
+                                                TransitionsSegmentedBar(
+                                                    options = tempoModes.map { it.displayName },
+                                                    selectedIndex = tempoModes.indexOf(settings.crossmixTempoMatch).coerceAtLeast(0),
+                                                    onSelect = { idx ->
+                                                        haptics.tick()
+                                                        onCrossmixTempoMatchChange(tempoModes[idx])
+                                                    }
+                                                )
+                                                Spacer(modifier = Modifier.height(14.dp))
+                                                Text(
+                                                    "Transition style",
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = tokens.textPrimary
+                                                )
+                                                Text(
+                                                    "Let Nivak pick the one that fits each pair, or pin one",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = tokens.textMuted
+                                                )
+                                                Spacer(modifier = Modifier.height(8.dp))
                                                 Row(
                                                     modifier = Modifier
                                                         .fillMaxWidth()
@@ -494,38 +421,85 @@ fun TransitionsSettingsPage(
                                                         .background(tokens.surfaceHighest.copy(alpha = 0.7f))
                                                         .pressableScale(0.97f)
                                                         .clickable { showStylePickerDialog = true }
-                                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                                        .padding(horizontal = 14.dp, vertical = 12.dp),
                                                     verticalAlignment = Alignment.CenterVertically
                                                 ) {
-                                                    Icon(Icons.Rounded.Tune, null, tint = tokens.accent, modifier = Modifier.size(18.dp))
-                                                    Spacer(modifier = Modifier.width(10.dp))
-                                                    Column(modifier = Modifier.weight(1f)) {
-                                                        Text("Transition style", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = tokens.textPrimary)
-                                                        Text(settings.crossmixStyle.description, style = MaterialTheme.typography.bodySmall, color = tokens.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                                    }
-                                                    Text(settings.crossmixStyle.displayName, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = tokens.accent)
-                                                    Spacer(modifier = Modifier.width(2.dp))
+                                                    Text(
+                                                        text = settings.crossmixStyle.displayName,
+                                                        style = MaterialTheme.typography.bodyMedium,
+                                                        fontWeight = FontWeight.Medium,
+                                                        color = tokens.textPrimary,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.weight(1f)
+                                                    )
+                                                    Spacer(modifier = Modifier.width(8.dp))
                                                     Icon(Icons.Rounded.ChevronRight, null, tint = tokens.textMuted, modifier = Modifier.size(18.dp))
                                                 }
-                                                Spacer(modifier = Modifier.height(8.dp))
-                                                TransitionInlineSwitchRow(
-                                                    title = "Tempo match",
-                                                    subtitle = "Align BPM gently across outgoing and incoming phrases",
-                                                    checked = settings.crossmixTempoMatch,
-                                                    onCheckedChange = onCrossmixTempoMatchChange
-                                                )
+                                                Spacer(modifier = Modifier.height(10.dp))
                                                 TransitionInlineSwitchRow(
                                                     title = "Stunts",
-                                                    subtitle = "Allow musical filter sweeps & drop hand-offs",
+                                                    subtitle = "Backspins, tape stops, risers and drops when energy jumps",
                                                     checked = settings.crossmixStunts,
                                                     onCheckedChange = onCrossmixStuntsChange
                                                 )
                                                 TransitionInlineSwitchRow(
                                                     title = "Always mix",
-                                                    subtitle = "Force Crossmix even between short or same-album tracks",
+                                                    subtitle = "Overlap every change, even when beats don't align",
                                                     checked = settings.crossmixAlwaysMix,
                                                     onCheckedChange = onCrossmixAlwaysMixChange
                                                 )
+
+                                                Spacer(modifier = Modifier.height(12.dp))
+                                                Column(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .clip(RoundedCornerShape(16.dp))
+                                                        .background(tokens.surfaceHighest.copy(alpha = 0.45f))
+                                                        .padding(14.dp)
+                                                ) {
+                                                    Text(
+                                                        text = "Crossmix status",
+                                                        style = MaterialTheme.typography.labelLarge,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = tokens.textPrimary
+                                                    )
+                                                    Spacer(modifier = Modifier.height(4.dp))
+                                                    Text(
+                                                        text = autoMixStatusText.ifBlank { "Waiting for next song to plan mix" },
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = tokens.textMuted
+                                                    )
+                                                    Spacer(modifier = Modifier.height(12.dp))
+                                                    Button(
+                                                        onClick = {
+                                                            haptics.confirm()
+                                                            onTestTransition()
+                                                        },
+                                                        enabled = hasQueueForTest,
+                                                        shape = CircleShape,
+                                                        colors = ButtonDefaults.buttonColors(
+                                                            containerColor = tokens.accent,
+                                                            contentColor = tokens.onAccent
+                                                        ),
+                                                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .pressableScale(0.97f)
+                                                    ) {
+                                                        Text(
+                                                            text = "Test on this song",
+                                                            style = MaterialTheme.typography.titleSmall,
+                                                            fontWeight = FontWeight.Bold
+                                                        )
+                                                    }
+                                                    Spacer(modifier = Modifier.height(6.dp))
+                                                    Text(
+                                                        text = "Plans the mix into the next song and jumps just before it",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = tokens.textMuted
+                                                    )
+                                                }
                                             }
 
                                             else -> Unit
@@ -534,56 +508,55 @@ fun TransitionsSettingsPage(
                                 )
                             }
 
-                            // Test on this song CTA (M3 pill button matching Yuma)
-                            FilledTonalButton(
-                                onClick = {
-                                    haptics.confirm()
-                                    onTestTransition()
-                                },
-                                shape = CircleShape,
-                                colors = ButtonDefaults.filledTonalButtonColors(
-                                    containerColor = tokens.accent.copy(alpha = if (tokens.isDark) 0.22f else 0.16f),
-                                    contentColor = tokens.accent
-                                ),
-                                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .scrollCurveItem()
-                                    .pressableScale(0.97f)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.PlayArrow,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = if (hasQueueForTest) "Test on this song" else "Test transition (queue 2+ songs)",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-
-                            // Live status pill (if active during playback)
-                            if (autoMixStatusText.isNotBlank()) {
-                                Row(
+                            if (settings.transitionMode != TransitionMode.CROSSMIX) {
+                                FilledTonalButton(
+                                    onClick = {
+                                        haptics.confirm()
+                                        onTestTransition()
+                                    },
+                                    shape = CircleShape,
+                                    colors = ButtonDefaults.filledTonalButtonColors(
+                                        containerColor = tokens.accent.copy(alpha = if (tokens.isDark) 0.22f else 0.16f),
+                                        contentColor = tokens.accent
+                                    ),
+                                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .scrollCurveItem()
-                                        .clip(RoundedCornerShape(18.dp))
-                                        .background(tokens.accent.copy(alpha = 0.12f))
-                                        .border(0.75.dp, tokens.accent.copy(alpha = 0.30f), RoundedCornerShape(18.dp))
-                                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                                        .pressableScale(0.97f)
                                 ) {
-                                    Icon(Icons.Rounded.GraphicEq, null, tint = tokens.accent, modifier = Modifier.size(18.dp))
-                                    Spacer(modifier = Modifier.width(10.dp))
-                                    Text(
-                                        text = autoMixStatusText,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = tokens.textPrimary
+                                    Icon(
+                                        imageVector = Icons.Rounded.PlayArrow,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(20.dp)
                                     )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = if (hasQueueForTest) "Test on this song" else "Test transition (queue 2+ songs)",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                                if (autoMixStatusText.isNotBlank()) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .scrollCurveItem()
+                                            .clip(RoundedCornerShape(18.dp))
+                                            .background(tokens.accent.copy(alpha = 0.12f))
+                                            .border(0.75.dp, tokens.accent.copy(alpha = 0.30f), RoundedCornerShape(18.dp))
+                                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(Icons.Rounded.GraphicEq, null, tint = tokens.accent, modifier = Modifier.size(18.dp))
+                                        Spacer(modifier = Modifier.width(10.dp))
+                                        Text(
+                                            text = autoMixStatusText,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = tokens.textPrimary
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -602,61 +575,58 @@ fun TransitionsSettingsPage(
             showCloseButton = false,
             onDismiss = { showStylePickerDialog = false }
         ) { dismiss ->
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                CrossmixStyle.entries.chunked(2).forEach { pair ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        pair.forEach { style ->
-                            val isSel = settings.crossmixStyle == style
-                            val shape = RoundedCornerShape(18.dp)
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(shape)
-                                    .background(if (isSel) tokens.accent.copy(alpha = 0.18f) else tokens.surfaceHighest.copy(alpha = 0.65f))
-                                    .border(
-                                        width = if (isSel) 1.25.dp else 0.75.dp,
-                                        color = if (isSel) tokens.accent else tokens.divider,
-                                        shape = shape
-                                    )
-                                    .pressableScale(0.95f)
-                                    .clickable {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Let Nivak pick the one that fits each pair, or pin one",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = tokens.textMuted
+                )
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(2),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 390.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    item(key = "auto_tile", span = { GridItemSpan(2) }) {
+                        CrossmixStyleGridTile(
+                            label = CrossmixStyle.AUTO.displayName,
+                            selected = settings.crossmixStyle == CrossmixStyle.AUTO,
+                            onClick = {
+                                haptics.tick()
+                                onCrossmixStyleChange(CrossmixStyle.AUTO)
+                                dismiss()
+                            }
+                        )
+                    }
+                    CrossmixStyleCategory.entries.forEach { cat ->
+                        val catStyles = CrossmixStyle.entries.filter { it.category == cat }
+                        if (catStyles.isNotEmpty()) {
+                            item(key = "hdr_${cat.name}", span = { GridItemSpan(2) }) {
+                                Text(
+                                    text = cat.displayName,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = tokens.accent,
+                                    modifier = Modifier.padding(top = 6.dp, bottom = 2.dp)
+                                )
+                            }
+                            items(catStyles, key = { it.name }) { style ->
+                                CrossmixStyleGridTile(
+                                    label = style.displayName,
+                                    selected = settings.crossmixStyle == style,
+                                    onClick = {
                                         haptics.tick()
                                         onCrossmixStyleChange(style)
                                         dismiss()
                                     }
-                                    .padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = style.displayName,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (isSel) tokens.accent else tokens.textPrimary
-                                    )
-                                    if (isSel) {
-                                        Icon(Icons.Rounded.Check, null, tint = tokens.accent, modifier = Modifier.size(16.dp))
-                                    }
-                                }
-                                Text(
-                                    text = style.description,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = tokens.textMuted,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
                     }
                 }
-                Spacer(modifier = Modifier.height(6.dp))
+                Spacer(modifier = Modifier.height(4.dp))
                 Button(
                     onClick = dismiss,
                     shape = CircleShape,
@@ -1174,5 +1144,127 @@ private fun TransitionInlineSwitchRow(
         }
         Spacer(modifier = Modifier.width(12.dp))
         NivakSwitch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+@Composable
+private fun FadeDurationOptions(
+    description: String,
+    durationSeconds: Int,
+    onDurationChange: (Int) -> Unit,
+    gapless: Boolean,
+    onGaplessChange: (Boolean) -> Unit
+) {
+    val tokens = NivakThemeTokens.colors
+    val haptics = rememberNivakHaptics()
+    val sec = durationSeconds.coerceIn(1, 20)
+
+    Text(
+        text = description,
+        style = MaterialTheme.typography.bodySmall,
+        color = tokens.textMuted
+    )
+    Spacer(modifier = Modifier.height(12.dp))
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = "Transition duration",
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = tokens.textPrimary
+        )
+        Text(
+            text = "${sec}s",
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.Bold,
+            color = tokens.accent
+        )
+    }
+    Spacer(modifier = Modifier.height(8.dp))
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        CrossfadeDurationPresets.forEach { preset ->
+            val activePreset = sec == preset
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(
+                        if (activePreset) tokens.accent.copy(alpha = 0.22f) else tokens.surfaceHighest.copy(alpha = 0.55f)
+                    )
+                    .border(
+                        width = if (activePreset) 1.dp else 0.dp,
+                        color = if (activePreset) tokens.accent else Color.Transparent,
+                        shape = RoundedCornerShape(12.dp)
+                    )
+                    .pressableScale(0.94f)
+                    .clickable {
+                        haptics.tick()
+                        onDurationChange(preset)
+                    }
+                    .padding(vertical = 8.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "${preset}s",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = if (activePreset) FontWeight.Bold else FontWeight.Medium,
+                    color = if (activePreset) tokens.accent else tokens.textSecondary
+                )
+            }
+        }
+    }
+    Spacer(modifier = Modifier.height(6.dp))
+    M3DottedSlider(
+        value = sec.toFloat(),
+        onValueChange = { onDurationChange(it.roundToInt().coerceIn(1, 20)) },
+        valueRange = 1f..20f
+    )
+    Spacer(modifier = Modifier.height(8.dp))
+    TransitionInlineSwitchRow(
+        title = "Keep gapless albums intact",
+        subtitle = "Play back-to-back album tracks without fading",
+        checked = gapless,
+        onCheckedChange = onGaplessChange
+    )
+}
+
+@Composable
+private fun CrossmixStyleGridTile(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    val tokens = NivakThemeTokens.colors
+    val shape = RoundedCornerShape(14.dp)
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(44.dp)
+            .clip(shape)
+            .background(if (selected) tokens.accent.copy(alpha = 0.20f) else tokens.surfaceHighest.copy(alpha = 0.65f))
+            .border(
+                width = if (selected) 1.25.dp else 0.75.dp,
+                color = if (selected) tokens.accent else tokens.glassBorder,
+                shape = shape
+            )
+            .pressableScale(0.95f)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            color = if (selected) tokens.accent else tokens.textPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }

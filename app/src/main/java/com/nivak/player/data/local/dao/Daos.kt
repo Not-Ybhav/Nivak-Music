@@ -70,6 +70,9 @@ interface SongDao {
     @Query("UPDATE songs SET embeddedLyrics = :embeddedLyrics WHERE id = :songId")
     suspend fun setEmbeddedLyrics(songId: Long, embeddedLyrics: String?)
 
+    @Query("UPDATE songs SET artworkUri = :artworkUri WHERE id = :songId")
+    suspend fun setArtworkUri(songId: Long, artworkUri: String?)
+
     @Query("DELETE FROM songs WHERE id = :songId")
     suspend fun deleteSongById(songId: Long)
 

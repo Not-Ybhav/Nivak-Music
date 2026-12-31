@@ -71,6 +71,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -150,6 +151,7 @@ data class IntegrationsActions(
     val onStartLastfmBrowserAuth: () -> Unit = {},
     val onCancelLastfmAuth: () -> Unit = {},
     val onSaveLastfmApiCredentials: (apiKey: String, apiSecret: String, endpoint: String) -> Unit = { _, _, _ -> },
+    val onSetLastfmEndpoint: (String) -> Unit = {},
     val onSetLastfmEnabled: (Boolean) -> Unit = {},
     val onSetLastfmScrobbleEnabled: (Boolean) -> Unit = {},
     val onSetLastfmNowPlayingEnabled: (Boolean) -> Unit = {},
@@ -383,7 +385,6 @@ internal fun LastFmSettingsPage(
 ) {
     val context = LocalContext.current
     val tokens = NivakThemeTokens.colors
-    var showApiKeyDialog by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier
@@ -402,10 +403,8 @@ internal fun LastFmSettingsPage(
                         .clickable {
                             if (state.lastfmHasSession) {
                                 actions.onSetLastfmEnabled(!settings.lastfmEnabled)
-                            } else if (state.lastfmHasApiCreds) {
-                                actions.onStartLastfmBrowserAuth()
                             } else {
-                                showApiKeyDialog = true
+                                actions.onStartLastfmBrowserAuth()
                             }
                         }
                         .padding(horizontal = 2.dp, vertical = 14.dp),
@@ -445,8 +444,7 @@ internal fun LastFmSettingsPage(
                         checked = settings.lastfmEnabled,
                         onCheckedChange = { checked ->
                             if (checked && !state.lastfmHasSession) {
-                                if (state.lastfmHasApiCreds) actions.onStartLastfmBrowserAuth()
-                                else showApiKeyDialog = true
+                                actions.onStartLastfmBrowserAuth()
                             } else {
                                 actions.onSetLastfmEnabled(checked)
                             }
@@ -482,6 +480,18 @@ internal fun LastFmSettingsPage(
                         subtitle = "Show live currently playing track on Last.fm",
                         checked = settings.lastfmNowPlayingEnabled,
                         onCheckedChange = actions.onSetLastfmNowPlayingEnabled
+                    )
+                    IntegrationSwitchRow(
+                        icon = Icons.Rounded.Link,
+                        title = "Use Libre.fm instead of Last.fm",
+                        subtitle = "Free open-source scrobbling without Last.fm Pro",
+                        checked = settings.lastfmEndpoint == LastFmClient.LIBREFM_API_ENDPOINT,
+                        onCheckedChange = { useLibre ->
+                            actions.onSetLastfmEndpoint(
+                                if (useLibre) LastFmClient.LIBREFM_API_ENDPOINT
+                                else LastFmClient.DEFAULT_API_ENDPOINT
+                            )
+                        }
                     )
                 }
             }
@@ -587,7 +597,7 @@ internal fun LastFmSettingsPage(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = state.lastfmError ?: "Approve Nivak in your browser, then return here. Waiting for Last.fm approval…",
+                        text = state.lastfmError ?: "Log in and approve Nivak on Last.fm in your browser, then return here.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = if (state.lastfmError != null) MaterialTheme.colorScheme.error else tokens.textSecondary
                     )
@@ -596,94 +606,30 @@ internal fun LastFmSettingsPage(
             confirmButton = {
                 val url = state.lastfmAuthUrl
                 if (!url.isNullOrBlank()) {
-                    TextButton(onClick = {
-                        runCatching {
-                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(onClick = {
+                            val loginUrl = url.replace(
+                                "https://www.last.fm/api/auth?",
+                                "https://www.last.fm/login?next=/api/auth%3F"
+                            ).replace("&token=", "%26token%3D")
+                            runCatching {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(loginUrl)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                            }
+                        }) {
+                            Text("Last.fm Login", color = tokens.accent)
                         }
-                    }) {
-                        Text("Open Last.fm again", color = tokens.accent)
+                        TextButton(onClick = {
+                            runCatching {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                            }
+                        }) {
+                            Text("Authorize", color = tokens.accent)
+                        }
                     }
                 }
             },
             dismissButton = {
                 TextButton(onClick = actions.onCancelLastfmAuth) {
-                    Text("Cancel", color = tokens.textSecondary)
-                }
-            }
-        )
-    }
-
-    if (showApiKeyDialog) {
-        var keyInput by remember { mutableStateOf("") }
-        var secretInput by remember { mutableStateOf("") }
-        var useLibre by remember { mutableStateOf(settings.lastfmEndpoint == LastFmClient.LIBREFM_API_ENDPOINT) }
-        AlertDialog(
-            onDismissRequest = { showApiKeyDialog = false },
-            containerColor = tokens.dialogBg,
-            title = { Text("Last.fm API credentials", color = tokens.textPrimary) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = "Enter your Last.fm API key & shared secret from last.fm/api/account/create. Keys stay encrypted on device.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = tokens.textSecondary
-                    )
-                    OutlinedTextField(
-                        value = keyInput,
-                        onValueChange = { keyInput = it },
-                        label = { Text("API Key") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = secretInput,
-                        onValueChange = { secretInput = it },
-                        label = { Text("Shared Secret") },
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable { useLibre = !useLibre }
-                            .padding(vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("Use Libre.fm instead of Last.fm", style = MaterialTheme.typography.bodySmall, color = tokens.textPrimary, modifier = Modifier.weight(1f))
-                        NivakSwitch(checked = useLibre, onCheckedChange = { useLibre = it }, activeColor = tokens.accent)
-                    }
-                    TextButton(
-                        onClick = {
-                            runCatching {
-                                context.startActivity(
-                                    Intent(Intent.ACTION_VIEW, Uri.parse("https://www.last.fm/api/account/create"))
-                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                )
-                            }
-                        }
-                    ) {
-                        Icon(Icons.Rounded.Link, null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Create Last.fm API key")
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = keyInput.isNotBlank() && secretInput.isNotBlank(),
-                    onClick = {
-                        val endpoint = if (useLibre) LastFmClient.LIBREFM_API_ENDPOINT else LastFmClient.DEFAULT_API_ENDPOINT
-                        actions.onSaveLastfmApiCredentials(keyInput, secretInput, endpoint)
-                        showApiKeyDialog = false
-                    }
-                ) {
-                    Text("Save", color = tokens.accent)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showApiKeyDialog = false }) {
                     Text("Cancel", color = tokens.textSecondary)
                 }
             }
@@ -1757,6 +1703,13 @@ private fun IntegrationSliderRow(
     onValueChange: (Float) -> Unit
 ) {
     val tokens = NivakThemeTokens.colors
+    var dragValue by remember { mutableStateOf<Float?>(null) }
+    val clampedExternal = sliderValue.coerceIn(valueRange.start, valueRange.endInclusive)
+    LaunchedEffect(clampedExternal) {
+        if (dragValue != null && kotlin.math.abs((dragValue ?: 0f) - clampedExternal) < 0.001f) {
+            dragValue = null
+        }
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1780,8 +1733,12 @@ private fun IntegrationSliderRow(
             )
         }
         Slider(
-            value = sliderValue.coerceIn(valueRange.start, valueRange.endInclusive),
-            onValueChange = onValueChange,
+            value = (dragValue ?: clampedExternal).coerceIn(valueRange.start, valueRange.endInclusive),
+            onValueChange = { next ->
+                dragValue = next
+                onValueChange(next)
+            },
+            onValueChangeFinished = { dragValue = null },
             valueRange = valueRange,
             steps = steps,
             colors = SliderDefaults.colors(

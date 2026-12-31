@@ -48,6 +48,9 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import coil.imageLoader
+import coil.request.ImageRequest
+import coil.size.Precision
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -119,6 +122,10 @@ class PlaybackController @Inject constructor(
     private val cachedHeatmapsBySongId = ConcurrentHashMap<Long, com.nivak.player.domain.player.BestPartAnalyzer.Heatmap>()
     private val cachedLyricsBySongId = ConcurrentHashMap<Long, List<com.nivak.player.domain.model.LyricLine>>()
     private var lastUpgradeCheckedKey: String = ""
+    private var inFlightUpgradeSongId: Long? = null
+    private val upgradedSuccessSongIds = java.util.Collections.synchronizedSet(HashSet<Long>())
+    private val upgradeAttemptsBySongId = ConcurrentHashMap<Long, Int>()
+    private val preloadedArtworkUris = java.util.Collections.synchronizedSet(LinkedHashSet<String>())
     private val likedOnlineSongIds = mutableSetOf<Long>()
     private val revertedSongIds = mutableSetOf<Long>()
     private val originalThumbnailSongIds = mutableSetOf<Long>()
@@ -378,6 +385,11 @@ class PlaybackController @Inject constructor(
                     cancelSleepTimer()
                 }
                 syncFromController(mc)
+                if (playbackState == Player.STATE_READY) {
+                    _uiState.value.currentSong?.let { current ->
+                        maybeTriggerQualityUpgrade(current)
+                    }
+                }
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
@@ -726,6 +738,59 @@ class PlaybackController @Inject constructor(
                 )
             }
             widgetUpdater.scheduleUpdate(_uiState.value, latestAllSongs, latestRecentlyPlayed, force = true)
+            preloadUpcomingThumbnails(mc, queue, idx)
+        }
+    }
+
+    private fun preloadUpcomingThumbnails(mc: MediaController, queue: List<Song>, currentIdx: Int) {
+        if (queue.isEmpty() || currentIdx !in queue.indices) return
+        val timeline = mc.currentTimeline
+        val upcomingIndices = buildList {
+            var cursor = currentIdx
+            repeat(3) {
+                val nextIdx = if (!timeline.isEmpty && cursor in 0 until timeline.windowCount) {
+                    timeline.getNextWindowIndex(cursor, mc.repeatMode, mc.shuffleModeEnabled)
+                } else {
+                    cursor + 1
+                }
+                if (nextIdx == androidx.media3.common.C.INDEX_UNSET ||
+                    nextIdx !in queue.indices ||
+                    nextIdx == currentIdx ||
+                    nextIdx in this
+                ) {
+                    return@buildList
+                }
+                add(nextIdx)
+                cursor = nextIdx
+            }
+        }
+        val imageLoader = context.imageLoader
+        upcomingIndices.forEach { targetIdx ->
+            val rawUri = queue[targetIdx].artworkUri?.trim().takeIf { !it.isNullOrBlank() } ?: return@forEach
+            val upgradedUri = com.nivak.player.data.addons.BitChordParser.upgradeArtworkUrl(rawUri) ?: rawUri
+            listOf(upgradedUri, rawUri).distinct().forEach { uri ->
+                val added = synchronized(preloadedArtworkUris) {
+                    if (uri in preloadedArtworkUris) {
+                        false
+                    } else {
+                        if (preloadedArtworkUris.size >= 90) {
+                            preloadedArtworkUris.firstOrNull()?.let { preloadedArtworkUris.remove(it) }
+                        }
+                        preloadedArtworkUris.add(uri)
+                        true
+                    }
+                }
+                if (added) {
+                    imageLoader.enqueue(
+                        ImageRequest.Builder(context)
+                            .data(uri)
+                            .size(1024)
+                            .precision(Precision.INEXACT)
+                            .allowHardware(true)
+                            .build()
+                    )
+                }
+            }
         }
     }
 
@@ -912,7 +977,11 @@ class PlaybackController @Inject constructor(
      * by silently pre-buffering on MusicService's standbyPlayer and executing a sample-aligned
      * role swap with zero playback pause, delay, or progress-bar jump.
      */
-    fun upgradeCurrentStream(targetSongId: Long, upgradedSong: Song) {
+    fun upgradeCurrentStream(
+        targetSongId: Long,
+        upgradedSong: Song,
+        onSwapIoFailure: (() -> Unit)? = null
+    ) {
         val mc = controller ?: return
         val currentIdx = mc.currentMediaItemIndex
         val currentId = mc.currentMediaItem?.mediaId?.toLongOrNull()
@@ -949,6 +1018,7 @@ class PlaybackController @Inject constructor(
             }
             if (result?.resultCode == SessionResult.RESULT_SUCCESS) {
                 com.nivak.player.util.AppLogger.log("QualityUpgrade", "Seamless swap OK id=$targetSongId -> ${keptSong.codec} ${keptSong.bitrateKbps}kbps")
+                upgradedSuccessSongIds.add(targetSongId)
                 songCache[targetSongId] = keptSong
                 val shouldBePlaying = wasPlayingBeforeUpgrade || mc.playWhenReady || mc.isPlaying
                 if (shouldBePlaying) {
@@ -965,14 +1035,19 @@ class PlaybackController @Inject constructor(
                 }
                 syncFromController(mc)
             } else if (result?.resultCode == SessionResult.RESULT_ERROR_IO) {
-                // Addon URL could not open/buffer on standbyPlayer — keep active YouTube Music playback uninterrupted!
-                setUpgradingQuality(false)
+                // Addon URL could not open/buffer on standbyPlayer — allow fallback addon or keep YT Music active
+                if (onSwapIoFailure != null) {
+                    onSwapIoFailure.invoke()
+                } else {
+                    setUpgradingQuality(false)
+                }
             } else {
                 // Safe fallback if dual-player swap could not run (e.g. IPC error): upgrade active item cleanly
                 val idx = mc.currentMediaItemIndex
                 if (idx in 0 until mc.mediaItemCount) {
                     val preservePosMs = mc.currentPosition.coerceAtLeast(0L)
                     val wasPlaying = wasPlayingBeforeUpgrade || mc.playWhenReady || mc.isPlaying || !isManuallyPausedByUser
+                    upgradedSuccessSongIds.add(targetSongId)
                     songCache[targetSongId] = keptSong
                     mc.replaceMediaItem(idx, keptSong.toMediaItem())
                     if (preservePosMs > 0L) mc.seekTo(idx, preservePosMs)
@@ -1002,9 +1077,16 @@ class PlaybackController @Inject constructor(
      * Next/Prev skip, auto-advance, or AutoMix) to Hi-Res Lossless whenever an enabled
      * Nivak addon can supply a higher-quality copy.
      */
-    private fun maybeTriggerQualityUpgrade(song: Song, resetKey: Boolean = false) {
+    private fun maybeTriggerQualityUpgrade(
+        song: Song,
+        resetKey: Boolean = false,
+        excludedAddonIds: Set<String> = emptySet()
+    ) {
         if (song.id in revertedSongIds) {
-            qualityUpgradeJob?.cancel()
+            if (inFlightUpgradeSongId == song.id) {
+                qualityUpgradeJob?.cancel()
+                inFlightUpgradeSongId = null
+            }
             setUpgradingQuality(false)
             return
         }
@@ -1014,20 +1096,34 @@ class PlaybackController @Inject constructor(
             song.folderPath.startsWith("bitchord://") ||
             song.folderPath.startsWith("ytmusic://")
         if (!isOnline || song.isLossless) {
-            qualityUpgradeJob?.cancel()
+            if (inFlightUpgradeSongId == song.id) {
+                qualityUpgradeJob?.cancel()
+                inFlightUpgradeSongId = null
+            }
             setUpgradingQuality(false)
             return
         }
-        val attemptKey = "${song.id}"
-        if (!resetKey && attemptKey == lastUpgradeCheckedKey) return
+        if (song.id in upgradedSuccessSongIds && !resetKey) {
+            return
+        }
+        if (resetKey) {
+            upgradeAttemptsBySongId.remove(song.id)
+            upgradedSuccessSongIds.remove(song.id)
+        } else {
+            if (inFlightUpgradeSongId == song.id && excludedAddonIds.isEmpty()) return
+            if ((upgradeAttemptsBySongId[song.id] ?: 0) >= 2 && excludedAddonIds.isEmpty()) return
+        }
 
-        lastUpgradeCheckedKey = attemptKey
+        lastUpgradeCheckedKey = "${song.id}"
+        inFlightUpgradeSongId = song.id
         resolveYtVideoIdFromSong(song)?.let { originalYtVideoIdBySongId[song.id] = it }
         qualityUpgradeJob?.cancel()
 
         qualityUpgradeJob = scope.launch {
             try {
-                val activeAddons = addonRepository.awaitLoaded().filter { it.enabled && !it.requiresBitChordAuth }
+                val activeAddons = addonRepository.awaitLoaded().filter {
+                    it.enabled && !it.requiresBitChordAuth && it.id !in excludedAddonIds
+                }
                 if (activeAddons.isEmpty()) {
                     com.nivak.player.util.AppLogger.log("QualityUpgrade", "Skip '${song.title}' — no enabled addons")
                     setUpgradingQuality(false)
@@ -1037,14 +1133,20 @@ class PlaybackController @Inject constructor(
                 setUpgradingQuality(true)
 
                 var resolvedDurMs = song.durationMs.takeIf { it > 0L } ?: controller?.duration?.takeIf { it > 0L } ?: 0L
+                var polledMs = 0L
                 if (resolvedDurMs <= 0L) {
-                    repeat(6) {
-                        delay(70L)
+                    repeat(24) {
+                        delay(100L)
+                        polledMs += 100L
                         resolvedDurMs = controller?.duration?.takeIf { it > 0L } ?: song.durationMs.takeIf { it > 0L } ?: 0L
                         if (resolvedDurMs > 0L) return@repeat
                     }
                 }
+                if (polledMs < 200L && excludedAddonIds.isEmpty()) {
+                    delay(200L - polledMs)
+                }
 
+                upgradeAttemptsBySongId[song.id] = (upgradeAttemptsBySongId[song.id] ?: 0) + 1
                 val ref = com.nivak.player.data.addons.BitChordParser.decodeSongRef(song.folderPath)
                 val durSec = (resolvedDurMs / 1000L).toInt()
                 val queryTrack = com.nivak.player.data.addons.AddonSearchTrack(
@@ -1059,17 +1161,27 @@ class PlaybackController @Inject constructor(
                 )
 
                 val tolerance = runCatching { settingsDataStore.settings.first().addonTrackLengthToleranceSec }.getOrDefault(5)
-                // Brief settle window so rapid skipping doesn't burn paid addon daily API quotas
-                delay(320L)
                 val upgradeRes = runCatching {
                     addonClient.resolveAddonUpgradeResult(
                         orderedAddons = activeAddons,
                         track = queryTrack,
-                        toleranceSec = tolerance
+                        toleranceSec = tolerance,
+                        excludedAddonIds = excludedAddonIds
                     )
                 }.getOrNull()
                 val upgrade = (upgradeRes as? com.nivak.player.data.addons.AddonResult.Success)?.data
-                if (upgrade != null && (upgrade.second.isLossless || upgrade.second.bitrateKbps > song.bitrateKbps + 64)) {
+                val stream = upgrade?.second
+                val isQualBetter = stream != null && (
+                    stream.isLossless ||
+                        stream.isAtmos ||
+                        stream.bitrateKbps >= 240 ||
+                        stream.bitrateKbps > song.bitrateKbps + 32 ||
+                        stream.codec.lowercase() in setOf("flac", "alac", "wav", "aiff") ||
+                        stream.qualityLabel.contains("lossless", true) ||
+                        stream.qualityLabel.contains("hi-res", true) ||
+                        stream.qualityLabel.contains("high", true)
+                    )
+                if (upgrade != null && isQualBetter) {
                     val (upTrack, upStream) = upgrade
                     com.nivak.player.util.AppLogger.log(
                         "QualityUpgrade",
@@ -1084,7 +1196,17 @@ class PlaybackController @Inject constructor(
                         ),
                         upStream
                     )
-                    upgradeCurrentStream(song.id, upgradedSong)
+                    val canRetryAnotherAddon = excludedAddonIds.size < activeAddons.size - 1
+                    upgradeCurrentStream(
+                        targetSongId = song.id,
+                        upgradedSong = upgradedSong,
+                        onSwapIoFailure = if (canRetryAnotherAddon) {
+                            {
+                                val nextExcluded = excludedAddonIds + upStream.addonId
+                                maybeTriggerQualityUpgrade(song, resetKey = false, excludedAddonIds = nextExcluded)
+                            }
+                        } else null
+                    )
                 } else {
                     setUpgradingQuality(false)
                     val err = upgradeRes as? com.nivak.player.data.addons.AddonResult.Error
@@ -1100,6 +1222,9 @@ class PlaybackController @Inject constructor(
                     }
                 }
             } finally {
+                if (inFlightUpgradeSongId == song.id) {
+                    inFlightUpgradeSongId = null
+                }
                 // Only after current track Hi-Res upgrade finishes (or finds none), preload the next track for AutoMix!
                 preloadNextQueueTrackForAutoMix(expectedCurrentSongId = song.id)
             }
@@ -1516,9 +1641,7 @@ class PlaybackController @Inject constructor(
     }
 
     private fun recordPlayedTrackForHistory(song: Song) {
-        if (song.artist.isNotBlank()) {
-            onlineLibraryStore.recordArtistPlay(song.artist)
-        }
+        onlineLibraryStore.recordSongPlay(song)
         val sig = trackSignature(song.title, song.artist)
         if (sig.isNotBlank()) {
             recentlyPlayedTrackSigs.remove(sig)

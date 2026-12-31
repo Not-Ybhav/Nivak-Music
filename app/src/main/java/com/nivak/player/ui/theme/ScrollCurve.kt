@@ -10,13 +10,12 @@ import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
-import androidx.compose.foundation.gestures.horizontalDrag
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
@@ -214,49 +213,106 @@ fun M3DottedSlider(
     val haptics = rememberNivakHaptics()
     val reducedMotion = LocalPrefersReducedMotion.current
     val span = (valueRange.endInclusive - valueRange.start).coerceAtLeast(1e-6f)
-    val fraction = ((value - valueRange.start) / span).coerceIn(0f, 1f)
+    val externalFraction = ((value - valueRange.start) / span).coerceIn(0f, 1f)
 
     var isDragging by remember { mutableStateOf(false) }
-    var widthPx by remember { mutableIntStateOf(0) }
+    var dragFraction by remember { mutableStateOf<Float?>(null) }
+
+    // Hold local drag position briefly after lift so async backing state never snaps thumb backward
+    LaunchedEffect(isDragging, externalFraction) {
+        if (!isDragging && dragFraction != null) {
+            val df = dragFraction ?: return@LaunchedEffect
+            if (abs(externalFraction - df) < 0.015f) {
+                dragFraction = null
+            } else {
+                kotlinx.coroutines.delay(220L)
+                dragFraction = null
+            }
+        }
+    }
+
+    val targetFraction = dragFraction ?: externalFraction
     val displayFraction by animateFloatAsState(
-        targetValue = fraction,
-        animationSpec = if (isDragging || reducedMotion) snap() else spring(dampingRatio = 0.8f, stiffness = 500f),
+        targetValue = targetFraction,
+        animationSpec = if (isDragging || dragFraction != null || reducedMotion) {
+            snap()
+        } else {
+            spring(dampingRatio = 0.85f, stiffness = 620f)
+        },
         label = "m3_dotted_frac"
     )
     val currentOnChange by rememberUpdatedState(onValueChange)
 
-    fun dispatchFrac(raw: Float) {
-        if (!enabled) return
-        var f = raw.coerceIn(0f, 1f)
+    fun stepSnapAndDispatch(rawFrac: Float): Float {
+        if (!enabled) return externalFraction
+        var f = rawFrac.coerceIn(0f, 1f)
         if (steps > 0) {
             val stepIdx = (f * (steps + 1)).roundToInt().coerceIn(0, steps + 1)
             f = stepIdx.toFloat() / (steps + 1)
         }
         currentOnChange(valueRange.start + f * span)
+        return f
     }
 
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(34.dp)
+            .height(40.dp)
             .graphicsLayer { alpha = if (enabled) 1f else 0.45f }
-            .onSizeChanged { widthPx = it.width }
             .pointerInput(valueRange, steps, enabled) {
                 if (!enabled) return@pointerInput
+                val padPx = 8.dp.toPx()
+                val usableW = (size.width.toFloat() - padPx * 2f).coerceAtLeast(1f)
+                fun fracAt(x: Float): Float = ((x - padPx) / usableW).coerceIn(0f, 1f)
+
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
-                    val w = widthPx.toFloat().coerceAtLeast(1f)
-                    isDragging = true
-                    haptics.tick()
-                    dispatchFrac(down.position.x / w)
-                    val slop = awaitHorizontalTouchSlopOrCancellation(down.id) { change, _ ->
-                        change.consume()
-                        dispatchFrac(change.position.x / w)
-                    }
-                    if (slop != null) {
-                        horizontalDrag(slop.id) { change ->
+                    var locked = false
+                    var lastSent = -1f
+                    val lockSlop = viewConfiguration.touchSlop * 0.35f
+                    val yieldSlop = viewConfiguration.touchSlop
+
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id }
+                            ?: event.changes.firstOrNull()
+                            ?: break
+                        if (!change.pressed) {
+                            if (!locked) {
+                                // Single tap anywhere along the slider jumps directly there
+                                change.consume()
+                                haptics.tick()
+                                dragFraction = stepSnapAndDispatch(fracAt(change.position.x))
+                            }
+                            break
+                        }
+                        val dx = change.position.x - down.position.x
+                        val dy = change.position.y - down.position.y
+                        if (!locked) {
+                            if (abs(dx) >= lockSlop && abs(dx) >= abs(dy) * 0.65f) {
+                                locked = true
+                                isDragging = true
+                                haptics.tick()
+                                change.consume()
+                                val f = stepSnapAndDispatch(fracAt(change.position.x))
+                                dragFraction = f
+                                lastSent = f
+                            } else if (abs(dy) > yieldSlop && abs(dy) > abs(dx) * 1.35f) {
+                                // Vertical scroll gesture — yield cleanly to parent LazyColumn
+                                break
+                            }
+                        } else {
                             change.consume()
-                            dispatchFrac(change.position.x / w)
+                            val rawF = fracAt(change.position.x)
+                            dragFraction = if (steps > 0) {
+                                val idx = (rawF * (steps + 1)).roundToInt().coerceIn(0, steps + 1)
+                                idx.toFloat() / (steps + 1)
+                            } else {
+                                rawF
+                            }
+                            if (abs(rawF - lastSent) > 0.001f) {
+                                lastSent = stepSnapAndDispatch(rawF)
+                            }
                         }
                     }
                     isDragging = false
@@ -277,7 +333,8 @@ fun M3DottedSlider(
                     endX = padX + usableW
                 )
                 onDrawBehind {
-                    val filled = usableW * displayFraction.coerceIn(0f, 1f)
+                    val fNow = (dragFraction ?: displayFraction).coerceIn(0f, 1f)
+                    val filled = usableW * fNow
                     val thumbX = padX + filled
                     drawRoundRect(
                         color = tokens.surfaceHighest,

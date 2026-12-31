@@ -220,7 +220,7 @@ fun Modifier.playerSharedElement(key: String): Modifier {
     val animatedScope = LocalPlayerAnimatedScope.current ?: return this
     return with(sharedScope) {
         this@playerSharedElement.sharedElement(
-            state = rememberSharedContentState(key = key),
+            sharedContentState = rememberSharedContentState(key = key),
             animatedVisibilityScope = animatedScope,
             boundsTransform = PlayerLyricsBoundsTransform
         )

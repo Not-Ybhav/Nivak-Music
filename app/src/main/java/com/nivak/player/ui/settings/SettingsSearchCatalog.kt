@@ -74,7 +74,7 @@ enum class SettingsDestination(val displayName: String) {
     AUTOMIX_PERFORMANCE("Automix performance"),
     CONTENT_PREFERENCES("Content Preferences"),
     APPEARANCE("Appearance"),
-    GRAPHICS("Graphics & Performance"),
+    GRAPHICS("Look and Feel"),
     LOCAL_MUSIC("Local music"),
     SPOTIFY_CANVAS("Spotify Canvas"),
     STREAMING("Streaming"),
@@ -83,7 +83,12 @@ enum class SettingsDestination(val displayName: String) {
     LASTFM("Last.fm"),
     PO_TOKEN("PO Token Generator"),
     ADDONS("Sources & Addons"),
-    EQUALIZER("Equalizer & DSP"),
+    AUDIO_LAB("Audio Lab"),
+    AUDIO_LAB_STAGE("Stage"),
+    AUDIO_LAB_FX("Audio FX"),
+    AUDIO_LAB_PITCH_SPEED("Pitch & Speed"),
+    AUDIO_LAB_PASS("Audio Pass"),
+    EQUALIZER("Equalizer"),
     BACKUP_RESTORE("Backup & Restore"),
     APP_UPDATE("App update"),
     ANNOUNCEMENTS("Announcements"),
@@ -122,6 +127,7 @@ sealed interface SettingsSearchHit {
 
 data class SettingsSearchCallbacks(
     val onDynamicColorChange: (Boolean) -> Unit = {},
+    val onColorFromCustomBgChange: (Boolean) -> Unit = {},
     val onReducedEffectsChange: (Boolean) -> Unit = {},
     val onForceMaxRefreshRateChange: (Boolean) -> Unit = {},
     val onHideStatusBarChange: (Boolean) -> Unit = {},
@@ -251,8 +257,28 @@ object SettingsSearchCatalog {
             "theme dark light color profile player style lyrics font wallpaper"
         ),
         Candidate(
-            SettingsSearchHit.MenuHit("menu_playback", "Playback", "Output precision, loudness, AutoMix, Bluetooth, crossfade & equalizer", "Menu", SettingsDestination.PLAYBACK, Icons.Rounded.GraphicEq),
-            "audio engine sound quality 32-bit 16-bit pcm float automix crossfade gapless call"
+            SettingsSearchHit.MenuHit("menu_playback", "Playback", "Skip silence, buffering, Bluetooth, gapless & haptics", "Menu", SettingsDestination.PLAYBACK, Icons.Rounded.GraphicEq),
+            "skip silence buffering bluetooth call gapless haptics"
+        ),
+        Candidate(
+            SettingsSearchHit.MenuHit("menu_audio_lab", "Audio Lab", "Equalizer, spatial stage, audio FX, quality, transitions & passthrough", "Menu", SettingsDestination.AUDIO_LAB, Icons.Rounded.Equalizer),
+            "audio lab dsp eq stage 3d reverb 8d loudness spatial quality transitions crossmix pass dac"
+        ),
+        Candidate(
+            SettingsSearchHit.MenuHit("menu_stage", "Stage", "3D acoustic room with draggable vocal, stereo, ambience & sub sources", "Audio Lab", SettingsDestination.AUDIO_LAB_STAGE, Icons.Rounded.GraphicEq),
+            "stage 3d room spatializer speaker headphones positioning"
+        ),
+        Candidate(
+            SettingsSearchHit.MenuHit("menu_audio_fx", "Audio FX", "Reverb, 8D Audio, Loudness & Dynamics, and Spatial Audio", "Audio Lab", SettingsDestination.AUDIO_LAB_FX, Icons.Rounded.Tune),
+            "reverb 8d rotation loudness compressor dynamics spatial crossfeed mono"
+        ),
+        Candidate(
+            SettingsSearchHit.MenuHit("menu_pitch_speed", "Pitch & Speed", "Adjust tempo & pitch or pick Slowed + Reverb & Sped Up templates", "Audio Lab", SettingsDestination.AUDIO_LAB_PITCH_SPEED, Icons.Rounded.Speed),
+            "pitch speed tempo slowed reverb sped up deep vocals nightcore"
+        ),
+        Candidate(
+            SettingsSearchHit.MenuHit("menu_audio_pass", "Audio Pass", "USB DAC bit-perfect passthrough, hi-res 32-bit, resampler & codecs", "Audio Lab • Playback", SettingsDestination.AUDIO_LAB_PASS, Icons.Rounded.BluetoothAudio),
+            "audio pass bit perfect usb dac hi-res 32-bit float resampler bluetooth ldac signal path"
         ),
         Candidate(
             SettingsSearchHit.MenuHit("menu_content", "Content Preferences", "Home sections, speed dial, music videos & podcasts", "Menu", SettingsDestination.CONTENT_PREFERENCES, Icons.Rounded.DashboardCustomize),
@@ -263,8 +289,8 @@ object SettingsSearchCatalog {
             "telegram tdlib channel streaming lossless bot"
         ),
         Candidate(
-            SettingsSearchHit.MenuHit("menu_addons", "Sources & Addons", "BitChord Hi-Res addons, source order & download folder", "Menu", SettingsDestination.ADDONS, Icons.Rounded.Extension),
-            "bitchord addons sources hi-res flac lossless tolerance folder"
+            SettingsSearchHit.MenuHit("menu_addons", "Audio Quality & Sources", "BitChord Hi-Res addons, source order & download folder", "Audio Lab • Playback", SettingsDestination.ADDONS, Icons.Rounded.Extension),
+            "audio quality bitchord addons sources hi-res flac lossless tolerance folder"
         ),
         Candidate(
             SettingsSearchHit.MenuHit("menu_local", "Local music", "Select device folders & filter non-music audio clips", "Menu", SettingsDestination.LOCAL_MUSIC, Icons.Rounded.FolderOpen),
@@ -275,8 +301,8 @@ object SettingsSearchCatalog {
             "offline save mp3 flac opus wifi liked"
         ),
         Candidate(
-            SettingsSearchHit.MenuHit("menu_equalizer", "Equalizer & DSP", "Seven-band EQ, bass boost & spatial virtualizer", "Playback", SettingsDestination.EQUALIZER, Icons.Rounded.Equalizer),
-            "eq dsp bass boost virtualizer bands presets"
+            SettingsSearchHit.MenuHit("menu_equalizer", "Equalizer", "10-band parametric EQ, preamp, response curve & profiles", "Audio Lab", SettingsDestination.EQUALIZER, Icons.Rounded.Equalizer),
+            "eq dsp 10-band preamp presets json import export system equalizer"
         ),
         Candidate(
             SettingsSearchHit.MenuHit("menu_backup", "Backup & Restore", "Create or restore CSV backup for settings, playlists, likes & addons", "Data", SettingsDestination.BACKUP_RESTORE, Icons.Rounded.Backup),
@@ -307,37 +333,45 @@ object SettingsSearchCatalog {
             "about github developer vaibhav credits"
         ),
 
-        // ── Appearance Toggles & Values ──
+        // ── Appearance & Look and Feel Toggles & Values ──
         Candidate(
-            SettingsSearchHit.MenuHit("val_theme_mode", "Theme Mode", if (s.themeMode == com.nivak.player.domain.model.AppThemeMode.LIGHT) "Light" else "Dark", "Appearance", SettingsDestination.APPEARANCE, Icons.Rounded.Palette),
+            SettingsSearchHit.MenuHit("val_theme_mode", "Theme Mode", if (s.themeMode == com.nivak.player.domain.model.AppThemeMode.LIGHT) "Light" else "Dark", "Look and Feel", SettingsDestination.GRAPHICS, Icons.Rounded.Palette),
             "dark light theme mode"
         ),
         Candidate(
-            SettingsSearchHit.MenuHit("val_oled_dark", "OLED Dark", if (s.pureBlackDark) "Pure black (#000000)" else "Off", "Appearance", SettingsDestination.APPEARANCE, Icons.Rounded.Opacity),
+            SettingsSearchHit.MenuHit("val_oled_dark", "OLED Dark", if (s.pureBlackDark) "Pure black (#000000)" else "Off", "Look and Feel", SettingsDestination.GRAPHICS, Icons.Rounded.Opacity),
             "oled pure black amoled dark"
         ),
         Candidate(
-            SettingsSearchHit.ToggleHit("tog_dynamic_color", "Dynamic Theme (Playing Song)", "Theme Home, MiniPlayer & NavBar from active artwork", "Appearance", SettingsDestination.APPEARANCE, Icons.Rounded.ColorLens, s.dynamicSongTheme, onToggle = cb.onDynamicColorChange),
+            SettingsSearchHit.ToggleHit("tog_dynamic_color", "Dynamic Theme (Playing Song)", "Theme Home, MiniPlayer & NavBar from active artwork", "Look and Feel", SettingsDestination.GRAPHICS, Icons.Rounded.ColorLens, s.dynamicSongTheme, onToggle = cb.onDynamicColorChange),
             "dynamic color song artwork palette miniplayer navbar"
+        ),
+        Candidate(
+            SettingsSearchHit.MenuHit("val_custom_bg_image", "Custom Image Background", if (s.customBackgroundImageUri.isNotBlank()) "Custom wallpaper active" else "Not set", "Look and Feel", SettingsDestination.GRAPHICS, Icons.Rounded.Wallpaper),
+            "custom image background wallpaper photo files blur"
+        ),
+        Candidate(
+            SettingsSearchHit.ToggleHit("tog_custom_bg_color", "Pick Color from Custom Image", "Theme app colors from custom background image", "Look and Feel", SettingsDestination.GRAPHICS, Icons.Rounded.ColorLens, s.colorFromCustomBg, enabled = s.customBackgroundImageUri.isNotBlank(), onToggle = cb.onColorFromCustomBgChange),
+            "wallpaper palette pick color custom background image"
         ),
         Candidate(
             SettingsSearchHit.MenuHit("val_quick_picks_mode", "Quick Picks Display Mode", s.quickPicksDisplayMode.displayName, "Appearance • Home", SettingsDestination.APPEARANCE, Icons.Rounded.Style),
             "carousel card list quick picks home"
         ),
         Candidate(
-            SettingsSearchHit.MenuHit("val_home_bg_style", "Home Background Effect", s.homeBackgroundStyle.displayName, "Appearance • Graphics", SettingsDestination.GRAPHICS, Icons.Rounded.Wallpaper),
+            SettingsSearchHit.MenuHit("val_home_bg_style", "Home Background Effect", if (s.customBackgroundImageUri.isNotBlank()) "Disabled (Custom image)" else s.homeBackgroundStyle.displayName, "Look and Feel", SettingsDestination.GRAPHICS, Icons.Rounded.Wallpaper),
             "particles tonal circles rings mesh grid snow space lava aurora pixel dot"
         ),
         Candidate(
-            SettingsSearchHit.MenuHit("menu_graphics_perf", "Graphics & Performance", "Blur effects, background, parallax & refresh rate", "Appearance", SettingsDestination.GRAPHICS, Icons.Rounded.Speed),
-            "gpu graphics performance blur radius parallax startup background"
+            SettingsSearchHit.MenuHit("menu_graphics_perf", "Look and Feel", "Theme, dynamic colors, custom image, blur & background", "Menu", SettingsDestination.GRAPHICS, Icons.Rounded.Speed),
+            "look feel gpu graphics performance blur radius parallax startup background theme"
         ),
         Candidate(
-            SettingsSearchHit.MenuHit("menu_transitions", "Music Transitions", s.transitionMode.displayName, "Playback • Transitions", SettingsDestination.TRANSITIONS, Icons.Rounded.SwapHoriz),
+            SettingsSearchHit.MenuHit("menu_transitions", "Music Transitions", s.transitionMode.displayName, "Audio Lab • Playback", SettingsDestination.TRANSITIONS, Icons.Rounded.SwapHoriz),
             "crossfade crossmix automix transitions overlap tempo"
         ),
         Candidate(
-            SettingsSearchHit.ToggleHit("tog_reduced_glass", "Reduced Glass Effect", "Pause blur and heavy fluid gradients", "Appearance", SettingsDestination.APPEARANCE, Icons.Rounded.Opacity, s.reducedEffects, onToggle = cb.onReducedEffectsChange),
+            SettingsSearchHit.ToggleHit("tog_reduced_glass", "Reduced Glass Effect", "Pause blur and heavy fluid gradients", "Look and Feel", SettingsDestination.GRAPHICS, Icons.Rounded.Opacity, s.reducedEffects, onToggle = cb.onReducedEffectsChange),
             "blur transparency glass performance battery"
         ),
         Candidate(
@@ -397,37 +431,37 @@ object SettingsSearchCatalog {
             "lyrics blur inactive lines"
         ),
 
-        // ── Playback Settings ──
+        // ── Audio Lab & Playback Settings ──
         Candidate(
-            SettingsSearchHit.MenuHit("val_output_precision", "Output precision", s.outputPrecisionMode.displayName, "Playback", SettingsDestination.PLAYBACK, Icons.Rounded.GraphicEq),
-            "16-bit pcm 32-bit float audiotrack bit depth dac"
+            SettingsSearchHit.MenuHit("val_output_precision", "Hi-res output (32-bit)", s.outputPrecisionMode.displayName, "Audio Lab • Audio Pass", SettingsDestination.AUDIO_LAB_PASS, Icons.Rounded.GraphicEq),
+            "16-bit pcm 32-bit float audiotrack bit depth dac precision"
         ),
         Candidate(
-            SettingsSearchHit.ToggleHit("tog_loudness", "Loudness normalization", "Level every track to the same volume", "Playback", SettingsDestination.PLAYBACK, Icons.AutoMirrored.Rounded.VolumeUp, s.loudnessNormalization, onToggle = cb.onLoudnessNormalizationChange),
+            SettingsSearchHit.ToggleHit("tog_loudness", "Loudness normalization", "Level every track to the same volume", "Audio Lab • Audio FX", SettingsDestination.AUDIO_LAB_FX, Icons.AutoMirrored.Rounded.VolumeUp, s.loudnessNormalization, onToggle = cb.onLoudnessNormalizationChange),
             "replaygain volume normalization boost"
         ),
         Candidate(
-            SettingsSearchHit.ToggleHit("tog_loudness_speaker", "Disable on Phone Speaker", "Skip loudness boost on built-in speaker", "Playback", SettingsDestination.PLAYBACK, Icons.Rounded.PhoneAndroid, s.loudnessDisableOnSpeaker, onToggle = cb.onLoudnessDisableOnSpeakerChange),
+            SettingsSearchHit.ToggleHit("tog_loudness_speaker", "Disable on Phone Speaker", "Skip loudness boost on built-in speaker", "Audio Lab • Audio FX", SettingsDestination.AUDIO_LAB_FX, Icons.Rounded.PhoneAndroid, s.loudnessDisableOnSpeaker, onToggle = cb.onLoudnessDisableOnSpeakerChange),
             "speaker phone loudness"
         ),
         Candidate(
-            SettingsSearchHit.ToggleHit("tog_automix", "Automix", "Blend transitions between songs automatically", "Playback • AutoMix", SettingsDestination.PLAYBACK, Icons.Rounded.AutoAwesome, s.autoMixEnabled, onToggle = cb.onAutoMixEnabledChange),
+            SettingsSearchHit.ToggleHit("tog_automix", "Automix", "Blend transitions between songs automatically", "Audio Lab • Transitions", SettingsDestination.TRANSITIONS, Icons.Rounded.AutoAwesome, s.autoMixEnabled, onToggle = cb.onAutoMixEnabledChange),
             "crossfade blend beatmix dj transition"
         ),
         Candidate(
-            SettingsSearchHit.ToggleHit("tog_mix_album", "Mix album tracks", "Blend consecutive tracks from the same album", "Playback • AutoMix", SettingsDestination.PLAYBACK, Icons.Rounded.Album, s.autoMixMixAlbumTracks, onToggle = cb.onAutoMixMixAlbumTracksChange),
+            SettingsSearchHit.ToggleHit("tog_mix_album", "Mix album tracks", "Blend consecutive tracks from the same album", "Audio Lab • Transitions", SettingsDestination.TRANSITIONS, Icons.Rounded.Album, s.autoMixMixAlbumTracks, onToggle = cb.onAutoMixMixAlbumTracksChange),
             "album automix gapless"
         ),
         Candidate(
-            SettingsSearchHit.ToggleHit("tog_mini_art_trans", "Mini-player art transition", "Animate cover blend in mini-player during AutoMix", "Playback • AutoMix", SettingsDestination.PLAYBACK, Icons.Rounded.BurstMode, s.autoMixMiniPlayerArtTransition, onToggle = cb.onAutoMixMiniPlayerArtTransitionChange),
+            SettingsSearchHit.ToggleHit("tog_mini_art_trans", "Mini-player art transition", "Animate cover blend in mini-player during AutoMix", "Audio Lab • Transitions", SettingsDestination.TRANSITIONS, Icons.Rounded.BurstMode, s.autoMixMiniPlayerArtTransition, onToggle = cb.onAutoMixMiniPlayerArtTransitionChange),
             "miniplayer automix artwork"
         ),
         Candidate(
-            SettingsSearchHit.MenuHit("val_automix_style", "Automix style", s.autoMixStyle.displayName, "Playback • AutoMix", SettingsDestination.PLAYBACK, Icons.Rounded.Tune),
+            SettingsSearchHit.MenuHit("val_automix_style", "Automix style", s.autoMixStyle.displayName, "Audio Lab • Transitions", SettingsDestination.TRANSITIONS, Icons.Rounded.Tune),
             "smooth blend club sweep 3s 6s 9s"
         ),
         Candidate(
-            SettingsSearchHit.MenuHit("val_automix_perf", "Automix performance", s.autoMixPerformanceMode.displayName, "Playback • AutoMix", SettingsDestination.AUTOMIX_PERFORMANCE, Icons.Rounded.Speed),
+            SettingsSearchHit.MenuHit("val_automix_perf", "Automix performance", s.autoMixPerformanceMode.displayName, "Audio Lab • Transitions", SettingsDestination.AUTOMIX_PERFORMANCE, Icons.Rounded.Speed),
             "cpu balanced battery analysis"
         ),
         Candidate(
@@ -459,7 +493,7 @@ object SettingsSearchCatalog {
             "gapless continuous"
         ),
         Candidate(
-            SettingsSearchHit.ToggleHit("tog_eq_enable", "Enable DSP Engine", "Turn equalizer, bass boost & spatializer on or off", "Equalizer & DSP", SettingsDestination.EQUALIZER, Icons.Rounded.Equalizer, s.equalizerEnabled, onToggle = cb.onEqualizerEnabledChange),
+            SettingsSearchHit.ToggleHit("tog_eq_enable", "Enable Equalizer", "Turn 10-band Audio Lab equalizer on or off", "Audio Lab • Equalizer", SettingsDestination.EQUALIZER, Icons.Rounded.Equalizer, s.equalizerEnabled, onToggle = cb.onEqualizerEnabledChange),
             "equalizer eq bass boost"
         ),
 

@@ -27,6 +27,7 @@ truth = "1.4.4"
 appcompat = "1.7.0"
 materialIcons = "1.7.6"
 documentFile = "1.0.1"
+haze = "1.6.0"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
@@ -98,6 +99,10 @@ firebase-database = { group = "com.google.firebase", name = "firebase-database" 
 # Testing
 junit = { group = "junit", name = "junit", version.ref = "junit" }
 truth = { group = "com.google.truth", name = "truth", version.ref = "truth" }
+
+# Frosted Liquid Glass backdrop blur (API 31+ GPU + pre-API 31 fallback via StackBlur)
+haze = { group = "dev.chrisbanes.haze", name = "haze", version.ref = "haze" }
+haze-materials = { group = "dev.chrisbanes.haze", name = "haze-materials", version.ref = "haze" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

@@ -10,15 +10,20 @@ import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
 import com.nivak.player.domain.model.CrossmixStyle
+import com.nivak.player.domain.model.CrossmixStyleCategory
 import java.nio.ByteBuffer
 import kotlin.math.PI
-import kotlin.math.cos
+import kotlin.math.abs
+import kotlin.math.exp
 import kotlin.math.sin
-import kotlin.math.tan
+import kotlin.math.tanh
 
 /**
- * Real-time lightweight Crossmix filter processor supporting 16-bit PCM and 32-bit float.
- * Pass-through (inactive) whenever no Crossmix filter is applied.
+ * Click-free, per-sample-smoothed Crossmix crossover filter processor (16-bit PCM & 32-bit float).
+ *
+ * Uses a unified complementary 1-pole crossover (`lp` & `hp = x - lp`) with continuous per-frame
+ * exponential parameter smoothing for cutoff alpha, filter polarity blend, and wet mix, plus a
+ * soft-knee output ceiling so dual-player sweeps never click, zipper, or clip near track end.
  */
 @UnstableApi
 class NivakCrossmixAudioProcessor : BaseAudioProcessor() {
@@ -28,23 +33,26 @@ class NivakCrossmixAudioProcessor : BaseAudioProcessor() {
     @Volatile var mixActive: Boolean = false
     @Volatile var role: Role = Role.OUTGOING
     @Volatile var progress: Float = 0f
-    @Volatile var style: CrossmixStyle = CrossmixStyle.EVERYDAY
+    @Volatile var style: CrossmixStyle = CrossmixStyle.AUTO
     @Volatile var stuntsEnabled: Boolean = true
 
     private var channels = 2
     private var sampleRate = 48000
 
-    // Per-channel 1-pole state for zero-allocation low-pass / high-pass shaping
     private var lpState = FloatArray(8)
-    private var hpPrevIn = FloatArray(8)
-    private var hpPrevOut = FloatArray(8)
+    private var paramSmoothCoeff = 0.0008f
+    private var smoothedLpAlpha = 0.25f
+    private var smoothedWetMix = 0f
+    private var smoothedHpBlend = 0f // 0 = low-pass, 1 = high-pass
+    private var stateWarm = false
 
     fun resetTransition() {
         mixActive = false
         progress = 0f
+        smoothedWetMix = 0f
+        smoothedHpBlend = 0f
+        stateWarm = false
         lpState.fill(0f)
-        hpPrevIn.fill(0f)
-        hpPrevOut.fill(0f)
     }
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
@@ -55,18 +63,18 @@ class NivakCrossmixAudioProcessor : BaseAudioProcessor() {
         }
         channels = inputAudioFormat.channelCount.coerceIn(1, 8)
         sampleRate = inputAudioFormat.sampleRate.coerceAtLeast(8000)
+        // ~28ms smooth glide per parameter update prevents any zipper or step crackles
+        paramSmoothCoeff = (1.0 - exp(-1.0 / (sampleRate * 0.028))).toFloat().coerceIn(0.0001f, 0.05f)
         if (lpState.size < channels) {
             lpState = FloatArray(channels)
-            hpPrevIn = FloatArray(channels)
-            hpPrevOut = FloatArray(channels)
         }
         return inputAudioFormat
     }
 
     override fun onFlush() {
         lpState.fill(0f)
-        hpPrevIn.fill(0f)
-        hpPrevOut.fill(0f)
+        smoothedWetMix = 0f
+        stateWarm = false
     }
 
     override fun onReset() {
@@ -78,64 +86,111 @@ class NivakCrossmixAudioProcessor : BaseAudioProcessor() {
         if (remaining == 0) return
 
         val out = replaceOutputBuffer(remaining)
-        if (!mixActive || !stuntsEnabled) {
+        val activeNow = mixActive && stuntsEnabled
+        if (!activeNow && smoothedWetMix <= 0.0005f) {
+            smoothedWetMix = 0f
+            stateWarm = false
             out.put(inputBuffer)
             out.flip()
             return
         }
 
         val p = progress.coerceIn(0f, 1f)
-        // Compute cutoff alpha smoothly according to style & role
-        val (modeHighPass, cutoffHz, wetMix) = computeFilterTarget(role, style, p)
-        if (wetMix <= 0.01f) {
-            out.put(inputBuffer)
-            out.flip()
-            return
+        val (modeHighPass, cutoffHz, rawWetMix) = if (activeNow) {
+            computeFilterTarget(role, style, p)
+        } else {
+            Triple(smoothedHpBlend >= 0.5f, 1200f, 0f)
         }
 
-        val rc = 1.0f / (2.0f * PI.toFloat() * cutoffHz.coerceIn(80f, sampleRate * 0.42f))
+        val rc = 1.0f / (2.0f * PI.toFloat() * cutoffHz.coerceIn(60f, sampleRate * 0.40f))
         val dt = 1.0f / sampleRate.toFloat()
-        val lpAlpha = (dt / (rc + dt)).coerceIn(0.001f, 0.99f)
-        val hpAlpha = (rc / (rc + dt)).coerceIn(0.001f, 0.995f)
+        val targetLpAlpha = (dt / (rc + dt)).coerceIn(0.001f, 0.94f)
+        val targetHpBlend = if (modeHighPass) 1f else 0f
+        val targetWetMix = rawWetMix.coerceIn(0f, 0.85f)
 
         val encoding = inputAudioFormat.encoding
-        var ch = 0
         if (encoding == C.ENCODING_PCM_FLOAT) {
-            while (inputBuffer.remaining() >= 4) {
-                val sample = inputBuffer.float
-                val filtered = processSample(ch, sample, modeHighPass, lpAlpha, hpAlpha)
-                val blended = sample + (filtered - sample) * wetMix
-                out.putFloat(blended.coerceIn(-1.0f, 1.0f))
-                ch = (ch + 1) % channels
-            }
+            processFloat(inputBuffer, out, targetLpAlpha, targetHpBlend, targetWetMix)
         } else {
-            while (inputBuffer.remaining() >= 2) {
-                val s16 = inputBuffer.short.toFloat() / 32768f
-                val filtered = processSample(ch, s16, modeHighPass, lpAlpha, hpAlpha)
-                val blended = (s16 + (filtered - s16) * wetMix).coerceIn(-1.0f, 1.0f)
-                out.putShort((blended * 32767f).toInt().coerceIn(-32768, 32767).toShort())
-                ch = (ch + 1) % channels
-            }
+            processPcm16(inputBuffer, out, targetLpAlpha, targetHpBlend, targetWetMix)
         }
         out.flip()
     }
 
-    private fun processSample(
-        ch: Int,
-        x: Float,
-        highPass: Boolean,
-        lpAlpha: Float,
-        hpAlpha: Float
-    ): Float {
-        if (highPass) {
-            val y = hpAlpha * (hpPrevOut[ch] + x - hpPrevIn[ch])
-            hpPrevIn[ch] = x
-            hpPrevOut[ch] = y
-            return y
+    private fun processFloat(
+        inp: ByteBuffer,
+        out: ByteBuffer,
+        targetLpAlpha: Float,
+        targetHpBlend: Float,
+        targetWetMix: Float
+    ) {
+        val frameBytes = channels * 4
+        while (inp.remaining() >= frameBytes) {
+            advanceSmoothing(targetLpAlpha, targetHpBlend, targetWetMix)
+            for (ch in 0 until channels) {
+                val raw = inp.float
+                val x = if (raw.isFinite()) raw else 0f
+                val blended = filterAndLimitSample(ch, x)
+                out.putFloat(blended)
+            }
+        }
+        if (inp.hasRemaining()) {
+            out.put(inp)
+        }
+    }
+
+    private fun processPcm16(
+        inp: ByteBuffer,
+        out: ByteBuffer,
+        targetLpAlpha: Float,
+        targetHpBlend: Float,
+        targetWetMix: Float
+    ) {
+        val frameBytes = channels * 2
+        while (inp.remaining() >= frameBytes) {
+            advanceSmoothing(targetLpAlpha, targetHpBlend, targetWetMix)
+            for (ch in 0 until channels) {
+                val x = inp.short.toFloat() / 32768f
+                val blended = filterAndLimitSample(ch, x)
+                out.putShort((blended * 32767f).toInt().coerceIn(-32768, 32767).toShort())
+            }
+        }
+        if (inp.hasRemaining()) {
+            out.put(inp)
+        }
+    }
+
+    private inline fun advanceSmoothing(
+        targetLpAlpha: Float,
+        targetHpBlend: Float,
+        targetWetMix: Float
+    ) {
+        if (!stateWarm) {
+            smoothedLpAlpha = targetLpAlpha
+            smoothedHpBlend = targetHpBlend
+            // Always start wet mix at 0 so transition engagement glides in seamlessly
+            smoothedWetMix = 0f
+            stateWarm = true
+        }
+        smoothedLpAlpha += (targetLpAlpha - smoothedLpAlpha) * paramSmoothCoeff
+        smoothedHpBlend += (targetHpBlend - smoothedHpBlend) * paramSmoothCoeff
+        smoothedWetMix += (targetWetMix - smoothedWetMix) * paramSmoothCoeff
+    }
+
+    private inline fun filterAndLimitSample(ch: Int, x: Float): Float {
+        if (!stateWarm) {
+            lpState[ch] = x
+        }
+        val lp = lpState[ch] + smoothedLpAlpha * (x - lpState[ch])
+        lpState[ch] = lp
+        val hp = x - lp
+        val filtered = lp + (hp - lp) * smoothedHpBlend
+        val mixed = x + (filtered - x) * smoothedWetMix
+        // Soft-knee saturation prevents harsh digital clipping near 0 dBFS
+        return if (abs(mixed) > 0.90f) {
+            0.90f * tanh(mixed / 0.90f)
         } else {
-            val y = lpState[ch] + lpAlpha * (x - lpState[ch])
-            lpState[ch] = y
-            return y
+            mixed
         }
     }
 
@@ -144,40 +199,57 @@ class NivakCrossmixAudioProcessor : BaseAudioProcessor() {
         style: CrossmixStyle,
         p: Float
     ): Triple<Boolean, Float, Float> {
-        return when (style) {
-            CrossmixStyle.EVERYDAY -> {
+        return when {
+            style == CrossmixStyle.BASS_SWAP || style == CrossmixStyle.DROP_CUT || style == CrossmixStyle.VOCAL_HANDOFF -> {
                 if (role == Role.OUTGOING) {
-                    // Gently carve bass on outgoing track during middle-to-end so incoming kick pops cleanly
-                    val cutoff = 60f + (p * p) * 900f
-                    Triple(true, cutoff, (p * 1.15f).coerceIn(0f, 0.85f))
+                    val cutoff = 65f + (p * p) * 740f
+                    Triple(true, cutoff, (p * 1.1f).coerceIn(0f, 0.82f))
                 } else {
-                    val wet = ((1f - p) * 1.25f).coerceIn(0f, 0.85f)
-                    Triple(true, 340f * (1f - p) + 40f, wet)
+                    val cutoff = 380f * (1f - p) + 35f
+                    Triple(true, cutoff, ((1f - p) * 1.15f).coerceIn(0f, 0.82f))
                 }
             }
-            CrossmixStyle.LIFT -> {
+            style == CrossmixStyle.FILTER_SWEEP || style == CrossmixStyle.LOFI_MELT -> {
                 if (role == Role.OUTGOING) {
-                    Triple(true, 90f + p * 1600f, (p * 1.2f).coerceIn(0f, 0.92f))
+                    val cutoff = (8500f * (1f - p) * (1f - p) + 300f)
+                    Triple(false, cutoff, (p * 1.05f).coerceIn(0f, 0.85f))
                 } else {
-                    val cutoff = 420f + (p * p) * 12000f
-                    Triple(false, cutoff, (1f - p).coerceIn(0f, 0.90f))
+                    Triple(true, 950f * (1f - p) + 45f, ((1f - p) * 1.1f).coerceIn(0f, 0.82f))
                 }
             }
-            CrossmixStyle.FALL -> {
+            style.category == CrossmixStyleCategory.LIFT -> {
                 if (role == Role.OUTGOING) {
-                    val cutoff = (9500f * (1f - p) * (1f - p) + 260f)
-                    Triple(false, cutoff, (p * 1.1f).coerceIn(0f, 0.92f))
+                    Triple(true, 85f + p * 1400f, (p * 1.1f).coerceIn(0f, 0.85f))
+                } else {
+                    val cutoff = 480f + (p * p) * 11500f
+                    Triple(false, cutoff, (1f - p).coerceIn(0f, 0.85f))
+                }
+            }
+            style.category == CrossmixStyleCategory.FALL -> {
+                if (role == Role.OUTGOING) {
+                    val cutoff = (9000f * (1f - p) * (1f - p) + 280f)
+                    Triple(false, cutoff, (p * 1.1f).coerceIn(0f, 0.85f))
                 } else {
                     Triple(true, 180f * (1f - p) + 40f, (1f - p) * 0.45f)
                 }
             }
-            CrossmixStyle.FLAVOUR -> {
+            style.category == CrossmixStyleCategory.FLAVOUR -> {
                 if (role == Role.OUTGOING) {
                     val sweep = sin(p * PI.toFloat() * 0.5f)
-                    Triple(true, 110f + sweep * 1950f, (sweep * 0.95f).coerceIn(0f, 0.95f))
+                    Triple(true, 100f + sweep * 1750f, (sweep * 0.88f).coerceIn(0f, 0.85f))
                 } else {
                     val open = p * p
-                    Triple(false, 520f + open * 13500f, (1f - open).coerceIn(0f, 0.88f))
+                    Triple(false, 540f + open * 13000f, (1f - open).coerceIn(0f, 0.84f))
+                }
+            }
+            else -> {
+                // AUTO / SILK_BLEND / Everyday gentle sweep
+                if (role == Role.OUTGOING) {
+                    val cutoff = 60f + (p * p) * 820f
+                    Triple(true, cutoff, (p * 1.1f).coerceIn(0f, 0.80f))
+                } else {
+                    val wet = ((1f - p) * 1.15f).coerceIn(0f, 0.80f)
+                    Triple(true, 320f * (1f - p) + 40f, wet)
                 }
             }
         }

@@ -136,6 +136,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.lerp as lerpColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
@@ -164,6 +166,8 @@ import com.nivak.player.domain.model.SleepTimerState
 import com.nivak.player.domain.model.Song
 import com.nivak.player.ui.components.AlbumArt
 import com.nivak.player.ui.components.AnimatedArtworkOverlay
+import com.nivak.player.ui.components.AnimatedHeartLikeButton
+import com.nivak.player.ui.components.ArtworkDoubleTapHeartOverlay
 import com.nivak.player.ui.components.LocalMotionCanvasPolicy
 import com.nivak.player.ui.components.MotionCanvasPolicy
 import com.nivak.player.ui.components.AudioQualityBadge
@@ -171,6 +175,7 @@ import com.nivak.player.ui.components.ContextMenuAction
 import com.nivak.player.ui.components.EqualizerProgressBar
 import com.nivak.player.ui.components.GlassOverlayCard
 import com.nivak.player.ui.components.HeartbeatProgressBar
+import com.nivak.player.ui.components.NivakAnchorRegistry
 import com.nivak.player.ui.components.NivakContextMenu
 import com.nivak.player.ui.components.OscilloscopeProgressBar
 import com.nivak.player.ui.components.SquigglyWaveformProgressBar
@@ -718,6 +723,46 @@ private fun rememberPlayerMenuActions(
     }
 }
 
+internal data class ArtworkStardustPalette(
+    val primary: Color = Color.Unspecified,
+    val secondary: Color = Color.Unspecified
+)
+
+internal val LocalArtworkStardustPalette = staticCompositionLocalOf { ArtworkStardustPalette() }
+
+@Composable
+internal fun rememberStardustDynamicPalette(
+    artworkColors: List<Color>,
+    fallbackAccent: Color,
+    isDarkSurface: Boolean
+): ArtworkStardustPalette {
+    val rawPrimary = remember(artworkColors, fallbackAccent, isDarkSurface) {
+        val base = artworkColors.getOrElse(0) { fallbackAccent }
+        val lum = base.luminance()
+        when {
+            isDarkSurface && lum < 0.28f -> lerpColor(base, Color.White, ((0.30f - lum) * 1.45f).coerceIn(0.20f, 0.55f))
+            !isDarkSurface && lum > 0.72f -> lerpColor(base, Color(0xFF111318), 0.36f)
+            else -> base
+        }
+    }
+    val rawSecondary = remember(artworkColors, rawPrimary, fallbackAccent, isDarkSurface) {
+        val alt = artworkColors.firstOrNull { col ->
+            kotlin.math.abs(col.red - rawPrimary.red) +
+                kotlin.math.abs(col.green - rawPrimary.green) +
+                kotlin.math.abs(col.blue - rawPrimary.blue) > 0.20f
+        } ?: artworkColors.getOrElse(1) { fallbackAccent }
+        val lum = alt.luminance()
+        when {
+            isDarkSurface && lum < 0.22f -> lerpColor(alt, rawPrimary, 0.42f)
+            !isDarkSurface && lum > 0.78f -> lerpColor(alt, Color(0xFF1E2230), 0.32f)
+            else -> alt
+        }
+    }
+    val primary by animateColorAsState(rawPrimary, tween(900), label = "stardust_dyn_primary")
+    val secondary by animateColorAsState(rawSecondary, tween(900), label = "stardust_dyn_secondary")
+    return ArtworkStardustPalette(primary = primary, secondary = secondary)
+}
+
 @Composable
 private fun FullPlayerContent(
     song: Song,
@@ -735,7 +780,13 @@ private fun FullPlayerContent(
 ) {
     val isDark = NivakThemeTokens.colors.isDark
     val haptics = rememberNivakHaptics()
+    val stardustPalette = rememberStardustDynamicPalette(
+        artworkColors = artworkColors,
+        fallbackAccent = accent,
+        isDarkSurface = isDark || settings.playerTheme == PlayerThemeStyle.IMMERSIVE
+    )
 
+    CompositionLocalProvider(LocalArtworkStardustPalette provides stardustPalette) {
     when (settings.playerTheme) {
         PlayerThemeStyle.RETRO -> RetroPlayerLayout(
             song = song,
@@ -885,6 +936,7 @@ private fun FullPlayerContent(
             )
         }
     }
+    }
 }
 
 @Composable
@@ -936,7 +988,7 @@ private fun VinylStudioPlayerLayout(
                     horizontalArrangement = Arrangement.spacedBy(20.dp)
                 ) {
                     Column(
-                        modifier = Modifier.weight(0.45f).fillMaxHeight(),
+                        modifier = Modifier.weight(0.48f).fillMaxHeight(),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center
                     ) {
@@ -965,7 +1017,7 @@ private fun VinylStudioPlayerLayout(
                                 .padding(horizontal = 8.dp, vertical = 2.dp)
                         )
                     }
-                    Box(modifier = Modifier.weight(0.55f), contentAlignment = Alignment.Center) {
+                    Box(modifier = Modifier.weight(0.52f), contentAlignment = Alignment.Center) {
                         VinylStudioControlsDeck(
                             song = song,
                             playbackState = playbackState,
@@ -974,7 +1026,8 @@ private fun VinylStudioPlayerLayout(
                             settings = settings,
                             actions = actions,
                             state = state,
-                            ink = ink
+                            ink = ink,
+                            compactLandscape = true
                         )
                     }
                 }
@@ -1251,17 +1304,21 @@ private fun VinylStudioControlsDeck(
     settings: PlayerSettings,
     actions: PlayerActions,
     state: FullPlayerUiState,
-    ink: PlayerInkPalette
+    ink: PlayerInkPalette,
+    compactLandscape: Boolean = false
 ) {
     val haptics = rememberNivakHaptics()
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp)
+            .then(if (compactLandscape) Modifier.fillMaxHeight() else Modifier)
+            .padding(horizontal = if (compactLandscape) 8.dp else 24.dp),
+        verticalArrangement = if (compactLandscape) Arrangement.SpaceBetween else Arrangement.spacedBy(18.dp)
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(if (compactLandscape) Modifier.weight(1f) else Modifier),
             verticalAlignment = Alignment.CenterVertically
         ) {
             AnimatedContent(
@@ -1276,22 +1333,38 @@ private fun VinylStudioControlsDeck(
             ) { current ->
                 val titleSharedMod = if (current.id == song.id) Modifier.playerSharedBounds("player_title_${current.id}") else Modifier
                 val artistSharedMod = if (current.id == song.id) Modifier.playerSharedBounds("player_artist_${current.id}") else Modifier
-                Column {
+                Column(
+                    verticalArrangement = if (compactLandscape) Arrangement.Center else Arrangement.Top
+                ) {
                     Text(
                         text = current.title,
-                        style = MaterialTheme.typography.headlineMedium,
+                        style = if (compactLandscape) {
+                            MaterialTheme.typography.headlineMedium.copy(
+                                fontSize = 27.sp,
+                                lineHeight = 31.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        } else {
+                            MaterialTheme.typography.headlineMedium
+                        },
                         color = ink.primary,
-                        maxLines = 1,
+                        maxLines = if (compactLandscape) 2 else 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = titleSharedMod.basicMarquee()
                     )
-                    Spacer(modifier = Modifier.height(2.dp))
+                    Spacer(modifier = Modifier.height(if (compactLandscape) 4.dp else 2.dp))
                     Text(
                         text = current.artist,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Normal,
+                        style = if (compactLandscape) {
+                            MaterialTheme.typography.titleMedium.copy(
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        } else {
+                            MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Normal)
+                        },
                         color = ink.secondary,
-                        maxLines = 1,
+                        maxLines = if (compactLandscape) 2 else 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = artistSharedMod
                             .clip(RoundedCornerShape(6.dp))
@@ -1329,7 +1402,7 @@ private fun VinylStudioControlsDeck(
 
         Column(
             modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(18.dp)
+            verticalArrangement = Arrangement.spacedBy(if (compactLandscape) 6.dp else 18.dp)
         ) {
             VinylStudioProgressSection(
                 song = song,
@@ -1345,6 +1418,7 @@ private fun VinylStudioControlsDeck(
             VinylStudioTransportRow(
                 playbackState = playbackState,
                 ink = ink,
+                compactLandscape = compactLandscape,
                 onToggleShuffle = { haptics.tick(); actions.onToggleShuffle() },
                 onPrevious = { haptics.click(); actions.onPrevious() },
                 onPlayPause = { haptics.click(); actions.onPlayPause() },
@@ -1440,6 +1514,7 @@ private fun VinylStudioProgressSection(
 private fun VinylStudioTransportRow(
     playbackState: PlaybackUiState,
     ink: PlayerInkPalette,
+    compactLandscape: Boolean = false,
     onToggleShuffle: () -> Unit,
     onPrevious: () -> Unit,
     onPlayPause: () -> Unit,
@@ -1453,7 +1528,7 @@ private fun VinylStudioTransportRow(
     ) {
         Box(
             modifier = Modifier
-                .size(42.dp)
+                .size(if (compactLandscape) 30.dp else 42.dp)
                 .clip(CircleShape)
                 .pressableScale(pressedScale = 0.85f)
                 .clickable(onClick = onToggleShuffle),
@@ -1463,7 +1538,7 @@ private fun VinylStudioTransportRow(
                 imageVector = Icons.Rounded.Shuffle,
                 contentDescription = "Shuffle",
                 tint = if (playbackState.shuffleEnabled) ink.activeTint else ink.muted,
-                modifier = Modifier.size(22.dp)
+                modifier = Modifier.size(if (compactLandscape) 16.dp else 22.dp)
             )
         }
 
@@ -1472,22 +1547,22 @@ private fun VinylStudioTransportRow(
             icon = Icons.Rounded.SkipPrevious,
             contentDescription = "Previous",
             tint = ink.primary,
-            iconSize = 48.dp,
+            iconSize = if (compactLandscape) 22.dp else 48.dp,
             onClick = onPrevious,
             modifier = Modifier
-                .size(68.dp)
+                .size(if (compactLandscape) 34.dp else 68.dp)
                 .clip(CircleShape)
         )
 
         AnimatedPlayPauseButton(
             isPlaying = playbackState.isPlaying,
             tint = ink.playBtnFg,
-            size = 50.dp,
+            size = if (compactLandscape) 24.dp else 50.dp,
             haloColor = ink.playBtnFg,
             containerColor = ink.playBtnBg,
             onClick = onPlayPause,
             modifier = Modifier
-                .size(84.dp)
+                .size(if (compactLandscape) 40.dp else 84.dp)
                 .shadow(10.dp, CircleShape)
                 .clip(CircleShape)
         )
@@ -1497,16 +1572,16 @@ private fun VinylStudioTransportRow(
             icon = Icons.Rounded.SkipNext,
             contentDescription = "Next",
             tint = ink.primary,
-            iconSize = 48.dp,
+            iconSize = if (compactLandscape) 22.dp else 48.dp,
             onClick = onNext,
             modifier = Modifier
-                .size(68.dp)
+                .size(if (compactLandscape) 34.dp else 68.dp)
                 .clip(CircleShape)
         )
 
         Box(
             modifier = Modifier
-                .size(42.dp)
+                .size(if (compactLandscape) 30.dp else 42.dp)
                 .clip(CircleShape)
                 .pressableScale(pressedScale = 0.85f)
                 .clickable(onClick = onCycleRepeat),
@@ -1514,7 +1589,7 @@ private fun VinylStudioTransportRow(
         ) {
             val repeatIcon = if (playbackState.repeatMode == RepeatModeState.ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat
             val repeatTint = if (playbackState.repeatMode != RepeatModeState.OFF) ink.activeTint else ink.muted
-            Icon(repeatIcon, contentDescription = "Repeat mode", tint = repeatTint, modifier = Modifier.size(22.dp))
+            Icon(repeatIcon, contentDescription = "Repeat mode", tint = repeatTint, modifier = Modifier.size(if (compactLandscape) 16.dp else 22.dp))
         }
     }
 }
@@ -1571,6 +1646,7 @@ private fun VinylStudioUtilityRow(
                 )
             }
         }
+        var addBounds by remember { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
         CircularPlayerUtilityButton(
             icon = Icons.Rounded.Add,
             contentDescription = "Add to playlist",
@@ -1579,7 +1655,15 @@ private fun VinylStudioUtilityRow(
             border = ink.glassBtnBorder,
             fg = ink.primary,
             activeBg = ink.glassBtnBg,
-            onClick = onAddToPlaylist
+            onClick = {
+                if (!addBounds.isEmpty) NivakAnchorRegistry.recordTap(addBounds)
+                onAddToPlaylist()
+            },
+            modifier = Modifier.onGloballyPositioned { coords ->
+                val r = coords.boundsInRoot()
+                addBounds = r
+                NivakAnchorRegistry.registerBounds(r)
+            }
         )
         val uiState = LocalFullPlayerUiState.current
         CircularPlayerUtilityButton(
@@ -1592,7 +1676,9 @@ private fun VinylStudioUtilityRow(
             activeBg = ink.glassBtnBg,
             onClick = onShowQueue,
             modifier = Modifier.onGloballyPositioned { coords ->
-                uiState?.queueAnchorInRoot = coords.boundsInRoot().center
+                val r = coords.boundsInRoot()
+                NivakAnchorRegistry.registerBounds(r)
+                uiState?.queueAnchorInRoot = r.center
             }
         )
         CircularPlayerUtilityButton(
@@ -1605,7 +1691,9 @@ private fun VinylStudioUtilityRow(
             activeBg = ink.activeTint.copy(alpha = 0.24f),
             onClick = onShowSleep,
             modifier = Modifier.onGloballyPositioned { coords ->
-                uiState?.sleepTimerAnchorInRoot = coords.boundsInRoot().center
+                val r = coords.boundsInRoot()
+                NivakAnchorRegistry.registerBounds(r)
+                uiState?.sleepTimerAnchorInRoot = r.center
             }
         )
     }
@@ -1936,6 +2024,19 @@ private fun ImmersivePlayerLayout(
     val fadeStrength = ((1f - t) * (1f - fs) * (1f - lt)).coerceIn(0f, 1f)
     val fallbackColors = remember(song.title, song.artist) { fallbackGradientColors("${song.title}-${song.artist}") }
     val statusTop: Dp = rememberStableStatusBarTopDp()
+    var artCenterInRoot by remember { mutableStateOf<Offset?>(null) }
+    var heartCenterInRoot by remember { mutableStateOf<Offset?>(null) }
+    var doubleTapHeartNonce by remember { mutableLongStateOf(0L) }
+
+    val triggerDoubleTapLike = {
+        haptics.confirm()
+        canvasTouchNonce++
+        doubleTapHeartNonce++
+        if (!song.isLiked) {
+            onToggleLike()
+        }
+    }
+
     val lyricsIsDark = tokens.isDark || isDarkSurface || lyricsBackgroundMode == LyricsBackgroundMode.PURE_BLACK
     val lyricsInk = if (lyricsIsDark) Color.White else Color(0xFF101116)
     val lyricsInkSub = if (lyricsIsDark) Color.White.copy(alpha = 0.68f) else Color(0xFF101116).copy(alpha = 0.62f)
@@ -1975,7 +2076,9 @@ private fun ImmersivePlayerLayout(
             )
     ) {
         val isLandscape = maxWidth > maxHeight
-        val landArtSize = minOf(maxHeight - 76.dp, maxWidth * 0.40f).coerceAtLeast(120.dp)
+        val landArtMainSize = minOf(maxHeight - 54.dp, maxWidth * 0.43f).coerceIn(136.dp, 316.dp)
+        val landArtLyricsSize = minOf(maxHeight * 0.35f, maxWidth * 0.25f).coerceIn(80.dp, 146.dp)
+        val landArtSize = lerp(landArtMainSize, landArtLyricsSize, lt)
         val fullArtworkHeight = maxHeight * 0.59f
         val maxSquare = (maxHeight * 0.56f).coerceAtLeast(100.dp)
         val squareArtworkSize = (maxWidth - 52.dp).coerceIn(minOf(180.dp, maxSquare), maxSquare)
@@ -1998,42 +2101,113 @@ private fun ImmersivePlayerLayout(
         val deckInk = if (isDarkSurface) Color.White else Color(0xFF111318)
 
         if (isLandscape) {
+            if (lt > 0.01f && lyricsBackgroundMode == LyricsBackgroundMode.PURE_BLACK) {
+                Box(modifier = Modifier.fillMaxSize().graphicsLayer { alpha = lt }.background(Color.Black))
+            } else if (lt > 0.01f && lyricsBackgroundMode == LyricsBackgroundMode.SOLID_COLOR) {
+                Box(modifier = Modifier.fillMaxSize().graphicsLayer { alpha = lt }.background(bgTop))
+            }
+
+            val landContext = LocalContext.current
+            val outputDeviceLabel = remember(playbackState.isPlaying, song.id, playbackState.preferredOutputDeviceId) {
+                resolveAudioOutputRoutes(landContext, playbackState.preferredOutputDeviceId).currentDevice.name
+            }
+            val duration = playbackState.durationMs.coerceAtLeast(1L)
+            val progress = if (isSeeking) seekSliderValue else (smoothPositionMs.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
+            val displayPosMs = if (isSeeking) (seekSliderValue * duration).toLong() else smoothPositionMs
+            val topIconBg = if (isDarkSurface) Color.Black.copy(alpha = 0.24f) else Color.Black.copy(alpha = 0.08f)
+            val topIconBorder = if (isDarkSurface) Color.White.copy(alpha = 0.20f) else Color.Black.copy(alpha = 0.10f)
+            val showCompactBestPart = maxHeight >= 360.dp
+            val leftMainAlpha = (1f - lt * 1.7f).coerceIn(0f, 1f)
+            val leftLyricsAlpha = ((lt - 0.12f) / 0.88f).coerceIn(0f, 1f)
+
             Row(
                 modifier = Modifier
                     .fillMaxSize()
                     .stableStatusBarsPadding()
                     .navigationBarsPadding()
-                    .padding(horizontal = 20.dp, vertical = 10.dp),
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(20.dp)
+                horizontalArrangement = Arrangement.spacedBy(16.dp)
             ) {
+                // Left Pane: larger artwork in Main View; shifted-up thumbnail + transport + progress + bottom 3 buttons when Lyrics open
                 Column(
-                    modifier = Modifier.weight(0.45f).fillMaxHeight(),
+                    modifier = Modifier
+                        .weight(0.43f)
+                        .fillMaxHeight(),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
+                    verticalArrangement = Arrangement.SpaceBetween
                 ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(topIconBg)
+                                .border(0.75.dp, topIconBorder, CircleShape)
+                                .pressableScale(pressedScale = 0.88f)
+                                .clickable(onClick = onMinimize),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.KeyboardArrowDown,
+                                contentDescription = "Minimize",
+                                tint = deckInk,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        if (playbackState.isAutoMixing) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(topIconBg)
+                                    .border(0.75.dp, deckInk.copy(alpha = 0.24f), RoundedCornerShape(999.dp))
+                                    .padding(horizontal = 8.dp, vertical = 2.dp)
+                            ) {
+                                Icon(Icons.Rounded.AutoAwesome, null, tint = deckInk, modifier = Modifier.size(11.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("AutoMixing", style = MaterialTheme.typography.labelSmall, color = deckInk)
+                            }
+                        } else {
+                            Spacer(modifier = Modifier.size(30.dp))
+                        }
+                    }
+
                     Box(
                         modifier = Modifier
                             .size(landArtSize)
+                            .onGloballyPositioned { coords -> artCenterInRoot = coords.boundsInRoot().center }
                             .playerSharedBounds("player_art_${song.id}")
-                            .shadow(18.dp, RoundedCornerShape(22.dp), ambientColor = bgTop.copy(alpha = 0.4f))
-                            .clip(RoundedCornerShape(22.dp))
+                            .shadow(18.dp, RoundedCornerShape(20.dp), ambientColor = bgTop.copy(alpha = 0.4f))
+                            .clip(RoundedCornerShape(20.dp))
+                            .pointerInput(isLyricsOpen, song.isLiked) {
+                                detectTapGestures(
+                                    onTap = {
+                                        if (isLyricsOpen) onShowLyrics() else canvasTouchNonce++
+                                    },
+                                    onDoubleTap = { triggerDoubleTapLike() }
+                                )
+                            }
                     ) {
                         TransitioningArtworkStage(
                             song = song,
                             transition = musicChangeTransition,
                             direction = playbackState.transitionDirection,
                             transitionNonce = playbackState.transitionNonce,
-                            shape = RoundedCornerShape(22.dp),
+                            shape = RoundedCornerShape(20.dp),
                             accentColor = bgTop,
-                            cornerRadius = 22.dp,
+                            cornerRadius = 20.dp,
                             modifier = Modifier.fillMaxSize()
                         ) { current ->
                             Box(modifier = Modifier.fillMaxSize()) {
                                 AlbumArt(
                                     artworkUri = current.artworkUri,
                                     seed = "${current.title}-${current.artist}",
-                                    shape = RoundedCornerShape(22.dp),
+                                    shape = RoundedCornerShape(20.dp),
                                     iconSize = 64.dp,
                                     crossfade = false,
                                     maxSizePx = 0,
@@ -2053,60 +2227,561 @@ private fun ImmersivePlayerLayout(
                             }
                         }
                     }
-                    Spacer(modifier = Modifier.height(6.dp))
-                    AudioQualityBadge(
-                        quality = song.qualityInfo,
-                        isUpgrading = playbackState.isUpgradingQuality,
-                        isAutoMixing = playbackState.isAutoMixing,
-                        contentColorOverride = deckInk.copy(alpha = 0.85f),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .onGloballyPositioned { uiState?.qualityAnchorInRoot = it.boundsInRoot().center }
-                            .clickable(onClick = onShowSongInfo)
-                            .padding(horizontal = 8.dp, vertical = 2.dp)
-                    )
+
+                    if (!isLyricsActive || leftMainAlpha > 0.05f) {
+                        AudioQualityBadge(
+                            quality = song.qualityInfo,
+                            isUpgrading = playbackState.isUpgradingQuality,
+                            isAutoMixing = playbackState.isAutoMixing,
+                            compact = true,
+                            contentColorOverride = deckInk.copy(alpha = 0.85f),
+                            modifier = Modifier
+                                .graphicsLayer { alpha = leftMainAlpha }
+                                .clip(RoundedCornerShape(8.dp))
+                                .onGloballyPositioned { uiState?.qualityAnchorInRoot = it.boundsInRoot().center }
+                                .clickable(onClick = onShowSongInfo)
+                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                        )
+                    }
+
+                    if (isLyricsActive) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .graphicsLayer {
+                                    alpha = leftLyricsAlpha
+                                    translationY = 12.dp.toPx() * (1f - lt)
+                                },
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceEvenly,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                AnimatedSkipButton(
+                                    isNext = false,
+                                    icon = com.nivak.player.ui.components.NivakModernIcons.TransportPrev,
+                                    contentDescription = "Previous",
+                                    tint = lyricsInk,
+                                    iconSize = 28.dp,
+                                    onClick = onPrevious,
+                                    modifier = Modifier.size(38.dp).clip(CircleShape)
+                                )
+                                AnimatedPlayPauseButton(
+                                    isPlaying = playbackState.isPlaying,
+                                    tint = lyricsInk,
+                                    size = 32.dp,
+                                    haloColor = lyricsInk,
+                                    containerColor = Color.Transparent,
+                                    borderWidth = 0.dp,
+                                    borderColor = Color.Transparent,
+                                    onClick = onPlayPause,
+                                    modifier = Modifier.size(46.dp).clip(CircleShape)
+                                )
+                                AnimatedSkipButton(
+                                    isNext = true,
+                                    icon = com.nivak.player.ui.components.NivakModernIcons.TransportNext,
+                                    contentDescription = "Next",
+                                    tint = lyricsInk,
+                                    iconSize = 28.dp,
+                                    onClick = onNext,
+                                    modifier = Modifier.size(38.dp).clip(CircleShape)
+                                )
+                            }
+
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                PlayerProgressBarSwitch(
+                                    songId = song.id,
+                                    style = progressBarStyle,
+                                    progress = progress,
+                                    isPlaying = playbackState.isPlaying,
+                                    activeColor = lyricsInk.copy(alpha = 0.94f),
+                                    inactiveColor = lyricsInk.copy(alpha = 0.24f),
+                                    thumbColor = lyricsInk,
+                                    autoMixWindowFraction = autoMixWindowFraction,
+                                    isAutoMixing = playbackState.isAutoMixing,
+                                    useThickerTrack = false,
+                                    onSeekChange = onSeekChange,
+                                    onSeekFinish = { onSeekFinish(duration) }
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = FormatUtils.formatDuration(displayPosMs),
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontFeatureSettings = "tnum"),
+                                        color = lyricsInk.copy(alpha = 0.68f)
+                                    )
+                                    val rightText = if (showRemainingTime) {
+                                        "-${FormatUtils.formatDuration((duration - displayPosMs).coerceAtLeast(0L))}"
+                                    } else FormatUtils.formatDuration(duration)
+                                    Text(
+                                        text = rightText,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontFeatureSettings = "tnum"),
+                                        color = lyricsInk.copy(alpha = 0.68f),
+                                        modifier = Modifier.clickable(onClick = onToggleRemaining)
+                                    )
+                                }
+                            }
+
+                            AnimatedContent(
+                                targetState = isLyricsOpen && isPickingLyrics,
+                                transitionSpec = {
+                                    fadeIn(tween(180)) + slideInVertically(tween(220)) { it / 4 } togetherWith
+                                        fadeOut(tween(140)) + slideOutVertically(tween(180)) { it / 4 }
+                                },
+                                label = "land_left_bottom_mode"
+                            ) { pickingNow ->
+                                if (pickingNow) {
+                                    LyricsSelectionActionBar(
+                                        selectedCount = pickedLyricIndices.size,
+                                        inkColor = lyricsInk,
+                                        chipGlassBg = lyricsChipBg,
+                                        chipGlassBorder = lyricsChipBorder,
+                                        onCancel = { pickedLyricIndices = emptySet() },
+                                        onShare = { showLyricsShareSheet = true }
+                                    )
+                                } else {
+                                    ImmersiveBottomActions(
+                                        hasLyrics = lyrics.hasLyrics,
+                                        isLyricsOpen = isLyricsOpen,
+                                        outputDeviceLabel = outputDeviceLabel,
+                                        ink = lyricsInk,
+                                        compact = true,
+                                        onShowLyrics = {
+                                            lyricsTouchNonce++
+                                            onShowLyrics()
+                                        },
+                                        onShowAudioOutput = {
+                                            canvasTouchNonce++
+                                            lyricsTouchNonce++
+                                            onShowAudioOutput()
+                                        },
+                                        onShowQueue = {
+                                            canvasTouchNonce++
+                                            lyricsTouchNonce++
+                                            onShowQueue()
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
 
-                Column(
-                    modifier = Modifier.weight(0.55f).fillMaxHeight(),
-                    verticalArrangement = Arrangement.SpaceBetween
+                // Right Pane: large dominant Song Name & Artist + small controls in Main View; untouched Lyrics view when open
+                Box(
+                    modifier = Modifier
+                        .weight(0.57f)
+                        .fillMaxHeight()
                 ) {
-                    ImmersiveHeader(
-                        song = song,
-                        isAutoMixing = playbackState.isAutoMixing,
-                        isCardMode = true,
-                        isDarkSurface = isDarkSurface,
-                        onMinimize = onMinimize,
-                        onToggleMenu = { onToggleMenu(true) }
-                    )
-                    ImmersiveControlsDeck(
-                        song = song,
-                        playbackState = playbackState,
-                        smoothPositionMs = smoothPositionMs,
-                        hasLyrics = lyrics.hasLyrics,
-                        progressBarStyle = progressBarStyle,
-                        autoMixWindowFraction = autoMixWindowFraction,
-                        isSeeking = isSeeking,
-                        seekSliderValue = seekSliderValue,
-                        showRemainingTime = showRemainingTime,
-                        isDarkSurface = isDarkSurface,
-                        onToggleRemaining = onToggleRemaining,
-                        onSeekChange = onSeekChange,
-                        onSeekFinish = onSeekFinish,
-                        onPlayPause = onPlayPause,
-                        onNext = onNext,
-                        onPrevious = onPrevious,
-                        onToggleLike = onToggleLike,
-                        onAddToPlaylist = onAddToPlaylist,
-                        isInListenTogetherRoom = isInListenTogetherRoom,
-                        hasListenTogetherUnreadTag = hasListenTogetherUnreadTag,
-                        onOpenListenTogether = onOpenListenTogether,
-                        onShowLyrics = onShowLyrics,
-                        onShowQueue = onShowQueue,
-                        onShowAudioOutput = onShowAudioOutput,
-                        onShowSongInfo = onShowSongInfo,
-                        onGoToArtist = onGoToArtist
-                    )
+                    if (lt < 0.99f) {
+                        val mainAlpha = (1f - lt * 1.65f).coerceIn(0f, 1f)
+                        val isShortLandscape = !showCompactBestPart
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    alpha = mainAlpha
+                                    translationY = (-12).dp.toPx() * lt
+                                },
+                            verticalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (showCompactBestPart && playbackState.bestPartPositionMs != null) {
+                                    com.nivak.player.ui.components.BestPartPill(
+                                        songId = song.id,
+                                        bestPartPositionMs = playbackState.bestPartPositionMs,
+                                        smoothPositionMs = smoothPositionMs,
+                                        isAutoMixing = playbackState.isAutoMixing,
+                                        onSeekTo = { target ->
+                                            val frac = (target.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
+                                            onSeekChange(frac)
+                                            onSeekFinish(duration)
+                                        },
+                                        isLightBackdrop = (deckInk.red + deckInk.green + deckInk.blue) < 1.5f
+                                    )
+                                } else {
+                                    Spacer(modifier = Modifier.width(1.dp))
+                                }
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    ListenTogetherIconBadgeButton(
+                                        isInRoom = isInListenTogetherRoom,
+                                        hasUnreadTag = hasListenTogetherUnreadTag,
+                                        tint = deckInk.copy(alpha = 0.88f),
+                                        accentTint = NivakThemeTokens.colors.accent,
+                                        buttonSize = 30.dp,
+                                        iconSize = 18.dp,
+                                        onClick = onOpenListenTogether
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .size(30.dp)
+                                            .clip(CircleShape)
+                                            .pressableScale(pressedScale = 0.86f)
+                                            .clickable(onClick = onAddToPlaylist),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Add,
+                                            contentDescription = "Add to playlist",
+                                            tint = deckInk.copy(alpha = 0.88f),
+                                            modifier = Modifier.size(19.dp)
+                                        )
+                                    }
+                                    AnimatedHeartLikeButton(
+                                        songId = song.id,
+                                        isLiked = song.isLiked,
+                                        onClick = { canvasTouchNonce++; onToggleLike() },
+                                        inactiveTint = deckInk.copy(alpha = 0.90f),
+                                        buttonSize = 32.dp,
+                                        iconSize = 20.dp,
+                                        modifier = Modifier.onGloballyPositioned { coords ->
+                                            if (!isLyricsOpen) heartCenterInRoot = coords.boundsInRoot().center
+                                        }
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .size(30.dp)
+                                            .onGloballyPositioned { coords ->
+                                                uiState?.menuAnchorInRoot = coords.boundsInRoot().center
+                                            }
+                                            .clip(CircleShape)
+                                            .background(topIconBg)
+                                            .border(0.75.dp, topIconBorder, CircleShape)
+                                            .pressableScale(pressedScale = 0.88f)
+                                            .clickable { canvasTouchNonce++; onToggleMenu(true) },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(Icons.Rounded.MoreHoriz, contentDescription = "Options", tint = deckInk, modifier = Modifier.size(17.dp))
+                                    }
+                                }
+                            }
+
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth()
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null,
+                                        onClick = onGoToArtist
+                                    ),
+                                verticalArrangement = Arrangement.Center
+                            ) {
+                                Text(
+                                    text = song.title,
+                                    style = MaterialTheme.typography.headlineMedium.copy(
+                                        fontSize = if (isShortLandscape) 24.sp else 30.sp,
+                                        lineHeight = if (isShortLandscape) 28.sp else 34.sp,
+                                        fontWeight = FontWeight.Bold
+                                    ),
+                                    color = deckInk,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.basicMarquee()
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = song.artist,
+                                    style = MaterialTheme.typography.titleMedium.copy(
+                                        fontSize = if (isShortLandscape) 15.5.sp else 18.sp,
+                                        fontWeight = FontWeight.Medium
+                                    ),
+                                    color = deckInk.copy(alpha = 0.78f),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                PlayerProgressBarSwitch(
+                                    songId = song.id,
+                                    style = progressBarStyle,
+                                    progress = progress,
+                                    isPlaying = playbackState.isPlaying,
+                                    activeColor = deckInk.copy(alpha = 0.94f),
+                                    inactiveColor = deckInk.copy(alpha = 0.24f),
+                                    thumbColor = deckInk,
+                                    autoMixWindowFraction = autoMixWindowFraction,
+                                    isAutoMixing = playbackState.isAutoMixing,
+                                    useThickerTrack = false,
+                                    onSeekChange = onSeekChange,
+                                    onSeekFinish = { onSeekFinish(duration) }
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = FormatUtils.formatDuration(displayPosMs),
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp, fontFeatureSettings = "tnum"),
+                                        color = deckInk.copy(alpha = 0.68f)
+                                    )
+                                    val rightText = if (showRemainingTime) {
+                                        "-${FormatUtils.formatDuration((duration - displayPosMs).coerceAtLeast(0L))}"
+                                    } else FormatUtils.formatDuration(duration)
+                                    Text(
+                                        text = rightText,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp, fontFeatureSettings = "tnum"),
+                                        color = deckInk.copy(alpha = 0.68f),
+                                        modifier = Modifier.clickable(onClick = onToggleRemaining)
+                                    )
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceEvenly,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    AnimatedSkipButton(
+                                        isNext = false,
+                                        icon = com.nivak.player.ui.components.NivakModernIcons.TransportPrev,
+                                        contentDescription = "Previous",
+                                        tint = deckInk,
+                                        iconSize = 22.dp,
+                                        onClick = onPrevious,
+                                        modifier = Modifier.size(34.dp).clip(CircleShape)
+                                    )
+                                    AnimatedPlayPauseButton(
+                                        isPlaying = playbackState.isPlaying,
+                                        tint = deckInk,
+                                        size = 24.dp,
+                                        haloColor = deckInk,
+                                        containerColor = Color.Transparent,
+                                        borderWidth = 0.dp,
+                                        borderColor = Color.Transparent,
+                                        onClick = onPlayPause,
+                                        modifier = Modifier.size(38.dp).clip(CircleShape)
+                                    )
+                                    AnimatedSkipButton(
+                                        isNext = true,
+                                        icon = com.nivak.player.ui.components.NivakModernIcons.TransportNext,
+                                        contentDescription = "Next",
+                                        tint = deckInk,
+                                        iconSize = 22.dp,
+                                        onClick = onNext,
+                                        modifier = Modifier.size(34.dp).clip(CircleShape)
+                                    )
+                                }
+
+                                ImmersiveVolumeRow(ink = deckInk, compact = true)
+
+                                ImmersiveBottomActions(
+                                    hasLyrics = lyrics.hasLyrics,
+                                    isLyricsOpen = isLyricsOpen,
+                                    outputDeviceLabel = outputDeviceLabel,
+                                    ink = deckInk,
+                                    compact = true,
+                                    onShowLyrics = {
+                                        lyricsTouchNonce++
+                                        onShowLyrics()
+                                    },
+                                    onShowAudioOutput = {
+                                        canvasTouchNonce++
+                                        lyricsTouchNonce++
+                                        onShowAudioOutput()
+                                    },
+                                    onShowQueue = {
+                                        canvasTouchNonce++
+                                        lyricsTouchNonce++
+                                        onShowQueue()
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    if (isLyricsActive) {
+                        val headerLyrAlpha = ((lt - 0.14f) / 0.86f).coerceIn(0f, 1f)
+                        val sourceLabel = lyrics.providerName?.takeIf { it.isNotBlank() }
+                            ?: lyrics.source.takeIf { it != com.nivak.player.domain.model.LyricsSource.NONE }?.name
+                            ?: "Lyrics Source"
+                        var landSourceCenter by remember { mutableStateOf<Offset?>(null) }
+                        Column(
+                            modifier = Modifier.fillMaxSize(),
+                            verticalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(54.dp),
+                                contentAlignment = Alignment.CenterStart
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .graphicsLayer {
+                                            alpha = headerLyrAlpha
+                                            translationY = 8.dp.toPx() * (1f - lt)
+                                        },
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = song.title,
+                                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                                            color = lyricsInk,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.basicMarquee()
+                                        )
+                                        Row(
+                                            modifier = Modifier
+                                                .onGloballyPositioned { landSourceCenter = it.boundsInRoot().center }
+                                                .clip(RoundedCornerShape(999.dp))
+                                                .clickable {
+                                                    lyricsTouchNonce++
+                                                    sourceAnchorInRoot = landSourceCenter
+                                                    showLyricsSourceDialog = true
+                                                },
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = if (lyrics.isLoading) "Finding synced lyrics…" else "Lyrics by $sourceLabel",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = lyricsInkSub,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Icon(
+                                                imageVector = Icons.Rounded.KeyboardArrowUp,
+                                                contentDescription = "Switch lyrics source",
+                                                tint = lyricsInkSub,
+                                                modifier = Modifier.size(13.dp)
+                                            )
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(32.dp)
+                                                .clip(CircleShape)
+                                                .background(if (showLyricsOffsetBar) accentColor.copy(alpha = 0.30f) else lyricsChipBg)
+                                                .border(0.75.dp, lyricsChipBorder, CircleShape)
+                                                .pressableScale(pressedScale = 0.90f)
+                                                .clickable {
+                                                    lyricsTouchNonce++
+                                                    showLyricsOffsetBar = !showLyricsOffsetBar
+                                                },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(Icons.Rounded.Tune, "Sync offset", tint = lyricsInk, modifier = Modifier.size(15.dp))
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .size(32.dp)
+                                                .onGloballyPositioned { styleAnchorInRoot = it.boundsInRoot().center }
+                                                .clip(CircleShape)
+                                                .background(lyricsChipBg)
+                                                .border(0.75.dp, lyricsChipBorder, CircleShape)
+                                                .pressableScale(pressedScale = 0.90f)
+                                                .clickable {
+                                                    lyricsTouchNonce++
+                                                    showLyricsStyleDialog = true
+                                                },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(Icons.Rounded.Lyrics, "Lyrics style", tint = lyricsInk, modifier = Modifier.size(15.dp))
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .size(32.dp)
+                                                .onGloballyPositioned { bgAnchorInRoot = it.boundsInRoot().center }
+                                                .clip(CircleShape)
+                                                .background(if (showLyricsBgDialog) accentColor.copy(alpha = 0.30f) else lyricsChipBg)
+                                                .border(0.75.dp, lyricsChipBorder, CircleShape)
+                                                .pressableScale(pressedScale = 0.90f)
+                                                .clickable {
+                                                    lyricsTouchNonce++
+                                                    showLyricsBgDialog = true
+                                                },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(Icons.Rounded.Gradient, "Lyrics background", tint = lyricsInk, modifier = Modifier.size(15.dp))
+                                        }
+                                    }
+                                }
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth()
+                            ) {
+                                val lyrStageAlpha = ((lt - 0.10f) / 0.90f).coerceIn(0f, 1f)
+                                LyricsViewportStage(
+                                    song = song,
+                                    lyrics = lyrics,
+                                    effectivePosMs = (smoothPositionMs + lyricsOffsetMs).coerceAtLeast(0L),
+                                    isPlaying = playbackState.isPlaying,
+                                    wordSyncEnabled = wordSyncEnabled,
+                                    lyricsStyle = lyricsStyle,
+                                    blurUnfocused = blurUnfocusedLyrics,
+                                    lyricsOffsetMs = lyricsOffsetMs,
+                                    reducedEffects = reducedEffects,
+                                    accentColor = accentColor,
+                                    secondaryAccent = secondaryAccent,
+                                    artworkColors = artworkColors,
+                                    inkColor = lyricsInk,
+                                    inkSecondary = lyricsInkSub,
+                                    chipGlassBg = lyricsChipBg,
+                                    chipGlassBorder = lyricsChipBorder,
+                                    showOffsetBar = showLyricsOffsetBar && isLyricsOpen,
+                                    onAdjustOffsetMs = {
+                                        lyricsTouchNonce++
+                                        onAdjustLyricsOffsetMs(it)
+                                    },
+                                    onSeekTo = { ms ->
+                                        lyricsTouchNonce++
+                                        onSeekTo(ms)
+                                    },
+                                    onImportLrc = { lrcPicker.launch(arrayOf("*/*")) },
+                                    onRefreshSources = {
+                                        lyricsTouchNonce++
+                                        onRefreshLyrics()
+                                    },
+                                    picking = isPickingLyrics,
+                                    pickedIndices = pickedLyricIndices,
+                                    onLongPressLine = { lineIdx ->
+                                        haptics.click()
+                                        lyricsTouchNonce++
+                                        pickedLyricIndices = if (lineIdx in pickedLyricIndices) pickedLyricIndices else pickedLyricIndices + lineIdx
+                                    },
+                                    onTogglePickLine = { lineIdx ->
+                                        haptics.tick()
+                                        lyricsTouchNonce++
+                                        pickedLyricIndices = if (lineIdx in pickedLyricIndices) pickedLyricIndices - lineIdx else pickedLyricIndices + lineIdx
+                                    },
+                                    onUserInteract = {
+                                        lyricsTouchNonce++
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .graphicsLayer {
+                                            alpha = lyrStageAlpha
+                                            translationY = 18.dp.toPx() * (1f - lt)
+                                        }
+                                )
+                            }
+                        }
+                    }
                 }
             }
         } else {
@@ -2153,12 +2828,14 @@ private fun ImmersivePlayerLayout(
                     bgTop = bgTop,
                     sourceAlpha = morphSourceAlpha,
                     onBoundsUpdated = { rect ->
+                        artCenterInRoot = rect.center
                         if (lt < 0.05f && morphAnchors != null && (expandProgress > 0.94f || morphAnchors.artRect.isEmpty)) {
                             morphAnchors.artRect = rect
                             morphAnchors.artCornerDp = curArtCorner.value
                         }
                     },
                     onVideoActiveChange = { active -> isCanvasVideoActive = active },
+                    onDoubleTapArtwork = { triggerDoubleTapLike() },
                     onToggleCardMode = {
                         haptics.tick()
                         if (lt > 0.45f || isLyricsOpen) {
@@ -2461,6 +3138,7 @@ private fun ImmersivePlayerLayout(
                                     isDarkSurface = isDarkSurface,
                                     morphSourceAlpha = morphSourceAlpha,
                                     secondaryUiAlpha = secondaryUiAlpha,
+                                    onHeartAnchor = { center -> heartCenterInRoot = center },
                                     onTitleBounds = { rect ->
                                         if (lt < 0.05f && morphAnchors != null && (expandProgress > 0.94f || morphAnchors.titleRect.isEmpty)) {
                                             morphAnchors.titleRect = rect
@@ -2507,6 +3185,12 @@ private fun ImmersivePlayerLayout(
                 }
             }
         }
+        ArtworkDoubleTapHeartOverlay(
+            triggerNonce = doubleTapHeartNonce,
+            artCenterInRoot = artCenterInRoot,
+            heartCenterInRoot = heartCenterInRoot,
+            modifier = Modifier.fillMaxSize()
+        )
     }
 
     if (showLyricsSourceDialog) {
@@ -2658,6 +3342,7 @@ private fun ImmersiveArtworkStage(
     sourceAlpha: Float = 1f,
     onBoundsUpdated: (androidx.compose.ui.geometry.Rect) -> Unit = {},
     onVideoActiveChange: (Boolean) -> Unit = {},
+    onDoubleTapArtwork: () -> Unit = {},
     onToggleCardMode: () -> Unit
 ) {
     // Seamless multi-stop alpha dissolve so the artwork melts straight into the live swirling
@@ -2695,11 +3380,12 @@ private fun ImmersiveArtworkStage(
                     Modifier.fadingEdge(artworkFadeBrush)
                 } else Modifier
             )
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onToggleCardMode
-            )
+            .pointerInput(onToggleCardMode, onDoubleTapArtwork) {
+                detectTapGestures(
+                    onTap = { onToggleCardMode() },
+                    onDoubleTap = { onDoubleTapArtwork() }
+                )
+            }
     ) {
         TransitioningArtworkStage(
             song = song,
@@ -2856,6 +3542,7 @@ private fun ImmersiveControlsDeck(
     isDarkSurface: Boolean = true,
     morphSourceAlpha: Float = 1f,
     secondaryUiAlpha: Float = 1f,
+    onHeartAnchor: (Offset) -> Unit = {},
     onTitleBounds: (androidx.compose.ui.geometry.Rect) -> Unit = {},
     onPlayBounds: (androidx.compose.ui.geometry.Rect) -> Unit = {},
     onNextBounds: (androidx.compose.ui.geometry.Rect) -> Unit = {},
@@ -3014,21 +3701,15 @@ private fun ImmersiveControlsDeck(
                             modifier = Modifier.size(23.dp)
                         )
                     }
-                    Box(
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(CircleShape)
-                            .pressableScale(pressedScale = 0.86f)
-                            .clickable(onClick = onToggleLike),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = if (song.isLiked) com.nivak.player.ui.components.NivakModernIcons.HeartFilled else com.nivak.player.ui.components.NivakModernIcons.HeartOutline,
-                            contentDescription = "Like",
-                            tint = if (song.isLiked) Color(0xFFFF4D6D) else ink.copy(alpha = 0.90f),
-                            modifier = Modifier.size(24.dp)
-                        )
-                    }
+                    AnimatedHeartLikeButton(
+                        songId = song.id,
+                        isLiked = song.isLiked,
+                        onClick = onToggleLike,
+                        inactiveTint = ink.copy(alpha = 0.90f),
+                        buttonSize = 38.dp,
+                        iconSize = 24.dp,
+                        modifier = Modifier.onGloballyPositioned { onHeartAnchor(it.boundsInRoot().center) }
+                    )
                 }
             }
         }
@@ -3161,7 +3842,10 @@ private fun ImmersiveControlsDeck(
 }
 
 @Composable
-private fun ImmersiveVolumeRow(ink: Color = Color.White) {
+private fun ImmersiveVolumeRow(
+    ink: Color = Color.White,
+    compact: Boolean = false
+) {
     val context = LocalContext.current
     val audioManager = remember(context) {
         runCatching { context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager }.getOrNull()
@@ -3204,7 +3888,7 @@ private fun ImmersiveVolumeRow(ink: Color = Color.White) {
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(Icons.AutoMirrored.Rounded.VolumeDown, null, tint = ink.copy(alpha = 0.68f), modifier = Modifier.size(18.dp))
+        Icon(Icons.AutoMirrored.Rounded.VolumeDown, null, tint = ink.copy(alpha = 0.68f), modifier = Modifier.size(if (compact) 16.dp else 18.dp))
         Spacer(modifier = Modifier.width(8.dp))
         Slider(
             value = volFraction,
@@ -3221,7 +3905,7 @@ private fun ImmersiveVolumeRow(ink: Color = Color.White) {
             track = { state ->
                 SliderDefaults.Track(
                     sliderState = state,
-                    modifier = Modifier.height(6.dp),
+                    modifier = Modifier.height(if (compact) 4.dp else 6.dp),
                     thumbTrackGapSize = 0.dp,
                     colors = SliderDefaults.colors(
                         activeTrackColor = ink.copy(alpha = 0.92f),
@@ -3230,10 +3914,10 @@ private fun ImmersiveVolumeRow(ink: Color = Color.White) {
                 )
             },
             thumb = { Spacer(modifier = Modifier.size(1.dp)) },
-            modifier = Modifier.weight(1f).height(22.dp)
+            modifier = Modifier.weight(1f).height(if (compact) 18.dp else 22.dp)
         )
         Spacer(modifier = Modifier.width(8.dp))
-        Icon(Icons.AutoMirrored.Rounded.VolumeUp, null, tint = ink.copy(alpha = 0.68f), modifier = Modifier.size(18.dp))
+        Icon(Icons.AutoMirrored.Rounded.VolumeUp, null, tint = ink.copy(alpha = 0.68f), modifier = Modifier.size(if (compact) 16.dp else 18.dp))
     }
 }
 
@@ -3243,6 +3927,7 @@ private fun ImmersiveBottomActions(
     isLyricsOpen: Boolean = false,
     outputDeviceLabel: String,
     ink: Color = Color.White,
+    compact: Boolean = false,
     onShowLyrics: () -> Unit,
     onShowAudioOutput: () -> Unit,
     onShowQueue: () -> Unit
@@ -3260,13 +3945,13 @@ private fun ImmersiveBottomActions(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 2.dp, bottom = 2.dp),
+                .padding(top = if (compact) 0.dp else 2.dp, bottom = if (compact) 0.dp else 2.dp),
             horizontalArrangement = Arrangement.SpaceAround,
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
                 modifier = Modifier
-                    .width(68.dp)
+                    .width(if (compact) 54.dp else 68.dp)
                     .clip(RoundedCornerShape(12.dp))
                     .background(ink.copy(alpha = lyricsBgAlpha))
                     .pressableScale(pressedScale = 0.88f)
@@ -3275,7 +3960,7 @@ private fun ImmersiveBottomActions(
                         indication = null,
                         onClick = onShowLyrics
                     )
-                    .padding(vertical = 8.dp),
+                    .padding(vertical = if (compact) 5.dp else 8.dp),
                 contentAlignment = Alignment.Center
             ) {
                 val tint = if (isLyricsOpen || hasLyrics) ink else ink.copy(alpha = 0.65f)
@@ -3283,59 +3968,75 @@ private fun ImmersiveBottomActions(
                     imageVector = com.nivak.player.ui.components.NivakModernIcons.Lyrics,
                     contentDescription = if (isLyricsOpen) "Hide lyrics" else "Lyrics",
                     tint = tint,
-                    modifier = Modifier.size(23.dp)
+                    modifier = Modifier.size(if (compact) 20.dp else 23.dp)
                 )
             }
+            var audioOutBounds by remember { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
             Box(
                 modifier = Modifier
-                    .width(72.dp)
+                    .width(if (compact) 56.dp else 72.dp)
                     .onGloballyPositioned { coords ->
-                        uiState?.audioOutputAnchorInRoot = coords.boundsInRoot().center
+                        val r = coords.boundsInRoot()
+                        audioOutBounds = r
+                        NivakAnchorRegistry.registerBounds(r)
+                        uiState?.audioOutputAnchorInRoot = r.center
                     }
                     .clip(RoundedCornerShape(12.dp))
                     .pressableScale(pressedScale = 0.88f)
-                    .clickable(onClick = onShowAudioOutput)
-                    .padding(vertical = 8.dp),
+                    .clickable {
+                        if (!audioOutBounds.isEmpty) NivakAnchorRegistry.recordTap(audioOutBounds)
+                        onShowAudioOutput()
+                    }
+                    .padding(vertical = if (compact) 5.dp else 8.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = com.nivak.player.ui.components.NivakModernIcons.AudioOutput,
                     contentDescription = "Audio output",
                     tint = ink.copy(alpha = 0.88f),
-                    modifier = Modifier.size(23.dp)
+                    modifier = Modifier.size(if (compact) 20.dp else 23.dp)
                 )
             }
+            var queueBounds by remember { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
             Box(
                 modifier = Modifier
-                    .width(68.dp)
+                    .width(if (compact) 54.dp else 68.dp)
                     .onGloballyPositioned { coords ->
-                        uiState?.queueAnchorInRoot = coords.boundsInRoot().center
+                        val r = coords.boundsInRoot()
+                        queueBounds = r
+                        NivakAnchorRegistry.registerBounds(r)
+                        uiState?.queueAnchorInRoot = r.center
                     }
                     .clip(RoundedCornerShape(12.dp))
                     .pressableScale(pressedScale = 0.88f)
-                    .clickable(onClick = onShowQueue)
-                    .padding(vertical = 8.dp),
+                    .clickable {
+                        if (!queueBounds.isEmpty) NivakAnchorRegistry.recordTap(queueBounds)
+                        onShowQueue()
+                    }
+                    .padding(vertical = if (compact) 5.dp else 8.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = com.nivak.player.ui.components.NivakModernIcons.Queue,
                     contentDescription = "Queue",
                     tint = ink.copy(alpha = 0.88f),
-                    modifier = Modifier.size(24.dp)
+                    modifier = Modifier.size(if (compact) 21.dp else 24.dp)
                 )
             }
         }
-        Text(
-            text = outputDeviceLabel,
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, fontWeight = FontWeight.Medium),
-            color = ink.copy(alpha = 0.66f),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier
-                .clip(RoundedCornerShape(8.dp))
-                .clickable(onClick = onShowAudioOutput)
-                .padding(horizontal = 10.dp, vertical = 2.dp)
-        )
+        if (!compact) {
+            Text(
+                text = outputDeviceLabel,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, fontWeight = FontWeight.Medium),
+                color = ink.copy(alpha = 0.66f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(onClick = onShowAudioOutput)
+                    .padding(horizontal = 10.dp, vertical = 2.dp)
+            )
+        }
     }
 }
 
@@ -3598,17 +4299,30 @@ internal fun PlayerProgressBarSwitch(
     autoMixWindowFraction: Float,
     isAutoMixing: Boolean = false,
     useThickerTrack: Boolean = false,
+    stardustSecondaryColor: Color = Color.Unspecified,
     onSeekChange: (Float) -> Unit,
     onSeekFinish: () -> Unit
 ) {
     val blinkAlpha = rememberAutoMixBlinkAlpha(isAutoMixing)
     when (style) {
         ProgressBarStyle.STARDUST -> {
+            val dynamicStardust = LocalArtworkStardustPalette.current
+            val effectiveActive = if (stardustSecondaryColor != Color.Unspecified || dynamicStardust.primary == Color.Unspecified) {
+                activeColor
+            } else {
+                dynamicStardust.primary
+            }
+            val effectiveSecondary = when {
+                stardustSecondaryColor != Color.Unspecified -> stardustSecondaryColor
+                dynamicStardust.secondary != Color.Unspecified -> dynamicStardust.secondary
+                else -> Color.Unspecified
+            }
             StardustProgressBar(
                 progress = progress,
                 isPlaying = isPlaying,
-                activeColor = activeColor,
+                activeColor = effectiveActive,
                 inactiveColor = inactiveColor,
+                secondaryColor = effectiveSecondary,
                 autoMixWindowFraction = autoMixWindowFraction,
                 isAutoMixing = isAutoMixing,
                 onSeekChange = onSeekChange,

@@ -8,17 +8,23 @@ import android.content.IntentFilter
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
+import android.media.AudioFormat
 import android.media.AudioManager
+import android.media.MediaFormat
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.Handler
 import android.os.SystemClock
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
+import androidx.media3.common.util.Util
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultDataSource
@@ -30,8 +36,14 @@ import androidx.media3.exoplayer.DecoderCounters
 import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.FormatHolder
+import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.exoplayer.audio.AudioRendererEventListener
 import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.MediaCodecAudioRenderer
+import androidx.media3.exoplayer.mediacodec.MediaCodecInfo
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.upstream.DefaultAllocator
 import androidx.media3.session.DefaultMediaNotificationProvider
@@ -51,6 +63,7 @@ import com.nivak.player.data.streaming.TdLibManager
 import com.nivak.player.data.repository.MusicRepository
 import com.nivak.player.domain.model.AppSettings
 import com.nivak.player.domain.model.AudioPipelineTelemetry
+import com.nivak.player.domain.model.CrossmixTempoMatch
 import com.nivak.player.domain.model.OutputPrecisionMode
 import com.nivak.player.domain.model.RepeatModeState
 import com.nivak.player.domain.model.Song
@@ -58,6 +71,20 @@ import com.nivak.player.domain.model.TransitionMode
 import com.nivak.player.player.audio.NivakCrossmixAudioProcessor
 import com.nivak.player.player.audio.NivakLoudnessAudioProcessor
 import com.nivak.player.player.audio.NivakSpatialAudioProcessor
+import com.nivak.player.player.audio.lab.AudioFxService
+import com.nivak.player.player.audio.lab.AudioLabStore
+import com.nivak.player.player.audio.lab.CustomEqualizerAudioProcessor
+import com.nivak.player.player.audio.lab.EightDAudioProcessor
+import com.nivak.player.player.audio.lab.EqualizerService
+import com.nivak.player.player.audio.lab.LoudnessAudioProcessor
+import com.nivak.player.player.audio.lab.ReverbAudioProcessor
+import com.nivak.player.player.audio.lab.SpatialAudioProcessor
+import com.nivak.player.player.audio.lab.StageAudioProcessor
+import com.nivak.player.player.audio.pass.AudioDecoderPolicy
+import com.nivak.player.player.audio.pass.AudioPassController
+import com.nivak.player.player.audio.pass.PassRouterSink
+import com.nivak.player.player.audio.pass.PassSink
+import com.nivak.player.player.audio.pass.PrecisionSink
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -65,6 +92,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -87,11 +115,16 @@ class MusicService : MediaSessionService() {
     @Inject lateinit var sourceManager: com.nivak.player.data.sources.SourceManager
     @Inject lateinit var ytMusicClient: com.nivak.player.data.ytmusic.YtMusicClient
     @Inject lateinit var widgetUpdater: com.nivak.player.widget.NivakWidgetUpdater
+    @Inject lateinit var audioLabStore: AudioLabStore
+    @Inject lateinit var equalizerService: EqualizerService
+    @Inject lateinit var audioFxService: AudioFxService
+    @Inject lateinit var audioPassController: AudioPassController
 
     private val playerPipelineSnapshots = java.util.IdentityHashMap<ExoPlayer, AudioPipelineTelemetry>()
     private val playerSpatialProcessors = java.util.IdentityHashMap<ExoPlayer, NivakSpatialAudioProcessor>()
     private val playerLoudnessProcessors = java.util.IdentityHashMap<ExoPlayer, NivakLoudnessAudioProcessor>()
     private val playerCrossmixProcessors = java.util.IdentityHashMap<ExoPlayer, NivakCrossmixAudioProcessor>()
+    private val playerCustomEqProcessors = java.util.IdentityHashMap<ExoPlayer, CustomEqualizerAudioProcessor>()
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var mediaSession: MediaSession? = null
@@ -328,6 +361,7 @@ class MusicService : MediaSessionService() {
             .build()
 
         audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        audioPassController.start()
         registerBecomingNoisyReceiver()
         registerCallStateMonitor()
         refreshAudioRouteFlagsOnly()
@@ -387,6 +421,21 @@ class MusicService : MediaSessionService() {
                 }
                 if (effectiveFadeSeconds(settings) <= 0 && isCrossfading) {
                     abortCrossfade(restoreVolume = true)
+                }
+            }
+        }
+
+        serviceScope.launch {
+            combine(audioLabStore.state, audioLabStore.bypassed) { _, _ -> Unit }.collect {
+                val wantFloat = shouldEnableFloatForSettings(currentSettings)
+                if (::activePlayer.isInitialized && ::standbyPlayer.isInitialized && wantFloat != configuredFloatOutput) {
+                    rebuildPlayersForOutputConfig(wantFloat, currentSettings)
+                }
+                if (::activePlayer.isInitialized) {
+                    applyEffectivePlaybackParameters(activePlayer)
+                    if (activePlayer.audioSessionId > 0) {
+                        attachEq(activePlayer.audioSessionId)
+                    }
                 }
             }
         }
@@ -527,6 +576,8 @@ class MusicService : MediaSessionService() {
     }
 
     private fun shouldEnableFloatForSettings(settings: AppSettings): Boolean {
+        if (audioLabStore.hasActiveDspProcessing()) return false
+        if (settings.audioPassEnabled && audioPassController.audioPass.engaged) return true
         if (settings.outputPrecisionMode != OutputPrecisionMode.FLOAT_32) return false
         // Allow float on external devices (USB DAC, Bluetooth, Wired) safely; phone speaker stays 16-bit safe
         if (isPhoneSpeakerRoute) return false
@@ -564,6 +615,27 @@ class MusicService : MediaSessionService() {
         }
         runCatching { activePlayer.setPreferredAudioDevice(deviceInfo) }
         runCatching { standbyPlayer.setPreferredAudioDevice(deviceInfo) }
+        applyEffectivePlaybackParameters(activePlayer)
+    }
+
+    private fun effectivePlaybackParameters(): androidx.media3.common.PlaybackParameters {
+        val sp = audioLabStore.state.value.speedPitch
+        if (!sp.enabled || audioLabStore.bypassed.value) {
+            return androidx.media3.common.PlaybackParameters.DEFAULT
+        }
+        return androidx.media3.common.PlaybackParameters(
+            sp.speed.coerceIn(0.50f, 1.75f),
+            sp.pitchMultiplier.coerceIn(0.50f, 2.00f)
+        )
+    }
+
+    private fun applyEffectivePlaybackParameters(player: ExoPlayer) {
+        val target = effectivePlaybackParameters()
+        runCatching {
+            if (player.playbackParameters != target) {
+                player.playbackParameters = target
+            }
+        }
     }
 
     private fun rebuildPlayersForOutputConfig(useFloat: Boolean, settings: AppSettings) {
@@ -591,6 +663,10 @@ class MusicService : MediaSessionService() {
         playerSpatialProcessors.remove(oldStandby)
         playerLoudnessProcessors.remove(oldActive)
         playerLoudnessProcessors.remove(oldStandby)
+        playerCrossmixProcessors.remove(oldActive)
+        playerCrossmixProcessors.remove(oldStandby)
+        playerCustomEqProcessors.remove(oldActive)?.let { equalizerService.removeAudioProcessor(it) }
+        playerCustomEqProcessors.remove(oldStandby)?.let { equalizerService.removeAudioProcessor(it) }
 
         val newActive = buildExoPlayer(handleAudioFocus = false, enableFloat = useFloat)
         val newStandby = buildExoPlayer(handleAudioFocus = false, enableFloat = useFloat)
@@ -610,6 +686,7 @@ class MusicService : MediaSessionService() {
 
         if (items.isNotEmpty()) {
             newActive.setMediaItems(items, idx, posMs)
+            applyEffectivePlaybackParameters(newActive)
             newActive.prepare()
             newActive.playWhenReady = wasPlayWhenReady
             if (wasPlayWhenReady) newActive.play()
@@ -669,17 +746,157 @@ class MusicService : MediaSessionService() {
             knownGainProvider = ::loudnessLinearGainFor
         }
         val crossmixProcessor = NivakCrossmixAudioProcessor()
+        val customEqProcessor = CustomEqualizerAudioProcessor().also { equalizerService.addAudioProcessor(it) }
+        val stageProcessor = StageAudioProcessor(audioFxService)
+        val labSpatialProcessor = SpatialAudioProcessor(audioFxService)
+        val reverbProcessor = ReverbAudioProcessor(audioFxService)
+        val labLoudnessProcessor = LoudnessAudioProcessor(audioFxService)
+        val eightDProcessor = EightDAudioProcessor(audioFxService)
         val renderersFactory = object : DefaultRenderersFactory(this) {
+            private var router: PassRouterSink? = null
+            private var precision: PrecisionSink? = null
+
             override fun buildAudioSink(
                 context: Context,
                 enableFloatOutput: Boolean,
                 enableAudioTrackPlaybackParams: Boolean
             ): AudioSink {
-                return androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(context)
-                    .setEnableFloatOutput(enableFloat)
+                val defaultAudioSink = androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(context)
+                    .setEnableFloatOutput(enableFloat && !equalizerService.isEnabled() && !audioLabStore.hasActiveDspProcessing())
                     .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
-                    .setAudioProcessors(arrayOf(spatialProcessor, loudnessProcessor, crossmixProcessor))
+                    .setAudioProcessors(
+                        arrayOf(
+                            customEqProcessor,
+                            stageProcessor,
+                            labSpatialProcessor,
+                            reverbProcessor,
+                            labLoudnessProcessor,
+                            eightDProcessor,
+                            spatialProcessor,
+                            loudnessProcessor,
+                            crossmixProcessor
+                        )
+                    )
                     .build()
+                val prec = PrecisionSink(defaultAudioSink, audioPassController.outputs).also { precision = it }
+                return PassRouterSink(prec, PassSink(audioPassController.audioPass), audioPassController.audioPass)
+                    .also { router = it }
+            }
+
+            override fun buildAudioRenderers(
+                context: Context,
+                extensionRendererMode: Int,
+                mediaCodecSelector: MediaCodecSelector,
+                enableDecoderFallback: Boolean,
+                audioSink: AudioSink,
+                eventHandler: Handler,
+                eventListener: AudioRendererEventListener,
+                out: ArrayList<Renderer>
+            ) {
+                val songs = router
+                val prec = precision
+                val audioCodecSelector = MediaCodecSelector { mimeType, requiresSecureDecoder, requiresTunnelingDecoder ->
+                    val decoders = mediaCodecSelector.getDecoderInfos(mimeType, requiresSecureDecoder, requiresTunnelingDecoder)
+                    AudioDecoderPolicy.selectDecoders(mimeType, decoders, hasFfmpegFallback = false)
+                }
+                val customRenderer = object : MediaCodecAudioRenderer(
+                    context,
+                    codecAdapterFactory,
+                    audioCodecSelector,
+                    enableDecoderFallback,
+                    eventHandler,
+                    eventListener,
+                    audioSink
+                ) {
+                    private var codecConfiguredFloat: Boolean? = null
+
+                    override fun onDisabled() {
+                        codecConfiguredFloat = null
+                        super.onDisabled()
+                    }
+
+                    override fun onInputFormatChanged(formatHolder: FormatHolder): DecoderReuseEvaluation? {
+                        songs?.sourceFormat = formatHolder.format
+                        prec?.sourceFormat = formatHolder.format
+                        return super.onInputFormatChanged(formatHolder)
+                    }
+
+                    override fun canReuseCodec(
+                        codecInfo: MediaCodecInfo,
+                        oldFormat: Format,
+                        newFormat: Format
+                    ): DecoderReuseEvaluation {
+                        songs?.sourceFormat = newFormat
+                        prec?.sourceFormat = newFormat
+                        val evaluation = super.canReuseCodec(codecInfo, oldFormat, newFormat)
+                        val wantFloat = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N &&
+                            codecInfo.codecMimeType != MimeTypes.AUDIO_RAW &&
+                            newFormat.channelCount > 0 &&
+                            newFormat.sampleRate > 0 &&
+                            AudioDecoderPolicy.shouldRequestFloatForMediaCodec(newFormat) &&
+                            audioSink.getFormatSupport(
+                                Util.getPcmFormat(
+                                    C.ENCODING_PCM_FLOAT,
+                                    newFormat.channelCount,
+                                    newFormat.sampleRate
+                                )
+                            ) == AudioSink.SINK_FORMAT_SUPPORTED_DIRECTLY
+                        if (codecConfiguredFloat != null && codecConfiguredFloat != wantFloat) {
+                            return DecoderReuseEvaluation(
+                                codecInfo.name,
+                                oldFormat,
+                                newFormat,
+                                DecoderReuseEvaluation.REUSE_RESULT_NO,
+                                evaluation.discardReasons or DecoderReuseEvaluation.DISCARD_REASON_AUDIO_ENCODING_CHANGED
+                            )
+                        }
+                        return evaluation
+                    }
+
+                    override fun getMediaFormat(
+                        format: Format,
+                        codecMimeType: String,
+                        codecMaxInputSize: Int,
+                        codecOperatingRate: Float
+                    ): MediaFormat {
+                        songs?.sourceFormat = format
+                        prec?.sourceFormat = format
+                        val mediaFormat = super.getMediaFormat(format, codecMimeType, codecMaxInputSize, codecOperatingRate)
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && codecMimeType != MimeTypes.AUDIO_RAW) {
+                            val superRequestedFloat = mediaFormat.containsKey(MediaFormat.KEY_PCM_ENCODING) &&
+                                mediaFormat.getInteger(MediaFormat.KEY_PCM_ENCODING) == AudioFormat.ENCODING_PCM_FLOAT
+                            val allowFloat = superRequestedFloat &&
+                                AudioDecoderPolicy.shouldRequestFloatForMediaCodec(format)
+                            if (!allowFloat) {
+                                mediaFormat.setInteger(
+                                    MediaFormat.KEY_PCM_ENCODING,
+                                    AudioFormat.ENCODING_PCM_16BIT
+                                )
+                            }
+                            codecConfiguredFloat = allowFloat
+                        } else {
+                            codecConfiguredFloat = false
+                        }
+                        return mediaFormat
+                    }
+                }
+                val tempOut = ArrayList<Renderer>()
+                super.buildAudioRenderers(
+                    context,
+                    extensionRendererMode,
+                    mediaCodecSelector,
+                    enableDecoderFallback,
+                    audioSink,
+                    eventHandler,
+                    eventListener,
+                    tempOut
+                )
+                out.add(customRenderer)
+                tempOut.forEach { renderer ->
+                    if (renderer !is MediaCodecAudioRenderer) {
+                        out.add(renderer)
+                    }
+                }
             }
         }
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
@@ -888,6 +1105,7 @@ class MusicService : MediaSessionService() {
         playerSpatialProcessors[player] = spatialProcessor
         playerLoudnessProcessors[player] = loudnessProcessor
         playerCrossmixProcessors[player] = crossmixProcessor
+        playerCustomEqProcessors[player] = customEqProcessor
         return player
     }
 
@@ -897,6 +1115,10 @@ class MusicService : MediaSessionService() {
         eqAttachJob = serviceScope.launch {
             if (delayMs > 0L) delay(delayMs)
             runCatching {
+                if (equalizerService.isEnabled() || audioPassController.audioPass.engaged) {
+                    equalizerManager.release()
+                    return@launch
+                }
                 val s = settingsDataStore.settings.first()
                 if (!s.equalizerEnabled && s.bassBoostStrength <= 0 && s.virtualizerStrength <= 0) {
                     // Never allocate native AudioEffect instances unnecessarily during dual-player swaps
@@ -1135,6 +1357,10 @@ class MusicService : MediaSessionService() {
         val isCrossmix = currentSettings.transitionMode == TransitionMode.CROSSMIX
         val outProc = playerCrossmixProcessors[outgoing]
         val inProc = playerCrossmixProcessors[incoming]
+        val outLoud = playerLoudnessProcessors[outgoing]
+        val inLoud = playerLoudnessProcessors[incoming]
+        outLoud?.blendTrim = 1f
+        inLoud?.blendTrim = 1f
         if (isCrossmix) {
             outProc?.apply {
                 role = NivakCrossmixAudioProcessor.Role.OUTGOING
@@ -1193,20 +1419,22 @@ class MusicService : MediaSessionService() {
                         abortCrossfade(restoreVolume = true)
                         return@launch
                     }
-                    val outGain = cos(t * (PI / 2.0)).toFloat().coerceIn(0f, 1f) * focusDuckMultiplier
-                    val inGain = sin(t * (PI / 2.0)).toFloat().coerceIn(0f, 1f) * focusDuckMultiplier
+                    // Gentle S-curve shaped equal-power crossfade + midpoint headroom trim prevents AudioFlinger clipping
+                    val easedT = t * t * (3f - 2f * t)
+                    val outGain = cos(easedT * (PI / 2.0)).toFloat().coerceIn(0f, 1f) * focusDuckMultiplier
+                    val inGain = sin(easedT * (PI / 2.0)).toFloat().coerceIn(0f, 1f) * focusDuckMultiplier
+                    val dualTrim = 1f - 0.14f * sin(easedT * PI).toFloat().coerceIn(0f, 1f)
+                    outLoud?.blendTrim = dualTrim
+                    inLoud?.blendTrim = dualTrim
                     outgoing.volume = outGain
                     incoming.volume = inGain
                     if (isCrossmix) {
                         outProc?.progress = t
                         inProc?.progress = t
-                        if (currentSettings.crossmixTempoMatch) {
-                            runCatching { outgoing.setPlaybackSpeed(1f + 0.015f * t) }
-                        }
                     }
                     autoMixStateHolder.updateMixing(isMixing = true, progress = t)
                     if (t >= 1f) break
-                    delay(40L)
+                    delay(16L)
                 }
 
                 if (isCrossfading && crossfadeGeneration == myGen) {
@@ -1278,9 +1506,11 @@ class MusicService : MediaSessionService() {
             newActive.volume = focusDuckMultiplier
             playerCrossmixProcessors[newActive]?.resetTransition()
             playerCrossmixProcessors[oldActive]?.resetTransition()
+            playerLoudnessProcessors[newActive]?.blendTrim = 1f
+            playerLoudnessProcessors[oldActive]?.blendTrim = 1f
             runCatching {
-                oldActive.setPlaybackSpeed(1f)
-                newActive.setPlaybackSpeed(1f)
+                oldActive.playbackParameters = androidx.media3.common.PlaybackParameters.DEFAULT
+                applyEffectivePlaybackParameters(newActive)
             }
             if (newActive.playbackState == Player.STATE_ENDED) {
                 newActive.seekTo(0L)
@@ -1377,7 +1607,9 @@ class MusicService : MediaSessionService() {
         runCatching {
             playerCrossmixProcessors[activePlayer]?.resetTransition()
             playerCrossmixProcessors[standbyPlayer]?.resetTransition()
-            runCatching { activePlayer.setPlaybackSpeed(1f) }
+            playerLoudnessProcessors[activePlayer]?.blendTrim = 1f
+            playerLoudnessProcessors[standbyPlayer]?.blendTrim = 1f
+            runCatching { applyEffectivePlaybackParameters(activePlayer) }
             val shouldPauseAtEnd = !currentSettings.gaplessPlayback && effectiveFadeSeconds(currentSettings) == 0
             activePlayer.pauseAtEndOfMediaItems = shouldPauseAtEnd
             val dur = activePlayer.duration
@@ -1690,7 +1922,7 @@ class MusicService : MediaSessionService() {
 
                     // Wait for Hi-Res URL to resolve + buffer silently in background while YT Music continues playing
                     var elapsedWaitMs = 0L
-                    while (isActive && elapsedWaitMs < 16_000L) {
+                    while (isActive && elapsedWaitMs < 20_000L) {
                         if (activePlayer.currentMediaItem?.mediaId?.toLongOrNull() != targetSongId) {
                             clearStandby()
                             finish(SessionResult.RESULT_ERROR_UNKNOWN)
@@ -1735,18 +1967,6 @@ class MusicService : MediaSessionService() {
                 }
 
                 val nowPos = activePlayer.currentPosition.coerceAtLeast(0L)
-                // If an addon Hi-Res stream (e.g. unseekable FLAC without seektable) cannot seek past 0ms,
-                // abort the upgrade and keep YouTube Music playing cleanly instead of resetting the track to 0:00!
-                if (nowPos > 1500L && !standbyPlayer.isCurrentMediaItemSeekable) {
-                    com.nivak.player.util.AppLogger.log(
-                        "QualityUpgrade",
-                        "Aborting Hi-Res swap id=$targetSongId — incoming stream is unseekable at ${nowPos}ms",
-                        "WARN"
-                    )
-                    clearStandby()
-                    finish(SessionResult.RESULT_ERROR_IO)
-                    return@launch
-                }
                 val driftMs = standbyPlayer.currentPosition - nowPos
                 if (kotlin.math.abs(driftMs) > 220L) {
                     val alignedTarget = (nowPos + 65L).let { p ->
@@ -1838,6 +2058,9 @@ class MusicService : MediaSessionService() {
         eqAttachJob?.cancel()
         autoMixStateHolder.reset()
         equalizerManager.release()
+        audioPassController.release()
+        playerCustomEqProcessors.values.forEach { equalizerService.removeAudioProcessor(it) }
+        playerCustomEqProcessors.clear()
         mediaSession?.release()
         mediaSession = null
         runCatching { activePlayer.release() }
@@ -1963,6 +2186,7 @@ class MusicService : MediaSessionService() {
         }
         hasUsbDacConnected = usb != null
         isPhoneSpeakerRoute = (usb == null && bt == null && wired == null)
+        audioLabStore.isPhoneSpeakerRoute = isPhoneSpeakerRoute
         val routeLabel = when {
             usb != null -> usb.productName?.toString()?.takeIf { it.isNotBlank() } ?: "USB DAC"
             bt != null -> bt.productName?.toString()?.takeIf { it.isNotBlank() } ?: "Bluetooth"

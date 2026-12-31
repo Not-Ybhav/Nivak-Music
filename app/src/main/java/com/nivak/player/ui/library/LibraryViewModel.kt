@@ -543,39 +543,19 @@ class LibraryViewModel @Inject constructor(
         }.distinctBy { it.title.trim().lowercase() + "::" + (it.ytItem?.browseId ?: it.spotifyPlaylistId ?: it.localPlaylist?.id) }
             .sortPlaylistsRecentsAndPlays()
 
-        // 5. Albums & Artists only include non-downloaded local device tracks (downloaded songs live solely in Downloads,
-        //    except album downloads which explicitly create a dedicated playlist).
-        val downloadIds = downloads.map { it.id }.toHashSet()
-        val nonDownloadSongs = local.songs.filterNot { it.id in downloadIds }
-        val nonDownloadAlbums = ArtistGrouping.groupSongsByAlbum(nonDownloadSongs)
-        val nonDownloadArtists = ArtistGrouping.groupSongsByArtist(nonDownloadSongs).map { (artistName, tracks) ->
-            val normName = ArtistGrouping.normalizeKey(artistName)
-            val bestArtwork = tracks
-                .firstOrNull { it.artworkUri != null && ArtistGrouping.normalizeKey(ArtistGrouping.stripFeaturedCredits(it.artist)) == normName }
-                ?.artworkUri
-                ?: tracks.firstOrNull { it.artworkUri != null }?.artworkUri
-            Artist(
-                name = artistName,
-                songCount = tracks.size,
-                albumCount = tracks.map { ArtistGrouping.normalizeKey(it.album) }.distinct().size,
-                artworkUri = bestArtwork,
-                totalPlays = tracks.sumOf { it.playCount },
-                latestAddedSec = tracks.maxOfOrNull { it.dateAddedSec } ?: 0L
-            )
-        }
+        // 5. Group ALL local & downloaded tracks by Album and Artist so Local mode always organizes
+        //    downloaded albums & artists cleanly into Albums and Artists sections too.
+        val allLocalAlbums = local.albums
+        val allLocalArtists = local.artists
 
-        // 5. Albums (Online merges Local non-downloaded + YT Library Albums without duplicates; Local shows only device albums)
+        // 5. Albums:
+        //    - Online mode: ONLY starred/saved albums and synced YT Music library albums.
+        //    - Local mode: ONLY local device & downloaded albums.
         val hiddenAlbums = if (!isLocalOnly) store.hiddenOnlineAlbumKeys else emptySet()
         val albumMap = LinkedHashMap<String, LibraryAlbumCard>()
-        nonDownloadAlbums.forEach { alb ->
-            val key = albumOnlineKey(alb.title, alb.artist)
-            val titleOnlyKey = albumOnlineKey(alb.title, "")
-            val isHidden = !isLocalOnly && (
-                key in hiddenAlbums ||
-                    titleOnlyKey in hiddenAlbums ||
-                    "loc_alb_${alb.key}".lowercase() in hiddenAlbums
-                )
-            if (!isHidden) {
+        if (isLocalOnly) {
+            allLocalAlbums.forEach { alb ->
+                val key = albumOnlineKey(alb.title, alb.artist)
                 albumMap[key] = LibraryAlbumCard(
                     stableKey = "loc_alb_${alb.key}",
                     title = alb.title,
@@ -590,8 +570,7 @@ class LibraryViewModel @Inject constructor(
                     localAlbum = alb
                 )
             }
-        }
-        if (!isLocalOnly) {
+        } else {
             store.ytLibraryAlbums.forEach { ytAlb ->
                 val key = albumOnlineKey(ytAlb.title, ytAlb.artist)
                 val titleOnlyKey = albumOnlineKey(ytAlb.title, "")
@@ -619,7 +598,9 @@ class LibraryViewModel @Inject constructor(
                 .thenBy { it.title.lowercase() }
         )
 
-        // 6. Artists (Subscribed artists + most played first!)
+        // 6. Artists:
+        //    - Online mode: ONLY subscribed/starred artists (never unsubscribed local/downloaded artists).
+        //    - Local mode: ONLY local device & downloaded artists.
         val hiddenArtists = if (!isLocalOnly) store.hiddenOnlineArtistKeys else emptySet()
         val subscribedCombined = store.localSubscribedArtists +
             if (!isLocalOnly && online.ytSignedIn) store.ytSubscribedArtists else emptyList()
@@ -632,41 +613,40 @@ class LibraryViewModel @Inject constructor(
         }
 
         val artistMap = LinkedHashMap<String, LibraryArtistCard>()
-        nonDownloadArtists
-            .filter { !it.name.equals("Unknown Artist", ignoreCase = true) }
-            .forEach { art ->
-                val norm = ArtistGrouping.normalizeKey(art.name)
-                if (!isLocalOnly && norm in hiddenArtists) return@forEach
-                val onlineStat = artistStats[norm]
-                val subYt = subscribedByNorm[norm]
-                val isSub = subYt != null
-                val combinedPlays = art.totalPlays + (onlineStat?.playCount ?: 0)
-                artistMap[norm] = LibraryArtistCard(
-                    stableKey = "art_$norm",
-                    name = art.name,
-                    subtitle = buildString {
-                        if (isSub) append("Subscribed • ")
-                        append("${art.songCount} ${if (art.songCount == 1) "song" else "songs"}")
-                    },
-                    artworkUrl = art.artworkUri ?: subYt?.artworkUrl,
-                    songCount = art.songCount,
-                    totalPlays = combinedPlays,
-                    lastPlayedAtMs = onlineStat?.lastPlayedAtMs ?: 0L,
-                    isSubscribed = isSub,
-                    localArtist = art,
-                    ytItem = if (!isLocalOnly) subYt else null
-                )
-            }
-
-        if (!isLocalOnly) {
+        if (isLocalOnly) {
+            allLocalArtists
+                .filter { !it.name.equals("Unknown Artist", ignoreCase = true) }
+                .forEach { art ->
+                    val norm = ArtistGrouping.normalizeKey(art.name)
+                    val onlineStat = artistStats[norm]
+                    val isSub = norm in subscribedByNorm
+                    val combinedPlays = art.totalPlays + (onlineStat?.playCount ?: 0)
+                    artistMap[norm] = LibraryArtistCard(
+                        stableKey = "art_$norm",
+                        name = art.name,
+                        subtitle = buildString {
+                            if (isSub) append("Subscribed • ")
+                            append("${art.songCount} ${if (art.songCount == 1) "song" else "songs"}")
+                        },
+                        artworkUrl = art.artworkUri,
+                        songCount = art.songCount,
+                        totalPlays = combinedPlays,
+                        lastPlayedAtMs = onlineStat?.lastPlayedAtMs ?: 0L,
+                        isSubscribed = isSub,
+                        localArtist = art
+                    )
+                }
+        } else {
+            val localArtistByNorm = allLocalArtists.associateBy { ArtistGrouping.normalizeKey(it.name) }
             subscribedByNorm.forEach { (norm, ytArt) ->
                 if (norm !in artistMap && norm !in hiddenArtists) {
                     val onlineStat = artistStats[norm]
+                    val matchingLocal = localArtistByNorm[norm]
                     artistMap[norm] = LibraryArtistCard(
                         stableKey = "yt_art_$norm",
                         name = ytArt.title,
                         subtitle = "Subscribed artist",
-                        artworkUrl = ytArt.artworkUrl,
+                        artworkUrl = ytArt.artworkUrl ?: matchingLocal?.artworkUri,
                         songCount = 0,
                         totalPlays = onlineStat?.playCount ?: 0,
                         lastPlayedAtMs = onlineStat?.lastPlayedAtMs ?: 0L,

@@ -255,117 +255,13 @@ internal fun DownloadsSettingsPage(
 @Composable
 internal fun PlaybackBitChordPage(
     settings: AppSettings,
-    telemetry: AudioPipelineTelemetry,
-    activeRouteLabel: String,
-    floatConfigured: Boolean,
     actions: SettingsPreferenceActions,
-    onAutoMixEnabledChange: (Boolean) -> Unit,
-    onOpenAutoMixStyleDialog: () -> Unit,
     onGaplessChange: (Boolean) -> Unit,
-    onCrossfadeChange: (Int) -> Unit,
     onHapticsChange: (Boolean) -> Unit,
-    onOpenTransitions: () -> Unit = {},
-    onOpenEqualizer: () -> Unit,
     onBack: () -> Unit
 ) {
-    val tokens = NivakThemeTokens.colors
-
-    val srLabel = when {
-        telemetry.sinkSampleRateHz > 0 -> String.format(java.util.Locale.US, "%.1f kHz", telemetry.sinkSampleRateHz / 1000.0)
-        telemetry.inputSampleRateHz > 0 -> String.format(java.util.Locale.US, "%.1f kHz", telemetry.inputSampleRateHz / 1000.0)
-        else -> "Auto"
-    }
-    val encLabel = when {
-        telemetry.sinkEncodingLabel?.contains("Float", true) == true -> "32-bit float"
-        floatConfigured -> "32-bit float requested"
-        else -> "16-bit fallback"
-    }
-    val precisionSummary = "AudioTrack • $activeRouteLabel • $srLabel • $encLabel"
-
     PreferenceSubShell(title = "Playback", onBack = onBack) {
-        item { PreferenceGroupHeading("Audio Engine & Loudness", showTopDivider = false) }
-        item {
-            PreferenceCardGroup {
-                // Output precision header + 16-bit PCM | 32-bit float segmented pill
-                Column(modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Rounded.GraphicEq, null, tint = tokens.textSecondary, modifier = Modifier.size(22.dp))
-                        Spacer(modifier = Modifier.width(14.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Output precision", style = MaterialTheme.typography.titleSmall, color = tokens.textPrimary)
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(precisionSummary, style = MaterialTheme.typography.bodySmall, color = tokens.textMuted)
-                        }
-                    }
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(999.dp))
-                            .border(0.75.dp, tokens.divider, RoundedCornerShape(999.dp))
-                            .padding(3.dp)
-                    ) {
-                        OutputPrecisionMode.entries.forEach { mode ->
-                            val selected = settings.outputPrecisionMode == mode
-                            val pillBg by animateColorAsState(
-                                targetValue = if (selected) tokens.chipActiveBg else Color.Transparent,
-                                animationSpec = tween(180),
-                                label = "prec_bg"
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .background(pillBg)
-                                    .clickable { actions.onOutputPrecisionChange(mode) }
-                                    .padding(vertical = 8.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = mode.displayName,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                    color = if (selected) tokens.chipActiveFg else tokens.textMuted
-                                )
-                            }
-                        }
-                    }
-                }
-                PreferenceToggleRow(
-                    icon = Icons.AutoMirrored.Rounded.VolumeUp,
-                    title = "Loudness normalization",
-                    checked = settings.loudnessNormalization,
-                    onCheckedChange = actions.onLoudnessNormalizationChange
-                )
-                PreferenceToggleRow(
-                    icon = Icons.Rounded.PhoneAndroid,
-                    title = "Disable on Phone Speaker",
-                    checked = settings.loudnessDisableOnSpeaker,
-                    onCheckedChange = actions.onLoudnessDisableOnSpeakerChange
-                )
-            }
-        }
-
-        item { PreferenceGroupHeading("Transitions", showTopDivider = false, addTopSpacing = true) }
-        item {
-            val transitionSummary = when (settings.transitionMode) {
-                TransitionMode.OFF -> "Off"
-                TransitionMode.CROSSFADE -> "${settings.crossfadeSeconds.coerceAtLeast(1)}s fade"
-                TransitionMode.AUTOMIX -> settings.autoMixStyle.displayName
-                TransitionMode.CROSSMIX -> "${settings.crossmixLength.displayName} • ${settings.crossmixStyle.displayName}"
-            }
-            PreferenceCardGroup {
-                PreferenceValueRow(
-                    icon = Icons.Rounded.SwapHoriz,
-                    title = "Transitions",
-                    subtitle = "Crossfade, Automix & smart beat-matched Crossmix",
-                    value = "${settings.transitionMode.displayName} ($transitionSummary)",
-                    onClick = onOpenTransitions
-                )
-            }
-        }
-
-        item { PreferenceGroupHeading("Playback Behaviour", showTopDivider = false, addTopSpacing = true) }
+        item { PreferenceGroupHeading("Playback Behaviour", showTopDivider = false) }
         item {
             PreferenceCardGroup {
                 PreferenceToggleRow(
@@ -407,7 +303,7 @@ internal fun PlaybackBitChordPage(
             }
         }
 
-        item { PreferenceGroupHeading("Touch & Processing", showTopDivider = false, addTopSpacing = true) }
+        item { PreferenceGroupHeading("Touch & Feedback", showTopDivider = false, addTopSpacing = true) }
         item {
             PreferenceCardGroup {
                 PreferenceToggleRow(
@@ -415,12 +311,6 @@ internal fun PlaybackBitChordPage(
                     title = "Haptic feedback",
                     checked = settings.hapticsEnabled,
                     onCheckedChange = onHapticsChange
-                )
-                PreferenceNavRow(
-                    icon = Icons.Rounded.Equalizer,
-                    title = "Equalizer",
-                    subtitle = "Tone, seven bands and balance",
-                    onClick = onOpenEqualizer
                 )
             }
         }

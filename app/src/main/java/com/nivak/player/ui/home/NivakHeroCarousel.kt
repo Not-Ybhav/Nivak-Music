@@ -209,6 +209,7 @@ fun NivakHeroCarousel(
     items: List<NivakHeroItem>,
     richCards: Boolean,
     enableTransitionBlur: Boolean = true,
+    scrollProgress: () -> Float = { 0f },
     onItemClick: (NivakHeroItem) -> Unit,
     onItemLongClick: (NivakHeroItem) -> Unit,
     modifier: Modifier = Modifier
@@ -326,6 +327,7 @@ fun NivakHeroCarousel(
                 item = item,
                 pageOffset = pageOffsetProvider,
                 wipeCurve = { wipeCurveState.value },
+                scrollProgress = scrollProgress,
                 enableBlur = enableTransitionBlur && !reducedMotion && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S,
                 onClick = {
                     haptics.click()
@@ -340,12 +342,18 @@ fun NivakHeroCarousel(
     }
 }
 
+private fun heroScrollSmoothstep(from: Float, to: Float, x: Float): Float {
+    val t = ((x - from) / (to - from)).coerceIn(0f, 1f)
+    return t * t * (3f - 2f * t)
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun HeroCardSlide(
     item: NivakHeroItem,
     pageOffset: () -> Float,
     wipeCurve: () -> Float,
+    scrollProgress: () -> Float,
     enableBlur: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit
@@ -366,10 +374,22 @@ private fun HeroCardSlide(
                 .fillMaxSize()
                 .graphicsLayer {
                     val d = pageOffset().coerceIn(-1f, 1f)
-                    val scale = 1f + 0.36f * abs(d)
-                    scaleX = scale
-                    scaleY = scale
+                    val p = scrollProgress().coerceIn(0f, 1f)
+                    val scrollZoom = 1f + p * 0.22f
+                    val pageScale = 1f + 0.36f * abs(d)
+                    val totalScale = pageScale * scrollZoom
+                    scaleX = totalScale
+                    scaleY = totalScale
                     translationX = d * size.width * 0.18f
+                    translationY = p * size.height * 0.20f
+                    alpha = (1f - heroScrollSmoothstep(0.35f, 0.90f, p)).coerceIn(0f, 1f)
+                    if (enableBlur && p > 0.02f) {
+                        val soft = heroScrollSmoothstep(0f, 0.55f, p)
+                        val blurR = (soft * 28f).coerceIn(0.5f, 28f)
+                        renderEffect = RenderEffect
+                            .createBlurEffect(blurR, blurR, Shader.TileMode.CLAMP)
+                            .asComposeRenderEffect()
+                    }
                 }
         ) {
             Box(

@@ -140,6 +140,7 @@ fun AlbumArt(
     val imageRequest = remember(context, resolvedUri, crossfade, maxSizePx) {
         ImageRequest.Builder(context)
             .data(resolvedUri)
+            .allowRgb565(true)
             .apply {
                 if (maxSizePx > 0) {
                     size(maxSizePx)

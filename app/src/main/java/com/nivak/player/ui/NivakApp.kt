@@ -121,8 +121,14 @@ import com.nivak.player.ui.components.AddToPlaylistBottomSheet
 import com.nivak.player.ui.components.AlbumArt
 import com.nivak.player.ui.components.ContextMenuAction
 import com.nivak.player.ui.components.FluidBottomNavBar
+import com.nivak.player.ui.components.LocalNivakHazeState
+import com.nivak.player.ui.components.LocalNivakOverlayPortal
 import com.nivak.player.ui.components.NavTabItem
 import com.nivak.player.ui.components.NivakContextMenu
+import com.nivak.player.ui.components.NivakOverlayPortalHost
+import com.nivak.player.ui.components.NivakOverlayPortalState
+import com.nivak.player.ui.components.nivakBackdropSource
+import dev.chrisbanes.haze.HazeState
 import com.nivak.player.ui.components.NivakModernIcons
 import com.nivak.player.ui.components.SongInfoDialog
 import com.nivak.player.ui.home.HomeScreen
@@ -249,6 +255,7 @@ fun NivakApp(
         }
     }
 
+    val hasCustomBg = settings.customBackgroundImageUri.isNotBlank()
     val currentArtworkUri = playbackState.currentSong?.artworkUri
     val isDarkTheme = settings.themeMode != AppThemeMode.LIGHT
     val dynamicSongPalette = rememberArtworkPalette4(
@@ -256,13 +263,27 @@ fun NivakApp(
         fallbackColors = emptyList(),
         isDark = isDarkTheme
     )
+    val customBgPalette = rememberArtworkPalette4(
+        artworkUri = if (hasCustomBg && settings.colorFromCustomBg && !settings.dynamicSongTheme) {
+            settings.customBackgroundImageUri
+        } else null,
+        fallbackColors = emptyList(),
+        isDark = isDarkTheme
+    )
+
+    val useCustomColor = hasCustomBg && settings.colorFromCustomBg && !settings.dynamicSongTheme
+    val activePalette = when {
+        settings.dynamicSongTheme && !currentArtworkUri.isNullOrBlank() -> dynamicSongPalette
+        useCustomColor -> customBgPalette
+        else -> emptyList()
+    }
 
     NivakTheme(
         themeMode = settings.themeMode,
         pureBlack = settings.pureBlackDark,
         colorProfile = settings.colorProfile,
-        dynamicColor = settings.dynamicSongTheme,
-        songPalette = if (settings.dynamicSongTheme && !currentArtworkUri.isNullOrBlank()) dynamicSongPalette else emptyList(),
+        dynamicColor = settings.dynamicSongTheme || useCustomColor,
+        songPalette = activePalette,
         hapticsEnabled = settings.hapticsEnabled,
         reducedEffects = settings.reducedEffects
     ) {
@@ -392,8 +413,10 @@ fun NivakApp(
             currentRoute?.startsWith("mix/") == true ||
             currentRoute?.startsWith("auto/") == true ||
             currentRoute?.startsWith("folder/") == true
+        val isHomeTab = (currentRoute == "tabs_root" || currentRoute == null) && activeTabIndex == 0
         val shouldHideStatusBar = settings.hideStatusBar && (
-            isPlayerOverlayVisible ||
+            isHomeTab ||
+                isPlayerOverlayVisible ||
                 topOnlinePage != null ||
                 isCollectionRoute
             )
@@ -470,17 +493,25 @@ fun NivakApp(
                 .filter { it != com.nivak.player.domain.model.HomeBackgroundStyle.OFF }
                 .randomOrNull() ?: com.nivak.player.domain.model.HomeBackgroundStyle.PARTICLES
         }
-        val effectiveHomeBgStyle = if (settings.randomBackgroundOnStartup) {
+        val effectiveHomeBgStyle = if (hasCustomBg) {
+            com.nivak.player.domain.model.HomeBackgroundStyle.OFF
+        } else if (settings.randomBackgroundOnStartup) {
             startupRandomBg
         } else {
             settings.homeBackgroundStyle
         }
-        val hasGlobalAmbientBg = effectiveHomeBgStyle != com.nivak.player.domain.model.HomeBackgroundStyle.OFF
+        val hasGlobalAmbientBg = hasCustomBg ||
+            effectiveHomeBgStyle != com.nivak.player.domain.model.HomeBackgroundStyle.OFF
+
+        val rootHazeState = remember { HazeState() }
+        val overlayPortal = remember { NivakOverlayPortalState() }
 
         CompositionLocalProvider(
             LocalPlaybackPositionFlow provides mainViewModel.playbackPositionState,
             LocalStableStatusBarTopDp provides stableStatusTop,
-            com.nivak.player.ui.theme.LocalHasGlobalAmbientBg provides hasGlobalAmbientBg
+            com.nivak.player.ui.theme.LocalHasGlobalAmbientBg provides hasGlobalAmbientBg,
+            LocalNivakHazeState provides rootHazeState,
+            LocalNivakOverlayPortal provides overlayPortal
         ) {
         Box(
             modifier = Modifier
@@ -488,7 +519,19 @@ fun NivakApp(
                 .background(MaterialTheme.colorScheme.background)
                 .onSizeChanged { rootSizePx = it }
         ) {
-                if (hasGlobalAmbientBg) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .nivakBackdropSource(rootHazeState)
+                ) {
+                if (hasCustomBg) {
+                    com.nivak.player.ui.home.CustomFixedBackgroundImage(
+                        imageUri = settings.customBackgroundImageUri,
+                        blurLevel = settings.customBackgroundBlurLevel,
+                        isDark = isDarkTheme,
+                        modifier = Modifier.matchParentSize()
+                    )
+                } else if (hasGlobalAmbientBg) {
                     com.nivak.player.ui.home.HomeScreenBackground(
                         style = effectiveHomeBgStyle,
                         brightness = settings.homeBackgroundBrightness,
@@ -613,6 +656,9 @@ fun NivakApp(
                                         val favArtists by homeViewModel.favoriteArtists.collectAsState()
                                         val topAlbums by homeViewModel.topAlbums.collectAsState()
                                         val recentlyPlayed by homeViewModel.recentlyPlayed.collectAsState()
+                                        val recentlyPlayedPlaylists by homeViewModel.recentlyPlayedPlaylists.collectAsState()
+                                        val recentlyPlayedAlbums by homeViewModel.recentlyPlayedAlbums.collectAsState()
+                                        val recentlyPlayedArtists by homeViewModel.recentlyPlayedArtists.collectAsState()
                                         val recentlyAdded by homeViewModel.recentlyAdded.collectAsState()
                                         val homeLocalPlaylists by homeViewModel.playlists.collectAsState()
 
@@ -625,6 +671,9 @@ fun NivakApp(
                                             favoriteArtists = favArtists,
                                             topAlbums = topAlbums,
                                             recentlyPlayed = recentlyPlayed,
+                                            recentlyPlayedPlaylists = recentlyPlayedPlaylists,
+                                            recentlyPlayedAlbums = recentlyPlayedAlbums,
+                                            recentlyPlayedArtists = recentlyPlayedArtists,
                                             recentlyAdded = recentlyAdded,
                                             scanProgress = scanProgress,
                                             listState = homeListState,
@@ -636,6 +685,7 @@ fun NivakApp(
                                             onDiceClick = { mainViewModel.playRandomSong() },
                                             onOpenArtist = { artist -> addonViewModel.openYtArtistByName(artist) },
                                             onOpenAlbum = { albumKey ->
+                                                homeViewModel.recordLocalAlbumOpened(albumKey)
                                                 navController.navigate("album/${Uri.encode(albumKey)}")
                                             },
                                             onOpenMix = { mix -> navController.navigate("mix/${Uri.encode(mix.id)}") },
@@ -671,6 +721,7 @@ fun NivakApp(
                                                 }
                                             },
                                             onOpenLocalPlaylist = { pl ->
+                                                homeViewModel.recordLocalPlaylistOpened(pl)
                                                 val sk = Uri.encode("cover_home_pl_${pl.id}")
                                                 navController.navigate("playlist/${pl.id}/${Uri.encode(pl.name)}?sharedKey=$sk")
                                             },
@@ -757,6 +808,7 @@ fun NivakApp(
                                             val results by searchViewModel.results.collectAsState()
                                             val isSearching by searchViewModel.isSearching.collectAsState()
                                             val recent by searchViewModel.recentSearches.collectAsState()
+                                            val recentItems by searchViewModel.recentSearchItems.collectAsState()
                                             val searchSection by addonViewModel.searchSection.collectAsState()
                                             val searchSuggestions by addonViewModel.searchSuggestions.collectAsState()
                                             val searchEntitySuggestions by addonViewModel.searchEntitySuggestions.collectAsState()
@@ -773,10 +825,12 @@ fun NivakApp(
                                                 results = results,
                                                 isSearching = isSearching,
                                                 recentSearches = recent,
+                                                recentSearchItems = recentItems,
                                                 currentSongId = playbackState.currentSong?.id,
                                                 listState = searchListState,
                                                 onQueryChange = searchViewModel::onQueryChange,
                                                 onSubmitQuery = searchViewModel::submitQuery,
+                                                onSaveRecentMeta = searchViewModel::submitQueryWithMeta,
                                                 onDeleteRecent = searchViewModel::deleteRecent,
                                                 onClearRecent = searchViewModel::clearRecent,
                                                 onPlaySong = { song, queue ->
@@ -1263,6 +1317,7 @@ fun NivakApp(
                                     onStartLastfmBrowserAuth = settingsViewModel::startLastfmBrowserAuth,
                                     onCancelLastfmAuth = settingsViewModel::cancelLastfmAuth,
                                     onSaveLastfmApiCredentials = settingsViewModel::saveLastfmApiCredentials,
+                                    onSetLastfmEndpoint = settingsViewModel::setLastfmEndpoint,
                                     onSetLastfmEnabled = settingsViewModel::setLastfmEnabled,
                                     onSetLastfmScrobbleEnabled = settingsViewModel::setLastfmScrobbleEnabled,
                                     onSetLastfmNowPlayingEnabled = settingsViewModel::setLastfmNowPlayingEnabled,
@@ -1312,11 +1367,18 @@ fun NivakApp(
                                 )
                             }
 
+                            val addonSummary = remember(addonsList) {
+                                addonsList.filter { it.enabled }.joinToString(", ") { it.name }
+                                    .ifBlank { if (addonsList.isEmpty()) "YT Music" else "${addonsList.size} sources" }
+                            }
+
                             SettingsScreen(
                                 settings = st,
                                 folders = flds,
                                 scanProgress = prog,
                                 eqInfo = eq,
+                                isPlaying = playbackState.isPlaying,
+                                addonSourceSummary = addonSummary,
                                 openAnnouncementsNonce = openAnnouncementsNonce,
                                 initialDestination = initialSettingsDest,
                                 destinationNonce = settingsDestNonce,
@@ -1397,6 +1459,10 @@ fun NivakApp(
                                 onHomeBackgroundBrightnessChange = settingsViewModel::setHomeBackgroundBrightness,
                                 onRandomBackgroundOnStartupChange = settingsViewModel::setRandomBackgroundOnStartup,
                                 onHomeBackgroundParallaxChange = settingsViewModel::setHomeBackgroundParallaxEnabled,
+                                onCustomBackgroundPicked = settingsViewModel::pickAndPersistCustomBackground,
+                                onClearCustomBackground = settingsViewModel::clearCustomBackgroundImage,
+                                onCustomBgBlurChange = settingsViewModel::setCustomBackgroundBlurLevel,
+                                onColorFromCustomBgChange = settingsViewModel::setColorFromCustomBg,
                                 onBlurNavBarChange = settingsViewModel::setBlurNavBar,
                                 onBlurRadiusDpChange = settingsViewModel::setBlurRadiusDp,
                                 onTransitionBlurChange = settingsViewModel::setTransitionBlur,
@@ -2126,13 +2192,16 @@ fun NivakApp(
                         )
                     }
                 }
+                }
 
-                // Global overlays (status pill, 3-dot context menus, Add to Playlist, YT Login) rendered above FullPlayerScreen
+                // Global overlays (status pill, 3-dot context menus, Add to Playlist, YT Login, Portal sheets) rendered above BackdropSource
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .zIndex(24f)
                 ) {
+                    CompositionLocalProvider(LocalNivakOverlayPortal provides null) {
+                    NivakOverlayPortalHost(overlayPortal)
                     NivakFloatingPopupPill(
                         message = playbackState.statusMessage,
                         accentColor = MaterialTheme.colorScheme.secondary,
@@ -2244,6 +2313,7 @@ fun NivakApp(
                             onCaptured = addonViewModel::onYtSessionCaptured,
                             onClose = addonViewModel::closeYtLogin
                         )
+                    }
                     }
                 }
         }

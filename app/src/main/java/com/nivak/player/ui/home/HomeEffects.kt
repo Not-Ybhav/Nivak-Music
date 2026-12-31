@@ -5,19 +5,29 @@
 
 package com.nivak.player.ui.home
 
+import android.app.ActivityManager
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.RenderEffect
 import android.graphics.RuntimeShader
+import android.graphics.Shader
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -25,22 +35,38 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PointMode
 import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asComposeRenderEffect
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import coil.size.Precision
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.nivak.player.domain.model.HomeBackgroundStyle
 import com.nivak.player.ui.theme.LocalDynamicSongPalette
 import com.nivak.player.ui.theme.LocalPrefersReducedMotion
@@ -52,6 +78,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.math.sqrt
@@ -113,7 +140,7 @@ half4 main(float2 p) {
 """
 
 @Composable
-private fun rememberParallaxTilt(enabled: Boolean): Pair<State<Float>, State<Float>> {
+private fun rememberParallaxTilt(enabled: Boolean, lowPower: Boolean): Pair<State<Float>, State<Float>> {
     val context = LocalContext.current
     val smoothX = remember { Animatable(0f) }
     val smoothY = remember { Animatable(0f) }
@@ -134,20 +161,28 @@ private fun rememberParallaxTilt(enabled: Boolean): Pair<State<Float>, State<Flo
         }
     }
 
-    DisposableEffect(enabled, context) {
+    DisposableEffect(enabled, lowPower, context) {
         if (!enabled) return@DisposableEffect onDispose {}
         val sm = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
         val accel = sm?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
         if (sm == null || accel == null) return@DisposableEffect onDispose {}
+        var lastTx = 0f
+        var lastTy = 0f
         val listener = object : SensorEventListener {
             override fun onSensorChanged(event: SensorEvent) {
                 val tx = (-event.values[0] / 9.81f).coerceIn(-0.6f, 0.6f)
                 val ty = ((event.values[1] - 4.5f) / 9.81f).coerceIn(-0.6f, 0.6f)
-                targetFlow.value = Offset(tx, ty)
+                // Deadband filter prevents micro-jitter from keeping spring animations running continuously
+                if (abs(tx - lastTx) > 0.025f || abs(ty - lastTy) > 0.025f) {
+                    lastTx = tx
+                    lastTy = ty
+                    targetFlow.value = Offset(tx, ty)
+                }
             }
             override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
         }
-        runCatching { sm.registerListener(listener, accel, SensorManager.SENSOR_DELAY_UI) }
+        val delayUs = if (lowPower) SensorManager.SENSOR_DELAY_NORMAL else SensorManager.SENSOR_DELAY_UI
+        runCatching { sm.registerListener(listener, accel, delayUs) }
         onDispose { runCatching { sm.unregisterListener(listener) } }
     }
 
@@ -164,15 +199,50 @@ fun HomeScreenBackground(
 ) {
     if (style == HomeBackgroundStyle.OFF) return
 
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var isAppResumed by remember {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
+    var isPowerSave by remember {
+        mutableStateOf(
+            (context.getSystemService(Context.POWER_SERVICE) as? PowerManager)?.isPowerSaveMode == true
+        )
+    }
+    val isLowEndDevice = remember(context) {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        val mi = ActivityManager.MemoryInfo()
+        runCatching { am?.getMemoryInfo(mi) }
+        val totalMb = mi.totalMem / (1024L * 1024L)
+        am?.isLowRamDevice == true || (totalMb in 1..4200L)
+    }
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                isAppResumed = true
+                isPowerSave = (context.getSystemService(Context.POWER_SERVICE) as? PowerManager)?.isPowerSaveMode == true
+            } else if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                isAppResumed = false
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     val tokens = NivakThemeTokens.colors
     val songPalette = LocalDynamicSongPalette.current
     val prefersReducedMotion = LocalPrefersReducedMotion.current
     val isStarted = rememberIsAppStarted()
+    val lowPowerMode = isLowEndDevice || isPowerSave
+    val activePaused = isPaused || !isAppResumed
 
     val primary by animateColorAsState(songPalette.getOrElse(0) { tokens.accent }, tween(750), label = "hbg_p")
     val secondary by animateColorAsState(songPalette.getOrElse(1) { tokens.accentSoft }, tween(750), label = "hbg_s")
     val tertiary by animateColorAsState(songPalette.getOrElse(2) { tokens.accent.copy(alpha = 0.7f) }, tween(750), label = "hbg_t")
-    val (tiltXState, tiltYState) = rememberParallaxTilt(enabled = parallaxEnabled && !prefersReducedMotion && !isPaused)
+    val (tiltXState, tiltYState) = rememberParallaxTilt(
+        enabled = parallaxEnabled && !prefersReducedMotion && !activePaused,
+        lowPower = lowPowerMode
+    )
 
     val dustPool = remember {
         val rng = Random(107)
@@ -224,15 +294,17 @@ fun HomeScreenBackground(
     }
 
     var timeSec by remember { mutableFloatStateOf(0f) }
-    val shouldAnimate = isStarted && !prefersReducedMotion && !isPaused && style != HomeBackgroundStyle.TONAL
+    val shouldAnimate = isStarted && !prefersReducedMotion && !activePaused && style != HomeBackgroundStyle.TONAL
     val currentStyle by rememberUpdatedState(style)
-    LaunchedEffect(shouldAnimate) {
+    val frameIntervalNs = if (lowPowerMode) 41_666_666L else 27_777_777L // ~24 fps low-power, ~36 fps standard
+    LaunchedEffect(shouldAnimate, frameIntervalNs) {
         if (!shouldAnimate) return@LaunchedEffect
-        var lastNanos = 0L
+        var lastTickNanos = 0L
         while (isActive) {
             withFrameNanos { nanos ->
-                val dt = if (lastNanos == 0L) 0.016f else ((nanos - lastNanos) / 1e9f).coerceAtMost(0.05f)
-                lastNanos = nanos
+                if (lastTickNanos != 0L && (nanos - lastTickNanos) < frameIntervalNs) return@withFrameNanos
+                val dt = if (lastTickNanos == 0L) 0.028f else ((nanos - lastTickNanos) / 1e9f).coerceAtMost(0.08f)
+                lastTickNanos = nanos
                 timeSec = (timeSec + dt) % 3600f
                 val st = currentStyle
                 if (st == HomeBackgroundStyle.PARTICLES) {
@@ -256,6 +328,13 @@ fun HomeScreenBackground(
             runCatching { RuntimeShader(LAVA_AGSL) }.getOrNull()
         } else null
     }
+    val lavaBrush = remember(lavaShader) { lavaShader?.let(::ShaderBrush) }
+    val lavaBlobArr = remember { FloatArray(32) }
+    val lavaColorArr = remember { FloatArray(32) }
+    val dotGridDimPts = remember { ArrayList<Offset>(1024) }
+    val dotGridLitPts = remember { ArrayList<Offset>(256) }
+    val signalPts = remember { ArrayList<Offset>(256) }
+    val particleStride = if (lowPowerMode) 2 else 1
     val auroraPath = remember { Path() }
     val meshNodes = remember {
         val rng = Random(4242)
@@ -294,11 +373,18 @@ fun HomeScreenBackground(
             HomeBackgroundStyle.OFF -> Unit
 
             HomeBackgroundStyle.TONAL -> {
-                val c = Offset(w * 0.5f + tx * 16.dp.toPx(), h * 0.08f + ty * 16.dp.toPx())
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        0.0f to primary.copy(alpha = (0.34f * intensity).coerceIn(0f, 0.60f)),
+                        0.45f to secondary.copy(alpha = (0.18f * intensity).coerceIn(0f, 0.35f)),
+                        1.0f to Color.Transparent
+                    )
+                )
+                val c = Offset(w * 0.5f + tx * 16.dp.toPx(), h * 0.10f + ty * 16.dp.toPx())
                 drawCircle(
                     brush = Brush.radialGradient(
-                        0f to primary.copy(alpha = 0.42f * intensity),
-                        0.45f to secondary.copy(alpha = 0.16f * intensity),
+                        0f to primary.copy(alpha = (0.58f * intensity).coerceIn(0f, 0.85f)),
+                        0.45f to secondary.copy(alpha = (0.28f * intensity).coerceIn(0f, 0.45f)),
                         1f to Color.Transparent,
                         center = c,
                         radius = w * 1.15f
@@ -427,7 +513,8 @@ fun HomeScreenBackground(
                     radius = w,
                     center = glow
                 )
-                for (p in dustPool) {
+                for (idx in dustPool.indices step particleStride) {
+                    val p = dustPool[idx]
                     val col = when (p.slot) {
                         0 -> primary
                         1 -> secondary
@@ -445,7 +532,8 @@ fun HomeScreenBackground(
 
             HomeBackgroundStyle.SNOW, HomeBackgroundStyle.PIXEL_SNOW -> {
                 val pixelMode = style == HomeBackgroundStyle.PIXEL_SNOW
-                for (p in snowPool) {
+                for (idx in snowPool.indices step particleStride) {
+                    val p = snowPool[idx]
                     val sway = sin(p.phase) * 14.dp.toPx()
                     val sx = ((p.x * w + sway + tx * 16.dp.toPx()) % w + w) % w
                     val sy = p.y * h
@@ -462,7 +550,8 @@ fun HomeScreenBackground(
             HomeBackgroundStyle.SPACE -> {
                 val cx = w * 0.5f + tx * 24.dp.toPx()
                 val cy = h * 0.45f + ty * 24.dp.toPx()
-                for (p in starPool) {
+                for (idx in starPool.indices step particleStride) {
+                    val p = starPool[idx]
                     val depthProg = (p.phase + t * p.speed) % 1f
                     val sx = cx + p.x * w * 0.65f * depthProg
                     val sy = cy + p.y * h * 0.65f * depthProg
@@ -483,29 +572,27 @@ fun HomeScreenBackground(
             }
 
             HomeBackgroundStyle.LAVA -> {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && lavaShader != null) {
-                    val blobArr = FloatArray(32)
-                    val colorArr = FloatArray(32)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && lavaShader != null && lavaBrush != null) {
                     val palette = arrayOf(primary, secondary, tertiary)
                     for (i in 0 until 8) {
                         val prog = (t * (0.045f + i * 0.008f) + i * 0.13f) % 1f
                         val bx = w * (0.14f + (i % 4) * 0.24f) + sin(t * 0.6f + i) * w * 0.06f + tx * 16.dp.toPx()
                         val by = h * (1.15f - prog * 1.3f)
                         val br = unit * (0.13f + (i % 3) * 0.04f)
-                        blobArr[i * 4] = bx
-                        blobArr[i * 4 + 1] = by
-                        blobArr[i * 4 + 2] = br
-                        blobArr[i * 4 + 3] = 1.25f
+                        lavaBlobArr[i * 4] = bx
+                        lavaBlobArr[i * 4 + 1] = by
+                        lavaBlobArr[i * 4 + 2] = br
+                        lavaBlobArr[i * 4 + 3] = 1.25f
                         val argb = palette[i % 3].toArgb()
-                        colorArr[i * 4] = ((argb ushr 16) and 0xFF) / 255f
-                        colorArr[i * 4 + 1] = ((argb ushr 8) and 0xFF) / 255f
-                        colorArr[i * 4 + 2] = (argb and 0xFF) / 255f
-                        colorArr[i * 4 + 3] = 1f
+                        lavaColorArr[i * 4] = ((argb ushr 16) and 0xFF) / 255f
+                        lavaColorArr[i * 4 + 1] = ((argb ushr 8) and 0xFF) / 255f
+                        lavaColorArr[i * 4 + 2] = (argb and 0xFF) / 255f
+                        lavaColorArr[i * 4 + 3] = 1f
                     }
-                    lavaShader.setFloatUniform("blobs", blobArr)
-                    lavaShader.setFloatUniform("colors", colorArr)
+                    lavaShader.setFloatUniform("blobs", lavaBlobArr)
+                    lavaShader.setFloatUniform("colors", lavaColorArr)
                     lavaShader.setFloatUniform("alpha", (0.28f * intensity).coerceIn(0f, 0.5f))
-                    drawRect(ShaderBrush(lavaShader))
+                    drawRect(lavaBrush)
                 } else {
                     val palette = arrayOf(primary, secondary, tertiary)
                     for (i in 0..5) {
@@ -524,7 +611,8 @@ fun HomeScreenBackground(
             HomeBackgroundStyle.AURORA_FIELD, HomeBackgroundStyle.AURORA_SNOW -> {
                 val orbR = maxOf(w, h) * 0.55f
                 val orbPalette = arrayOf(primary, secondary, tertiary, primary)
-                for (i in 0 until 4) {
+                val orbCount = if (lowPowerMode) 3 else 4
+                for (i in 0 until orbCount) {
                     val phase = i * 1.57f
                     val cx = w * (0.5f + 0.30f * cos(t * (0.42f + i * 0.09f) + phase)) + tx * 14.dp.toPx()
                     val cy = h * (0.5f + 0.28f * sin(t * (0.34f + i * 0.08f) + phase * 1.3f)) + ty * 14.dp.toPx()
@@ -536,7 +624,8 @@ fun HomeScreenBackground(
                     )
                 }
                 if (style == HomeBackgroundStyle.AURORA_SNOW) {
-                    for (p in snowPool) {
+                    for (idx in snowPool.indices step particleStride) {
+                        val p = snowPool[idx]
                         val sx = ((p.x * w + sin(p.phase) * 12.dp.toPx()) % w + w) % w
                         val sy = p.y * h
                         drawCircle(snowTint.copy(alpha = (p.alpha * intensity * 1.1f).coerceIn(0f, 0.72f)), radius = p.sizeDp.dp.toPx(), center = Offset(sx, sy))
@@ -545,31 +634,44 @@ fun HomeScreenBackground(
             }
 
             HomeBackgroundStyle.SIGNAL_FLOW -> {
-                val step = (if (unit < 180f) 7.dp else 14.dp).toPx().coerceAtLeast(4f)
-                val dotR = (if (unit < 180f) 1.1.dp else 1.9.dp).toPx()
+                // Batched into 1 drawPoints call instead of ~180 individual drawCircle calls
+                val step = (if (unit < 180f) 8.dp else if (lowPowerMode) 18.dp else 14.dp).toPx().coerceAtLeast(4f)
+                val dotStroke = (if (unit < 180f) 2.2.dp else 3.8.dp).toPx()
                 val cols = (w / step).toInt().coerceAtLeast(1)
-                val rows = 6
+                val rows = if (lowPowerMode) 5 else 6
                 val rowSpacing = h / (rows + 1)
                 val amp = (if (unit < 180f) 5.dp else 16.dp).toPx()
                 val speed = 2.6f
+                signalPts.clear()
                 for (row in 0 until rows) {
                     val baseY = rowSpacing * (row + 1)
+                    val offsetTy = ty * 8.dp.toPx()
                     for (col in 0..cols) {
                         val x = col * step + step * 0.5f
                         val wave = sin(col * 0.35f + t * speed + row * 0.75f)
-                        val y = baseY + wave * amp + ty * 8.dp.toPx()
-                        val a = ((0.24f + 0.28f * ((wave + 1f) * 0.5f)) * intensity * 1.25f).coerceIn(0f, 0.85f)
-                        drawCircle(primary.copy(alpha = a), radius = dotR, center = Offset(x, y))
+                        signalPts.add(Offset(x, baseY + wave * amp + offsetTy))
                     }
                 }
+                drawPoints(
+                    points = signalPts,
+                    pointMode = PointMode.Points,
+                    color = primary.copy(alpha = (0.42f * intensity).coerceIn(0.08f, 0.72f)),
+                    strokeWidth = dotStroke,
+                    cap = StrokeCap.Round
+                )
             }
 
             HomeBackgroundStyle.DOT_GRID -> {
-                val step = (if (unit < 180f) 9.dp else 18.dp).toPx().coerceAtLeast(4f)
-                val baseDotR = (if (unit < 180f) 1.0.dp else 1.5.dp).toPx()
+                // Batched into 2 drawPoints calls (dim grid + highlighted wave) instead of ~1,800 drawCircles
+                val step = (if (unit < 180f) 10.dp else if (lowPowerMode) 22.dp else 18.dp).toPx().coerceAtLeast(5f)
+                val baseDiameter = (if (unit < 180f) 2.0.dp else 3.0.dp).toPx()
                 val baseAlpha = (0.14f * intensity).coerceIn(0f, 0.38f)
                 val waveAlpha = (0.62f * intensity).coerceIn(0f, 0.85f)
                 val phase = t * 1.15f
+                val offX = tx * 8.dp.toPx()
+                val offY = ty * 8.dp.toPx()
+                dotGridDimPts.clear()
+                dotGridLitPts.clear()
                 var rowIdx = 0
                 var y = step * 0.5f
                 while (y < h) {
@@ -577,20 +679,187 @@ fun HomeScreenBackground(
                     var x = step * 0.5f
                     while (x < w) {
                         val wave = sin(colIdx * 0.22f + rowIdx * 0.18f - phase)
-                        val hl = ((wave - 0.55f) * 2.2222223f).coerceIn(0f, 1f)
-                        val col = if (hl > 0.05f) primary.copy(alpha = baseAlpha + (waveAlpha - baseAlpha) * hl) else snowTint.copy(alpha = baseAlpha)
-                        drawCircle(
-                            color = col,
-                            radius = baseDotR * (1f + hl * 0.65f),
-                            center = Offset(x + tx * 8.dp.toPx(), y + ty * 8.dp.toPx())
-                        )
+                        val pt = Offset(x + offX, y + offY)
+                        if (wave > 0.62f) {
+                            dotGridLitPts.add(pt)
+                        } else {
+                            dotGridDimPts.add(pt)
+                        }
                         x += step
                         colIdx++
                     }
                     y += step
                     rowIdx++
                 }
+                if (dotGridDimPts.isNotEmpty()) {
+                    drawPoints(
+                        points = dotGridDimPts,
+                        pointMode = PointMode.Points,
+                        color = snowTint.copy(alpha = baseAlpha),
+                        strokeWidth = baseDiameter,
+                        cap = StrokeCap.Round
+                    )
+                }
+                if (dotGridLitPts.isNotEmpty()) {
+                    drawPoints(
+                        points = dotGridLitPts,
+                        pointMode = PointMode.Points,
+                        color = primary.copy(alpha = waveAlpha),
+                        strokeWidth = baseDiameter * 1.45f,
+                        cap = StrokeCap.Round
+                    )
+                }
             }
         }
     }
+}
+
+/**
+ * Full-bleed fixed custom wallpaper background rendered behind scrollable UI panes.
+ * Uses [ContentScale.Crop] so landscape images zoom proportionally to fill the entire
+ * screen without any black bars on top or sides, and keeps position fixed across scrolls.
+ */
+@Composable
+fun CustomFixedBackgroundImage(
+    imageUri: String,
+    blurLevel: Float,
+    isDark: Boolean,
+    modifier: Modifier = Modifier
+) {
+    if (imageUri.isBlank()) return
+    val context = LocalContext.current
+    val clampedBlur = blurLevel.coerceIn(0f, 80f)
+
+    Box(modifier = modifier.fillMaxSize().clipToBounds()) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val request = remember(context, imageUri) {
+                ImageRequest.Builder(context)
+                    .data(imageUri)
+                    .precision(Precision.INEXACT)
+                    .allowRgb565(true)
+                    .build()
+            }
+            AsyncImage(
+                model = request,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        // Slight overscan prevents blur edge clamping from exposing dark borders
+                        val overscan = if (clampedBlur > 0.5f) 1.07f else 1f
+                        scaleX = overscan
+                        scaleY = overscan
+                        renderEffect = if (clampedBlur > 0.5f) {
+                            RenderEffect
+                                .createBlurEffect(clampedBlur, clampedBlur, Shader.TileMode.CLAMP)
+                                .asComposeRenderEffect()
+                        } else null
+                    }
+            )
+        } else {
+            val baseBitmap by produceState<Bitmap?>(initialValue = null, imageUri) {
+                value = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val uri = Uri.parse(imageUri)
+                        val raw = context.contentResolver.openInputStream(uri)?.use {
+                            BitmapFactory.decodeStream(it)
+                        } ?: return@runCatching null
+                        val maxSide = maxOf(raw.width, raw.height)
+                        if (maxSide > 720) {
+                            val scale = 720f / maxSide.toFloat()
+                            val sw = (raw.width * scale).toInt().coerceAtLeast(64)
+                            val sh = (raw.height * scale).toInt().coerceAtLeast(64)
+                            val scaled = Bitmap.createScaledBitmap(raw, sw, sh, true)
+                            if (scaled !== raw) raw.recycle()
+                            scaled
+                        } else {
+                            raw
+                        }
+                    }.getOrNull()
+                }
+            }
+            val blurredBitmap by produceState<Bitmap?>(initialValue = baseBitmap, baseBitmap, clampedBlur) {
+                val src = baseBitmap ?: return@produceState
+                if (clampedBlur <= 1f) {
+                    value = src
+                    return@produceState
+                }
+                kotlinx.coroutines.delay(28L)
+                value = withContext(Dispatchers.Default) {
+                    runCatching {
+                        val downFactor = (1f + clampedBlur / 14f).coerceIn(1.5f, 5f)
+                        val sw = (src.width / downFactor).toInt().coerceAtLeast(32)
+                        val sh = (src.height / downFactor).toInt().coerceAtLeast(32)
+                        val small = Bitmap.createScaledBitmap(src, sw, sh, true)
+                        val radius = (clampedBlur / 4f).toInt().coerceIn(1, 20)
+                        fastBoxBlur(small, radius)
+                    }.getOrNull() ?: src
+                }
+            }
+            val bmp = blurredBitmap ?: baseBitmap
+            if (bmp != null) {
+                Image(
+                    bitmap = bmp.asImageBitmap(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    if (isDark) Color.Black.copy(alpha = 0.42f) else Color.White.copy(alpha = 0.16f)
+                )
+        )
+    }
+}
+
+private fun fastBoxBlur(src: Bitmap, radius: Int): Bitmap {
+    val w = src.width
+    val h = src.height
+    val pix = IntArray(w * h)
+    src.getPixels(pix, 0, w, 0, 0, w, h)
+    val wm = w - 1
+    val hm = h - 1
+    val div = radius * 2 + 1
+    val r = IntArray(w * h)
+    val g = IntArray(w * h)
+    val b = IntArray(w * h)
+    val vmin = IntArray(maxOf(w, h))
+    var yw = 0
+    for (y in 0 until h) {
+        var rSum = 0; var gSum = 0; var bSum = 0
+        for (i in -radius..radius) {
+            val p = pix[yw + i.coerceIn(0, wm)]
+            rSum += (p shr 16) and 0xff; gSum += (p shr 8) and 0xff; bSum += p and 0xff
+        }
+        for (x in 0 until w) {
+            r[yw + x] = rSum / div; g[yw + x] = gSum / div; b[yw + x] = bSum / div
+            val p1 = pix[yw + (x + radius + 1).coerceAtMost(wm)]
+            val p2 = pix[yw + (x - radius).coerceAtLeast(0)]
+            rSum += ((p1 shr 16) and 0xff) - ((p2 shr 16) and 0xff)
+            gSum += ((p1 shr 8) and 0xff) - ((p2 shr 8) and 0xff)
+            bSum += (p1 and 0xff) - (p2 and 0xff)
+        }
+        yw += w
+    }
+    for (x in 0 until w) {
+        var rSum = 0; var gSum = 0; var bSum = 0
+        for (i in -radius..radius) {
+            val idx = i.coerceIn(0, hm) * w + x
+            rSum += r[idx]; gSum += g[idx]; bSum += b[idx]
+        }
+        for (y in 0 until h) {
+            pix[y * w + x] = (0xff shl 24) or ((rSum / div) shl 16) or ((gSum / div) shl 8) or (bSum / div)
+            val i1 = (y + radius + 1).coerceAtMost(hm) * w + x
+            val i2 = (y - radius).coerceAtLeast(0) * w + x
+            rSum += r[i1] - r[i2]; gSum += g[i1] - g[i2]; bSum += b[i1] - b[i2]
+        }
+    }
+    val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+    out.setPixels(pix, 0, w, 0, 0, w, h)
+    return out
 }

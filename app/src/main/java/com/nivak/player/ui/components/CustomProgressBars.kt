@@ -576,8 +576,10 @@ private class StardustDriftParticle(
 private class StardustDrawCache {
     var cachedWidth: Float = -1f
     var cachedAccent: Color = Color.Unspecified
+    var cachedSecondary: Color = Color.Unspecified
     var activeBrush: Brush? = null
     var cachedGlowRadius: Float = -1f
+    var cachedGlowColor: Color = Color.Unspecified
     var glowBrush: Brush? = null
     var cachedClipHeight: Float = -1f
     var cachedClipWidth: Float = -1f
@@ -595,6 +597,7 @@ fun StardustProgressBar(
     isPlaying: Boolean,
     activeColor: Color,
     inactiveColor: Color,
+    secondaryColor: Color = Color.Unspecified,
     autoMixWindowFraction: Float = 0f,
     isAutoMixing: Boolean = false,
     onSeekChange: (Float) -> Unit,
@@ -651,7 +654,6 @@ fun StardustProgressBar(
     }
 
     val cache = remember { StardustDrawCache() }
-    val glowColors = remember { listOf(Color.White.copy(alpha = 0.28f), Color.Transparent) }
 
     Canvas(
         modifier = modifier
@@ -698,35 +700,66 @@ fun StardustProgressBar(
         )
 
         val activeWidth = w.coerceAtLeast(1f)
-        val activeBrush = if (cache.activeBrush != null && cache.cachedWidth == activeWidth && cache.cachedAccent == activeColor) {
+        val hasSecondary = secondaryColor != Color.Unspecified
+        val effectiveSecondary = if (hasSecondary) secondaryColor else activeColor
+        val activeBrush = if (
+            cache.activeBrush != null &&
+            cache.cachedWidth == activeWidth &&
+            cache.cachedAccent == activeColor &&
+            cache.cachedSecondary == effectiveSecondary
+        ) {
             cache.activeBrush!!
         } else {
-            val brightExcess = ((activeColor.luminance() - 0.45f) / 0.55f).coerceIn(0f, 1f)
-            val startMul = 0.45f - brightExcess * 0.17f
-            val midMul = 1f - brightExcess * 0.48f
-            val endMul = 1f - brightExcess * 0.42f
-            val endColor = lerp(lerp(Color.Black, activeColor, endMul), Color.White, 0.08f * (1f - brightExcess))
-            Brush.horizontalGradient(
-                colorStops = arrayOf(
-                    0f to lerp(Color.Black, activeColor, startMul),
-                    0.60f to lerp(Color.Black, activeColor, midMul),
-                    1f to endColor
-                ),
-                startX = 0f,
-                endX = activeWidth
-            ).also {
+            val brush = if (hasSecondary) {
+                val startCol = lerp(effectiveSecondary, Color.Black, 0.14f)
+                val midCol = lerp(effectiveSecondary, activeColor, 0.56f)
+                val endCol = lerp(activeColor, Color.White, 0.20f)
+                Brush.horizontalGradient(
+                    colorStops = arrayOf(
+                        0f to startCol,
+                        0.55f to midCol,
+                        1f to endCol
+                    ),
+                    startX = 0f,
+                    endX = activeWidth
+                )
+            } else {
+                val brightExcess = ((activeColor.luminance() - 0.45f) / 0.55f).coerceIn(0f, 1f)
+                val startMul = 0.45f - brightExcess * 0.17f
+                val midMul = 1f - brightExcess * 0.48f
+                val endMul = 1f - brightExcess * 0.42f
+                val endColor = lerp(lerp(Color.Black, activeColor, endMul), Color.White, 0.08f * (1f - brightExcess))
+                Brush.horizontalGradient(
+                    colorStops = arrayOf(
+                        0f to lerp(Color.Black, activeColor, startMul),
+                        0.60f to lerp(Color.Black, activeColor, midMul),
+                        1f to endColor
+                    ),
+                    startX = 0f,
+                    endX = activeWidth
+                )
+            }
+            brush.also {
                 cache.cachedWidth = activeWidth
                 cache.cachedAccent = activeColor
+                cache.cachedSecondary = effectiveSecondary
                 cache.activeBrush = it
             }
         }
 
-        val glowRadius = trackHeightPx * 0.65f
-        val glowBrush = if (cache.glowBrush != null && cache.cachedGlowRadius == glowRadius) {
+        val glowRadius = trackHeightPx * 0.72f
+        val tipTint = lerp(activeColor, Color.White, 0.52f)
+        val glowBrush = if (
+            cache.glowBrush != null &&
+            cache.cachedGlowRadius == glowRadius &&
+            cache.cachedGlowColor == tipTint
+        ) {
             cache.glowBrush!!
         } else {
-            Brush.radialGradient(colors = glowColors, center = Offset.Zero, radius = glowRadius).also {
+            val dynamicGlow = listOf(tipTint.copy(alpha = 0.55f), activeColor.copy(alpha = 0.22f), Color.Transparent)
+            Brush.radialGradient(colors = dynamicGlow, center = Offset.Zero, radius = glowRadius).also {
                 cache.cachedGlowRadius = glowRadius
+                cache.cachedGlowColor = tipTint
                 cache.glowBrush = it
             }
         }

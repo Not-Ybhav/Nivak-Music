@@ -56,7 +56,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import com.nivak.player.ui.components.NivakAnchorRegistry
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -88,9 +92,17 @@ fun SongRow(
     val rowBg = if (isPlaying) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else Color.Transparent
     val resolvedLongClick = onLongClick ?: onMoreClick
 
+    var rowBounds by remember { mutableStateOf(Rect.Zero) }
+    var moreBtnBounds by remember { mutableStateOf(Rect.Zero) }
+
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .onGloballyPositioned { coords ->
+                val r = coords.boundsInRoot()
+                rowBounds = r
+                NivakAnchorRegistry.registerBounds(r)
+            }
             .clip(RoundedCornerShape(16.dp))
             .background(rowBg)
             .pressableScale(pressedScale = 0.97f)
@@ -98,6 +110,7 @@ fun SongRow(
                 onClick = onClick,
                 onLongClick = resolvedLongClick?.let { handler ->
                     {
+                        if (!rowBounds.isEmpty) NivakAnchorRegistry.recordTap(rowBounds)
                         haptics.tick()
                         handler()
                     }
@@ -174,7 +187,17 @@ fun SongRow(
             }
         }
         if (onMoreClick != null) {
-            IconButton(onClick = onMoreClick) {
+            IconButton(
+                onClick = {
+                    if (!moreBtnBounds.isEmpty) NivakAnchorRegistry.recordTap(moreBtnBounds)
+                    onMoreClick()
+                },
+                modifier = Modifier.onGloballyPositioned { coords ->
+                    val r = coords.boundsInRoot()
+                    moreBtnBounds = r
+                    NivakAnchorRegistry.registerBounds(r)
+                }
+            ) {
                 Icon(
                     imageVector = Icons.Rounded.MoreVert,
                     contentDescription = "More options",

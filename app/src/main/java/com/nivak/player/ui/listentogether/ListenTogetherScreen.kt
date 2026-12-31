@@ -105,8 +105,11 @@ import java.io.ByteArrayOutputStream
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import com.nivak.player.ui.components.ContextMenuAction
+import com.nivak.player.ui.components.NivakContextMenu
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -1756,6 +1759,8 @@ private fun OverviewRoomTab(
                             .fillMaxWidth()
                             .padding(vertical = 6.dp)
                     ) {
+                        var dragOffsetMs by remember { mutableStateOf<Float?>(null) }
+                        val shownOffsetMs = dragOffsetMs?.let { (it / 10f).roundToInt() * 10 } ?: state.bluetoothOffsetMs
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Rounded.BluetoothAudio, null, tint = tokens.textSecondary, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(8.dp))
@@ -1766,14 +1771,18 @@ private fun OverviewRoomTab(
                                 modifier = Modifier.weight(1f)
                             )
                             Text(
-                                text = "${if (state.bluetoothOffsetMs > 0) "+" else ""}${state.bluetoothOffsetMs} ms",
+                                text = "${if (shownOffsetMs > 0) "+" else ""}${shownOffsetMs} ms",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = tokens.accent
                             )
                         }
                         Slider(
-                            value = state.bluetoothOffsetMs.toFloat(),
-                            onValueChange = { actions.onSetBluetoothOffsetMs((it / 10f).roundToInt() * 10) },
+                            value = (dragOffsetMs ?: state.bluetoothOffsetMs.toFloat()).coerceIn(-500f, 500f),
+                            onValueChange = { next ->
+                                dragOffsetMs = next
+                                actions.onSetBluetoothOffsetMs((next / 10f).roundToInt() * 10)
+                            },
+                            onValueChangeFinished = { dragOffsetMs = null },
                             valueRange = -500f..500f,
                             colors = SliderDefaults.colors(
                                 thumbColor = tokens.accent,
@@ -1888,27 +1897,27 @@ private fun MemberRow(
             )
         }
         if (canModerate) {
+            var moreBounds by remember { mutableStateOf<Rect?>(null) }
             Box {
-                IconButton(onClick = { expanded = true }, modifier = Modifier.size(34.dp)) {
+                IconButton(
+                    onClick = { expanded = true },
+                    modifier = Modifier
+                        .size(34.dp)
+                        .onGloballyPositioned { moreBounds = it.boundsInRoot() }
+                ) {
                     Icon(Icons.Rounded.MoreVert, "Member options", tint = tokens.textMuted, modifier = Modifier.size(18.dp))
                 }
-                DropdownMenu(
+                NivakContextMenu(
                     expanded = expanded,
-                    onDismissRequest = { expanded = false }
-                ) {
-                    DropdownMenuItem(
-                        text = { Text("Make host") },
-                        onClick = { expanded = false; onTransferHost() }
+                    onDismiss = { expanded = false },
+                    title = member.name,
+                    anchorBoundsInRoot = moreBounds,
+                    actions = listOf(
+                        ContextMenuAction("Make host", Icons.Rounded.Person) { onTransferHost() },
+                        ContextMenuAction("Kick", Icons.Rounded.Close) { onKick() },
+                        ContextMenuAction("Ban from room", Icons.Rounded.WarningAmber, isDestructive = true, dividerBefore = true) { onBlock() }
                     )
-                    DropdownMenuItem(
-                        text = { Text("Kick") },
-                        onClick = { expanded = false; onKick() }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Ban from room", color = MaterialTheme.colorScheme.error) },
-                        onClick = { expanded = false; onBlock() }
-                    )
-                }
+                )
             }
         }
     }

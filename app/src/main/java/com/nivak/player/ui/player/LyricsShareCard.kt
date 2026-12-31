@@ -662,8 +662,7 @@ internal class LyricsShareCardPainter(
     private val maskPaint = Paint().apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN) }
     private val renderLock = Any()
 
-    private var cachedCanvas: Canvas? = null
-    private var cachedBitmap: Bitmap? = null
+    private var cachedCanvases = java.util.IdentityHashMap<Bitmap, Canvas>(4)
     private var cachedBlurRadius = -1f
     private var cachedBlurFilter: BlurMaskFilter? = null
 
@@ -676,7 +675,14 @@ internal class LyricsShareCardPainter(
     }
     private val sungStarts = LongArray(lines.count { !it.isGap }).also { arr ->
         var i = 0
-        lines.forEach { if (!it.isGap) arr[i++] = it.startMs ?: 0L }
+        var prev = 0L
+        lines.forEach {
+            if (!it.isGap) {
+                val st = maxOf(prev, it.startMs ?: 0L)
+                prev = st
+                arr[i++] = st
+            }
+        }
     }
 
     private fun blurFor(radius: Float): BlurMaskFilter {
@@ -704,14 +710,7 @@ internal class LyricsShareCardPainter(
     ): Bitmap = synchronized(renderLock) {
         val target = into ?: Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         target.eraseColor(Color.TRANSPARENT)
-        val canvas = if (cachedBitmap === target) {
-            cachedCanvas!!
-        } else {
-            Canvas(target).also {
-                cachedBitmap = target
-                cachedCanvas = it
-            }
-        }
+        val canvas = cachedCanvases.getOrPut(target) { Canvas(target) }
 
         if (!transparentBg) {
             if (animatedGradientUs != null) {
@@ -878,11 +877,12 @@ internal class LyricsShareCardPainter(
             return
         }
 
-        // Currently singing line (startMs <= positionMs < endMs): smooth base + wiped active foreground
+        // Currently singing line (startMs <= positionMs < endMs): eased lift + sub-pixel smooth word wipe
         val revealedInLine = revealedCharsFromTokens(line.text, tokens, positionMs, startMs, endMs)
         val revealedInRow = (revealedInLine - row.charOffsetInLine).coerceIn(0f, row.text.length.toFloat())
         val baseAlpha = (row.paint.alpha * baseFalloff * SHARE_UNSUNG_ALPHA).roundToInt().coerceIn(0, 255)
-        val liftDy = -size * 0.04f
+        val entryEase = shareSmootherstep(((positionMs - startMs).toFloat() / 260f).coerceIn(0f, 1f))
+        val liftDy = -size * 0.042f * entryEase
 
         textScratch.set(row.paint)
         textScratch.alpha = baseAlpha
@@ -894,22 +894,31 @@ internal class LyricsShareCardPainter(
         val sweepW = if (isComplex) {
             totalW * (revealedInRow / row.text.length.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
         } else {
-            val cut = revealedInRow.roundToInt().coerceIn(0, row.text.length)
-            row.paint.measureText(row.text, 0, cut)
+            val floorCut = revealedInRow.toInt().coerceIn(0, row.text.length)
+            val ceilCut = (floorCut + 1).coerceAtMost(row.text.length)
+            val subFrac = (revealedInRow - floorCut).coerceIn(0f, 1f)
+            val w0 = row.paint.measureText(row.text, 0, floorCut)
+            val w1 = if (ceilCut > floorCut) row.paint.measureText(row.text, 0, ceilCut) else w0
+            w0 + (w1 - w0) * subFrac
         }
 
-        val top = row.baseline + row.paint.ascent() - size * 0.35f
-        val bottom = row.baseline + row.paint.descent() + size * 0.35f
+        // Tighten layer bounds strictly to this row so saveLayer + DST_IN never clips adjacent inactive rows
+        val top = row.baseline + row.paint.ascent() - size * 0.12f
+        val bottom = row.baseline + row.paint.descent() + size * 0.12f
         val litAlpha = (row.paint.alpha * baseFalloff).roundToInt().coerceIn(0, 255)
 
         if (row.isRtl) {
             val edge = row.x + totalW - sweepW
-            val feather = minOf(size * 0.72f, (row.x + totalW - edge).coerceAtLeast(0f))
+            val feather = minOf(size * 0.92f, (row.x + totalW - edge).coerceAtLeast(0f))
             val clipLeft = (edge - feather).coerceAtLeast(0f)
             val clipRight = layout.width.toFloat()
             if (clipRight > clipLeft && row.x + totalW > clipLeft) {
                 val save = canvas.saveLayer(clipLeft, top, clipRight, bottom, null)
                 canvas.clipRect(clipLeft, top, clipRight, bottom)
+                glowPaint.set(row.paint)
+                glowPaint.alpha = (litAlpha * 0.24f * entryEase).roundToInt().coerceIn(0, 255)
+                glowPaint.maskFilter = blurFor(size * 0.16f)
+                canvas.drawText(row.text, row.x, row.baseline + liftDy, glowPaint)
                 textScratch.set(row.paint)
                 textScratch.alpha = litAlpha
                 canvas.drawText(row.text, row.x, row.baseline + liftDy, textScratch)
@@ -924,11 +933,15 @@ internal class LyricsShareCardPainter(
             }
         } else {
             val edge = row.x + sweepW
-            val feather = minOf(size * 0.72f, (edge - row.x).coerceAtLeast(0f))
+            val feather = minOf(size * 0.92f, (edge - row.x).coerceAtLeast(0f))
             if (edge + feather > row.x) {
                 val clipRight = minOf(layout.width.toFloat(), edge + feather + 2f)
                 val save = canvas.saveLayer(0f, top, clipRight, bottom, null)
                 canvas.clipRect(0f, top, clipRight, bottom)
+                glowPaint.set(row.paint)
+                glowPaint.alpha = (litAlpha * 0.24f * entryEase).roundToInt().coerceIn(0, 255)
+                glowPaint.maskFilter = blurFor(size * 0.16f)
+                canvas.drawText(row.text, row.x, row.baseline + liftDy, glowPaint)
                 textScratch.set(row.paint)
                 textScratch.alpha = litAlpha
                 canvas.drawText(row.text, row.x, row.baseline + liftDy, textScratch)

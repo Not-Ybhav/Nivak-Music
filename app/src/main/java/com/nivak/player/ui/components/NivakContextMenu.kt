@@ -20,6 +20,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
@@ -47,6 +48,8 @@ fun NivakContextMenu(
     modifier: Modifier = Modifier,
     title: String = "Options",
     anchorInRoot: Offset? = null,
+    anchorBoundsInRoot: Rect? = null,
+    anchorEdge: LiquidAnchorEdge? = null,
     headerContent: (@Composable (dismissAnimated: () -> Unit) -> Unit)? = null
 ) {
     if (!expanded) return
@@ -62,6 +65,8 @@ fun NivakContextMenu(
         showCloseButton = false,
         maxHeight = 560.dp,
         anchorInRoot = anchorInRoot,
+        anchorBoundsInRoot = anchorBoundsInRoot,
+        anchorEdge = anchorEdge,
         onDismiss = onDismiss
     ) { dismissAnimated ->
         Column(

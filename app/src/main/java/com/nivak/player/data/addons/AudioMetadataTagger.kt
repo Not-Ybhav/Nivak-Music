@@ -106,6 +106,11 @@ class AudioMetadataTagger @Inject constructor(
         resolvedLyrics
     }
 
+    suspend fun downloadNormalizedCoverBytes(urlStr: String?): ByteArray? = withContext(Dispatchers.IO) {
+        val url = urlStr?.takeIf { it.startsWith("http", ignoreCase = true) } ?: return@withContext null
+        fetchCoverBytes(url)
+    }
+
     private fun fetchCoverBytes(urlStr: String): ByteArray? {
         val upgraded = BitChordParser.upgradeArtworkUrl(urlStr) ?: urlStr
         val raw = downloadRawImageBytes(upgraded) ?: if (upgraded != urlStr) downloadRawImageBytes(urlStr) else null

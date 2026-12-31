@@ -338,16 +338,15 @@ private class SyncedShareCardOverlay(
     private val transparentBg: Boolean,
     private val animatedGradient: Boolean
 ) : BitmapOverlay() {
-    // Ping-pong two Bitmaps so Media3 GL texture upload never holds a stale Bitmap generation cache.
-    private val buffers = Array(2) { Bitmap.createBitmap(painter.width, painter.height, Bitmap.Config.ARGB_8888) }
+    // Triple-buffer Bitmaps so Media3 GL texture upload & VideoEncoder never race against redraws.
+    private val buffers = Array(3) { Bitmap.createBitmap(painter.width, painter.height, Bitmap.Config.ARGB_8888) }
     private var bufferIdx = 0
-    private var lastFrameBucket = Long.MIN_VALUE
+    private var lastFrameUs = Long.MIN_VALUE
 
     override fun getBitmap(presentationTimeUs: Long): Bitmap {
-        val bucket = presentationTimeUs / 33_333L
-        if (animatedGradient || bucket != lastFrameBucket) {
-            lastFrameBucket = bucket
-            bufferIdx = 1 - bufferIdx
+        if (animatedGradient || presentationTimeUs != lastFrameUs) {
+            lastFrameUs = presentationTimeUs
+            bufferIdx = (bufferIdx + 1) % buffers.size
             val target = buffers[bufferIdx]
             val trackMs = timeline?.trackMsAt(presentationTimeUs)
             painter.render(
@@ -581,5 +580,5 @@ internal fun shareLyricsVideoIntent(context: Context, videoFile: File): Intent? 
 private const val DEFAULT_UNSYNCED_VIDEO_MS = 10_000L
 private const val MAX_SHARE_VIDEO_MS = 90_000L
 private const val MIN_SHARE_LINE_MS = 300L
-private const val VIDEO_FPS = 30
-private const val VIDEO_BITRATE = 10_000_000
+private const val VIDEO_FPS = 60
+private const val VIDEO_BITRATE = 12_000_000

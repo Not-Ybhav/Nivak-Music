@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import androidx.documentfile.provider.DocumentFile
+import com.nivak.player.data.local.dao.SongDao
 import com.nivak.player.data.preferences.SettingsDataStore
 import com.nivak.player.data.repository.MusicRepository
 import com.nivak.player.data.repository.PlaylistRepository
@@ -60,7 +61,8 @@ class AddonDownloadManager @Inject constructor(
     private val audioMetadataTagger: AudioMetadataTagger,
     private val settingsDataStore: SettingsDataStore,
     private val musicRepository: MusicRepository,
-    private val playlistRepository: PlaylistRepository
+    private val playlistRepository: PlaylistRepository,
+    private val songDao: SongDao
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val semaphore = Semaphore(2)
@@ -240,6 +242,7 @@ class AddonDownloadManager @Inject constructor(
                     }
 
                     val finalPath = savedResult ?: error(lastErr)
+                    val savedCoverUri = persistCoverFile(track, resolvedCover = track.artworkUrl?.takeIf { it.isNotBlank() } ?: task.artworkUrl)
                     updateTask(task.id) {
                         it.copy(
                             status = AddonDownloadStatus.COMPLETED,
@@ -249,20 +252,30 @@ class AddonDownloadManager @Inject constructor(
                         )
                     }
                     runCatching {
-                        val downloadParent = if (finalPath.startsWith("/")) {
-                            setOfNotNull(java.io.File(finalPath).parent)
-                        } else emptySet()
-                        musicRepository.scanLibrary(forceFullRescan = false, extraFolders = downloadParent)
-                        if (targetPlaylistId != null) {
-                            val titleKey = track.title.trim().lowercase()
-                            val artistKey = track.artist.trim().lowercase()
-                            val matchedSong = musicRepository.allSongs.first().firstOrNull { s ->
-                                s.title.trim().lowercase() == titleKey &&
-                                    (artistKey.isBlank() || s.artist.trim().lowercase().contains(artistKey) || artistKey.contains(s.artist.trim().lowercase()))
-                            } ?: musicRepository.allSongs.first().firstOrNull { s ->
-                                finalPath.isNotBlank() && s.filePath.endsWith(finalPath.substringAfterLast('/'), ignoreCase = true)
+                        val defaultDlDir = File(
+                            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC),
+                            "NivakDownloads"
+                        ).absolutePath
+                        val downloadParent = buildSet {
+                            if (finalPath.startsWith("/")) {
+                                File(finalPath).parent?.let(::add)
                             }
-                            if (matchedSong != null) {
+                            add(defaultDlDir)
+                        }
+                        musicRepository.scanLibrary(forceFullRescan = true, extraFolders = downloadParent)
+                        val titleKey = track.title.trim().lowercase()
+                        val artistKey = track.artist.trim().lowercase()
+                        val targetFileName = finalPath.substringAfterLast('/')
+                        val matchedSong = musicRepository.allSongs.first().firstOrNull { s ->
+                            (targetFileName.isNotBlank() && s.filePath.endsWith(targetFileName, ignoreCase = true)) ||
+                                (s.title.trim().lowercase() == titleKey &&
+                                    (artistKey.isBlank() || s.artist.trim().lowercase().contains(artistKey) || artistKey.contains(s.artist.trim().lowercase())))
+                        }
+                        if (matchedSong != null) {
+                            if (!savedCoverUri.isNullOrBlank()) {
+                                songDao.setArtworkUri(matchedSong.id, savedCoverUri)
+                            }
+                            if (targetPlaylistId != null) {
                                 playlistRepository.addSongToPlaylist(targetPlaylistId, matchedSong.id)
                             }
                         }
@@ -564,6 +577,19 @@ class AddonDownloadManager @Inject constructor(
         }
         runCatching { audioFile.delete() }
         return saved
+    }
+
+    private suspend fun persistCoverFile(track: AddonSearchTrack, resolvedCover: String?): String? {
+        val url = resolvedCover?.takeIf { it.startsWith("http", ignoreCase = true) } ?: return null
+        val bytes = audioMetadataTagger.downloadNormalizedCoverBytes(url) ?: return null
+        return runCatching {
+            val coversDir = File(context.filesDir, "download_covers").apply { mkdirs() }
+            val key = "${track.title}_${track.artist}".lowercase().replace(Regex("[^a-z0-9]+"), "_").take(48)
+            val hash = url.hashCode().toUInt().toString(16)
+            val outFile = File(coversDir, "${key}_${hash}.jpg")
+            outFile.writeBytes(bytes)
+            Uri.fromFile(outFile).toString()
+        }.getOrNull()
     }
 
     private suspend fun writeFileToDestination(
