@@ -1,6 +1,9 @@
 package com.nivak.player.ui
 
 import android.net.Uri
+import com.nivak.player.data.stats.TopStatAlbum
+import com.nivak.player.data.stats.TopStatArtist
+import com.nivak.player.domain.model.ArtistGrouping
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -33,12 +36,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.LibraryMusic
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
@@ -406,6 +411,48 @@ fun NivakApp(
         }
 
         val allSongs by mainViewModel.allSongs.collectAsState()
+        val openArtistUniversal: (String, Boolean) -> Unit = { artistName, preferOnline ->
+            val primaryArtist = artistName.split(",", "&", "feat.", "ft.").firstOrNull()?.trim().orEmpty().ifBlank { artistName.trim() }
+            if (primaryArtist.isNotBlank()) {
+                animatePlayerExpanded(false, 0f)
+                val targetNorm = ArtistGrouping.normalizeKey(primaryArtist)
+                val localExists = !preferOnline && allSongs.any { s ->
+                    s.id > 0L && (
+                        ArtistGrouping.normalizeKey(s.artist) == targetNorm ||
+                            s.artist.split(",", "&").any { part ->
+                                ArtistGrouping.normalizeKey(part) == targetNorm
+                            }
+                        )
+                }
+                if (localExists) {
+                    navController.navigate("artist/${Uri.encode(primaryArtist)}") { launchSingleTop = true }
+                } else {
+                    addonViewModel.openYtArtistByName(primaryArtist)
+                }
+            }
+        }
+        val openAlbumUniversal: (String, String, Song?) -> Unit = { albumTitle, artistName, hintSong ->
+            val cleanAlbum = albumTitle.trim()
+            if (cleanAlbum.isNotBlank()) {
+                animatePlayerExpanded(false, 0f)
+                val matchedLocal = hintSong?.takeIf { it.id > 0L && it.album.isNotBlank() }
+                    ?: allSongs.firstOrNull { s ->
+                        s.id > 0L && s.album.equals(cleanAlbum, ignoreCase = true) &&
+                            (artistName.isBlank() || s.artist.contains(artistName, ignoreCase = true) || s.albumArtist.contains(artistName, ignoreCase = true))
+                    }
+                    ?: allSongs.firstOrNull { s -> s.id > 0L && s.album.equals(cleanAlbum, ignoreCase = true) }
+                if (matchedLocal != null) {
+                    val key = ArtistGrouping.groupSongsByAlbum(allSongs.filter { it.id > 0L })
+                        .firstOrNull { alb ->
+                            alb.title.equals(matchedLocal.album.trim(), ignoreCase = true) &&
+                                (artistName.isBlank() || alb.artist.contains(artistName, ignoreCase = true))
+                        }?.key ?: ArtistGrouping.albumKey(matchedLocal)
+                    navController.navigate("album/${Uri.encode(key)}") { launchSingleTop = true }
+                } else {
+                    addonViewModel.openYtAlbumByName(cleanAlbum, artistName)
+                }
+            }
+        }
 
         val isCollectionRoute = currentRoute?.startsWith("playlist/") == true ||
             currentRoute?.startsWith("album/") == true ||
@@ -906,6 +953,15 @@ fun NivakApp(
                                                 onSuggestLocalSongToRoom = { song ->
                                                     mainViewModel.suggestSongToListenTogether(song)
                                                 },
+                                                onViewArtistByName = { artistName ->
+                                                    openArtistUniversal(artistName, false)
+                                                },
+                                                onViewAlbumByName = { albumName, artistName ->
+                                                    openAlbumUniversal(albumName, artistName, null)
+                                                },
+                                                onViewLocalAlbumOfSong = { song ->
+                                                    openAlbumUniversal(song.album, song.albumArtist.ifBlank { song.artist }, song)
+                                                },
                                                 podcastsEnabled = settings.podcastsEnabled
                                             )
                                         }
@@ -1220,6 +1276,34 @@ fun NivakApp(
                                 onReplayStoryClosed = mainViewModel::onReplayStoryClosed,
                                 onSaveReplayImage = mainViewModel::saveReplayImageToGallery,
                                 onShareReplayImage = mainViewModel::renderReplayShareUri,
+                                onSongClick = { statSong ->
+                                    val match = allSongs.firstOrNull { s ->
+                                        s.title.equals(statSong.title, ignoreCase = true) &&
+                                            (statSong.artist.isBlank() || s.artist.contains(statSong.artist, ignoreCase = true))
+                                    }
+                                    if (match != null) {
+                                        mainViewModel.playSong(match, allSongs)
+                                    } else {
+                                        addonViewModel.playOnlineTrackByQuery(statSong.title, statSong.artist, statSong.artworkUrl)
+                                    }
+                                },
+                                onSongLongClick = { statSong ->
+                                    val match = allSongs.firstOrNull { s ->
+                                        s.title.equals(statSong.title, ignoreCase = true) &&
+                                            (statSong.artist.isBlank() || s.artist.contains(statSong.artist, ignoreCase = true))
+                                    }
+                                    if (match != null) {
+                                        mainViewModel.openSongOptionsMenu(match)
+                                    } else {
+                                        addonViewModel.openYtSongMenuByQuery(statSong.title, statSong.artist, statSong.artworkUrl)
+                                    }
+                                },
+                                onArtistClick = { statArtist ->
+                                    openArtistUniversal(statArtist.name, false)
+                                },
+                                onAlbumClick = { statAlbum ->
+                                    openAlbumUniversal(statAlbum.album, statAlbum.artist, null)
+                                },
                                 onShowMessage = mainViewModel::showMessage,
                                 onBack = { navController.popBackStack() },
                                 modifier = Modifier.statusBarsPadding()
@@ -1345,6 +1429,7 @@ fun NivakApp(
                                     onFadeOutBeforePausingChange = settingsViewModel::setFadeOutBeforePausing,
                                     onAutoPlayOnBluetoothChange = settingsViewModel::setAutoPlayOnBluetoothConnection,
                                     onAllowPlaybackDuringCallChange = settingsViewModel::setAllowPlaybackDuringCall,
+                                    onPersistentPlaybackChange = settingsViewModel::setPersistentPlayback,
                                     onSpatialAudioEnabledChange = settingsViewModel::setSpatialAudioEnabled,
                                     onDownloadQualityChange = settingsViewModel::setDownloadQuality,
                                     onDownloadOverWifiOnlyChange = settingsViewModel::setDownloadOverWifiOnly,
@@ -1363,7 +1448,24 @@ fun NivakApp(
                                     onHideFindYourMoodChange = settingsViewModel::setHideFindYourMood,
                                     onHideCategoryChipsChange = settingsViewModel::setHideCategoryChips,
                                     onSquareVideoThumbnailsChange = settingsViewModel::setSquareVideoThumbnails,
-                                    onPodcastsEnabledChange = settingsViewModel::setPodcastsEnabled
+                                    onPodcastsEnabledChange = settingsViewModel::setPodcastsEnabled,
+                                    onLockScreenPlayerChange = settingsViewModel::setLockScreenPlayer,
+                                    onLockScreenWhenPausedChange = settingsViewModel::setLockScreenWhenPaused,
+                                    onLockScreenLargeClockChange = settingsViewModel::setLockScreenLargeClock,
+                                    onLockScreenClockColorChange = settingsViewModel::setLockScreenClockColor,
+                                    onLockScreenClockFontChange = settingsViewModel::setLockScreenClockFont,
+                                    onLockScreenClockThinChange = settingsViewModel::setLockScreenClockThin,
+                                    onLockScreenClockScaleXChange = settingsViewModel::setLockScreenClockScaleX,
+                                    onLockScreenClockScaleYChange = settingsViewModel::setLockScreenClockScaleY,
+                                    onLockScreenClockGlassOpacityChange = settingsViewModel::setLockScreenClockGlassOpacity,
+                                    onLockScreenAnimatedArtworkChange = settingsViewModel::setLockScreenAnimatedArtwork,
+                                    onLockScreenCanvasPriorityChange = settingsViewModel::setLockScreenCanvasPriority,
+                                    onLockScreenCanvasStyleChange = settingsViewModel::setLockScreenCanvasStyle,
+                                    onLockScreenBackgroundStyleChange = settingsViewModel::setLockScreenBackgroundStyle,
+                                    onLockScreenCardStyleChange = settingsViewModel::setLockScreenCardStyle,
+                                    onLockScreenTallArtworkChange = settingsViewModel::setLockScreenTallArtwork,
+                                    onLockScreenQuickActionsChange = settingsViewModel::setLockScreenQuickActions,
+                                    onLockScreenKeepAwakeChange = settingsViewModel::setLockScreenKeepAwake
                                 )
                             }
 
@@ -1378,6 +1480,7 @@ fun NivakApp(
                                 scanProgress = prog,
                                 eqInfo = eq,
                                 isPlaying = playbackState.isPlaying,
+                                currentSong = playbackState.currentSong,
                                 addonSourceSummary = addonSummary,
                                 openAnnouncementsNonce = openAnnouncementsNonce,
                                 initialDestination = initialSettingsDest,
@@ -1697,6 +1800,11 @@ fun NivakApp(
                                     onPlaySong = { s, q -> mainViewModel.playSong(s, q) },
                                     onToggleLike = mainViewModel::toggleLike,
                                     onSongMore = mainViewModel::openSongOptionsMenu,
+                                    onPlayNextSong = mainViewModel::playNext,
+                                    onAddToQueueSong = mainViewModel::addToQueue,
+                                    onAddToPlaylistSong = mainViewModel::openAddToPlaylistSheet,
+                                    onViewArtist = { artName -> openArtistUniversal(artName, false) },
+                                    onViewAlbum = { s -> openAlbumUniversal(s.album, s.albumArtist.ifBlank { s.artist }, s) },
                                     onChangeCover = if (id >= 0L) { uri -> mainViewModel.updatePlaylistCover(id, uri.toString()) } else null,
                                     onRenameCollection = if (id >= 0L) { newName -> libraryViewModel.renamePlaylist(id, newName) } else null,
                                     onRemoveSong = { s -> libraryViewModel.removeSongFromPlaylist(id, s) },
@@ -1942,6 +2050,9 @@ fun NivakApp(
                                             onOpenArtist = { artistName ->
                                                 addonViewModel.openYtArtistByName(artistName)
                                             },
+                                            onOpenAlbum = { albumTitle, artistName ->
+                                                addonViewModel.openYtAlbumByName(albumTitle, artistName)
+                                            },
                                             onLikeTrack = addonViewModel::toggleLikeYtItem,
                                             onAddToPlaylist = { track -> mainViewModel.openAddToPlaylistSheet(addonViewModel.placeholderSongFor(track)) },
                                             onRenamePlaylist = addonViewModel::renameOnlinePlaylist,
@@ -1980,6 +2091,12 @@ fun NivakApp(
                                             onOpenItem = { item ->
                                                 addonViewModel.playYtMusicItem(item)
                                             },
+                                            onOpenArtist = { artistName ->
+                                                addonViewModel.openYtArtistByName(artistName)
+                                            },
+                                            onOpenAlbum = { albumTitle, artistName ->
+                                                addonViewModel.openYtAlbumByName(albumTitle, artistName)
+                                            },
                                             onShowAllShelf = { shelf ->
                                                 addonViewModel.openArtistShelfDetail(shelf, arPage.name, arPage.bannerUrl)
                                             },
@@ -2002,6 +2119,8 @@ fun NivakApp(
                                             onDownloadTrack = addonViewModel::downloadYtItem,
                                             onLikeTrack = addonViewModel::toggleLikeYtItem,
                                             onAddToPlaylist = { track -> mainViewModel.openAddToPlaylistSheet(addonViewModel.placeholderSongFor(track)) },
+                                            onOpenArtist = { artistName -> addonViewModel.openYtArtistByName(artistName) },
+                                            onOpenAlbum = { albumTitle, artistName -> addonViewModel.openYtAlbumByName(albumTitle, artistName) },
                                             onShareUrl = addonViewModel::shareUrl
                                         )
                                     }
@@ -2142,6 +2261,7 @@ fun NivakApp(
                             onRemoveQueueItem = mainViewModel::removeQueueItem,
                             onClearQueue = mainViewModel::clearQueueExceptCurrent,
                             onTapQueueIndex = mainViewModel::playAtIndex,
+                            onLongPressQueueSong = mainViewModel::openSongOptionsMenu,
                             onStartSleepTimerMinutes = mainViewModel::startSleepTimerMinutes,
                             onSetSleepTimerEndOfTrack = mainViewModel::setSleepTimerEndOfTrack,
                             onCancelSleepTimer = mainViewModel::cancelSleepTimer,
@@ -2213,40 +2333,77 @@ fun NivakApp(
 
                     songForOptionsMenu?.let { song ->
                         val optionsActions = remember(song) {
-                            listOf(
-                                ContextMenuAction(
-                                    label = "Play next",
-                                    icon = Icons.AutoMirrored.Rounded.PlaylistPlay,
-                                    onClick = { mainViewModel.playNext(song) }
-                                ),
-                                ContextMenuAction(
-                                    label = "Add to queue",
-                                    icon = Icons.AutoMirrored.Rounded.QueueMusic,
-                                    onClick = { mainViewModel.addToQueue(song) }
-                                ),
-                                ContextMenuAction(
-                                    label = "Add to playlist",
-                                    icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
-                                    dividerBefore = true,
-                                    onClick = { mainViewModel.openAddToPlaylistSheet(song) }
-                                ),
-                                ContextMenuAction(
-                                    label = if (song.isLiked) "Remove from Liked" else "Like song",
-                                    icon = if (song.isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                                    onClick = { mainViewModel.toggleLike(song.id) }
-                                ),
-                                ContextMenuAction(
-                                    label = if (song.isPinned) "Unpin from Speed Dial" else "Pin to Speed Dial",
-                                    icon = Icons.Rounded.PushPin,
-                                    onClick = { mainViewModel.togglePin(song.id) }
-                                ),
-                                ContextMenuAction(
-                                    label = "Song info",
-                                    icon = Icons.Rounded.Info,
-                                    dividerBefore = true,
-                                    onClick = { mainViewModel.openSongInfo(song) }
+                            buildList {
+                                add(
+                                    ContextMenuAction(
+                                        label = "Play next",
+                                        icon = Icons.AutoMirrored.Rounded.PlaylistPlay,
+                                        onClick = { mainViewModel.playNext(song) }
+                                    )
                                 )
-                            )
+                                add(
+                                    ContextMenuAction(
+                                        label = "Add to queue",
+                                        icon = Icons.AutoMirrored.Rounded.QueueMusic,
+                                        onClick = { mainViewModel.addToQueue(song) }
+                                    )
+                                )
+                                add(
+                                    ContextMenuAction(
+                                        label = "Add to playlist",
+                                        icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                                        dividerBefore = true,
+                                        onClick = { mainViewModel.openAddToPlaylistSheet(song) }
+                                    )
+                                )
+                                if (song.artist.isNotBlank()) {
+                                    add(
+                                        ContextMenuAction(
+                                            label = "View artist",
+                                            icon = Icons.Rounded.Person,
+                                            onClick = { openArtistUniversal(song.artist, song.id < 0L) }
+                                        )
+                                    )
+                                }
+                                if (song.album.isNotBlank()) {
+                                    add(
+                                        ContextMenuAction(
+                                            label = "View album",
+                                            icon = Icons.Rounded.Album,
+                                            onClick = {
+                                                openAlbumUniversal(
+                                                    song.album,
+                                                    song.albumArtist.ifBlank { song.artist },
+                                                    song.takeIf { it.id > 0L }
+                                                )
+                                            }
+                                        )
+                                    )
+                                }
+                                add(
+                                    ContextMenuAction(
+                                        label = if (song.isLiked) "Remove from Liked" else "Like song",
+                                        icon = if (song.isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                        dividerBefore = true,
+                                        onClick = { mainViewModel.toggleLike(song.id) }
+                                    )
+                                )
+                                add(
+                                    ContextMenuAction(
+                                        label = if (song.isPinned) "Unpin from Speed Dial" else "Pin to Speed Dial",
+                                        icon = Icons.Rounded.PushPin,
+                                        onClick = { mainViewModel.togglePin(song.id) }
+                                    )
+                                )
+                                add(
+                                    ContextMenuAction(
+                                        label = "Song info",
+                                        icon = Icons.Rounded.Info,
+                                        dividerBefore = true,
+                                        onClick = { mainViewModel.openSongInfo(song) }
+                                    )
+                                )
+                            }
                         }
                         NivakContextMenu(
                             expanded = true,
@@ -2285,26 +2442,52 @@ fun NivakApp(
                             expanded = true,
                             onDismiss = addonViewModel::dismissYtSongMenu,
                             title = item.title,
-                            actions = listOf(
-                                ContextMenuAction("Play next", Icons.AutoMirrored.Rounded.PlaylistPlay) {
-                                    addonViewModel.playNextYtItem(item)
-                                },
-                                ContextMenuAction("Add to queue", Icons.AutoMirrored.Rounded.QueueMusic) {
-                                    addonViewModel.addToQueueYtItem(item)
-                                },
-                                ContextMenuAction("Add to playlist", Icons.AutoMirrored.Rounded.PlaylistAdd, dividerBefore = true) {
-                                    mainViewModel.openAddToPlaylistSheet(addonViewModel.placeholderSongFor(item))
-                                },
-                                ContextMenuAction("Like", Icons.Rounded.FavoriteBorder) {
-                                    addonViewModel.toggleLikeYtItem(item)
-                                },
-                                ContextMenuAction("Download", Icons.Rounded.Download, dividerBefore = true) {
-                                    addonViewModel.downloadYtItem(item)
-                                },
-                                ContextMenuAction("Share", Icons.Rounded.Share) {
-                                    addonViewModel.shareUrl(item.title, "https://music.youtube.com/watch?v=${item.id}")
+                            actions = buildList {
+                                add(
+                                    ContextMenuAction("Play next", Icons.AutoMirrored.Rounded.PlaylistPlay) {
+                                        addonViewModel.playNextYtItem(item)
+                                    }
+                                )
+                                add(
+                                    ContextMenuAction("Add to queue", Icons.AutoMirrored.Rounded.QueueMusic) {
+                                        addonViewModel.addToQueueYtItem(item)
+                                    }
+                                )
+                                add(
+                                    ContextMenuAction("Add to playlist", Icons.AutoMirrored.Rounded.PlaylistAdd, dividerBefore = true) {
+                                        mainViewModel.openAddToPlaylistSheet(addonViewModel.placeholderSongFor(item))
+                                    }
+                                )
+                                if (item.artist.isNotBlank()) {
+                                    add(
+                                        ContextMenuAction("View artist", Icons.Rounded.Person) {
+                                            addonViewModel.openYtArtistByName(item.artist)
+                                        }
+                                    )
                                 }
-                            )
+                                if (item.album.isNotBlank()) {
+                                    add(
+                                        ContextMenuAction("View album", Icons.Rounded.Album) {
+                                            addonViewModel.openYtAlbumByName(item.album, item.artist)
+                                        }
+                                    )
+                                }
+                                add(
+                                    ContextMenuAction("Like", Icons.Rounded.FavoriteBorder, dividerBefore = true) {
+                                        addonViewModel.toggleLikeYtItem(item)
+                                    }
+                                )
+                                add(
+                                    ContextMenuAction("Download", Icons.Rounded.Download) {
+                                        addonViewModel.downloadYtItem(item)
+                                    }
+                                )
+                                add(
+                                    ContextMenuAction("Share", Icons.Rounded.Share) {
+                                        addonViewModel.shareUrl(item.title, "https://music.youtube.com/watch?v=${item.id}")
+                                    }
+                                )
+                            }
                         )
                     }
 

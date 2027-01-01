@@ -56,6 +56,7 @@ import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.automirrored.rounded.ViewList
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -329,6 +330,7 @@ fun OnlinePlaylistPageScreen(
     onDownloadAll: (List<YtMusicItem>) -> Unit,
     onShareUrl: (String, String) -> Unit,
     onOpenArtist: (String) -> Unit,
+    onOpenAlbum: (String, String) -> Unit = { _, _ -> },
     onLikeTrack: (YtMusicItem) -> Unit,
     onAddToPlaylist: (YtMusicItem) -> Unit = onLikeTrack,
     onRenamePlaylist: ((String) -> Unit)? = null,
@@ -973,7 +975,11 @@ fun OnlinePlaylistPageScreen(
                     add(ContextMenuAction("Add to queue", Icons.AutoMirrored.Rounded.QueueMusic) { onAddToQueue(track) })
                     add(ContextMenuAction("Add to playlist", Icons.AutoMirrored.Rounded.PlaylistAdd, dividerBefore = true) { onAddToPlaylist(track) })
                     add(ContextMenuAction("Like", Icons.Rounded.FavoriteBorder) { onLikeTrack(track) })
-                    add(ContextMenuAction("Go to artist", Icons.Rounded.Person) { onOpenArtist(track.artist) })
+                    add(ContextMenuAction("View artist", Icons.Rounded.Person) { onOpenArtist(track.artist) })
+                    val albumTitle = track.album.ifBlank { if (page.isAlbum) page.title else "" }
+                    if (albumTitle.isNotBlank()) {
+                        add(ContextMenuAction("View album", Icons.Rounded.Album) { onOpenAlbum(albumTitle, track.artist) })
+                    }
                     if (page.isEditable && sortOrder == OnlineSortOrder.DEFAULT && searchQuery.isBlank() && onMoveTrack != null && trackIdx >= 0) {
                         if (trackIdx > 0) {
                             add(ContextMenuAction("Move up", Icons.Rounded.KeyboardArrowUp, dividerBefore = true) {
@@ -1348,6 +1354,8 @@ fun OnlineArtistPageScreen(
     onAddToQueue: (YtMusicItem) -> Unit,
     onDownloadTrack: (YtMusicItem) -> Unit,
     onOpenItem: (YtMusicItem) -> Unit,
+    onOpenArtist: (String) -> Unit = {},
+    onOpenAlbum: (String, String) -> Unit = { _, _ -> },
     onShowAllShelf: (YtMusicArtistShelf) -> Unit = {},
     onShareUrl: (String, String) -> Unit,
     onLikeTrack: (YtMusicItem) -> Unit,
@@ -1858,16 +1866,20 @@ fun OnlineArtistPageScreen(
                 onDismiss = { menuTrack = null },
                 anchorInRoot = menuTrackAnchor,
                 title = track.title,
-                actions = listOf(
-                    ContextMenuAction("Play next", Icons.AutoMirrored.Rounded.PlaylistPlay) { onPlayNext(track) },
-                    ContextMenuAction("Add to queue", Icons.AutoMirrored.Rounded.QueueMusic) { onAddToQueue(track) },
-                    ContextMenuAction("Add to playlist", Icons.AutoMirrored.Rounded.PlaylistAdd, dividerBefore = true) { onAddToPlaylist(track) },
-                    ContextMenuAction("Like", Icons.Rounded.FavoriteBorder) { onLikeTrack(track) },
-                    ContextMenuAction("Download", Icons.Rounded.Download, dividerBefore = true) { onDownloadTrack(track) },
-                    ContextMenuAction("Share", Icons.Rounded.Share) {
-                        onShareUrl(track.title, "https://music.youtube.com/watch?v=${track.id}")
+                actions = buildList {
+                    add(ContextMenuAction("Play next", Icons.AutoMirrored.Rounded.PlaylistPlay) { onPlayNext(track) })
+                    add(ContextMenuAction("Add to queue", Icons.AutoMirrored.Rounded.QueueMusic) { onAddToQueue(track) })
+                    add(ContextMenuAction("Add to playlist", Icons.AutoMirrored.Rounded.PlaylistAdd, dividerBefore = true) { onAddToPlaylist(track) })
+                    add(ContextMenuAction("Like", Icons.Rounded.FavoriteBorder) { onLikeTrack(track) })
+                    add(ContextMenuAction("View artist", Icons.Rounded.Person) { onOpenArtist(track.artist.ifBlank { page.name }) })
+                    if (track.album.isNotBlank()) {
+                        add(ContextMenuAction("View album", Icons.Rounded.Album) { onOpenAlbum(track.album, track.artist.ifBlank { page.name }) })
                     }
-                )
+                    add(ContextMenuAction("Download", Icons.Rounded.Download, dividerBefore = true) { onDownloadTrack(track) })
+                    add(ContextMenuAction("Share", Icons.Rounded.Share) {
+                        onShareUrl(track.title, "https://music.youtube.com/watch?v=${track.id}")
+                    })
+                }
             )
         }
     }
@@ -1902,6 +1914,8 @@ fun OnlineShelfDetailScreen(
     onDownloadTrack: (YtMusicItem) -> Unit,
     onLikeTrack: (YtMusicItem) -> Unit,
     onAddToPlaylist: (YtMusicItem) -> Unit,
+    onOpenArtist: (String) -> Unit = {},
+    onOpenAlbum: (String, String) -> Unit = { _, _ -> },
     onShareUrl: (String, String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -2258,6 +2272,13 @@ fun OnlineShelfDetailScreen(
                         add(ContextMenuAction("Add to queue", Icons.AutoMirrored.Rounded.QueueMusic) { onAddToQueue(target) })
                         add(ContextMenuAction("Add to playlist", Icons.AutoMirrored.Rounded.PlaylistAdd, dividerBefore = true) { onAddToPlaylist(target) })
                         add(ContextMenuAction("Like", Icons.Rounded.FavoriteBorder) { onLikeTrack(target) })
+                        val artName = target.artist.ifBlank { page.artistName }
+                        if (artName.isNotBlank()) {
+                            add(ContextMenuAction("View artist", Icons.Rounded.Person) { onOpenArtist(artName) })
+                        }
+                        if (target.album.isNotBlank()) {
+                            add(ContextMenuAction("View album", Icons.Rounded.Album) { onOpenAlbum(target.album, artName) })
+                        }
                         add(ContextMenuAction("Download", Icons.Rounded.Download, dividerBefore = true) { onDownloadTrack(target) })
                         add(ContextMenuAction("Share", Icons.Rounded.Share) {
                             onShareUrl(target.title, "https://music.youtube.com/watch?v=${target.id}")

@@ -95,7 +95,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
@@ -110,6 +112,12 @@ import com.nivak.player.domain.model.AutoMixStyle
 import com.nivak.player.domain.model.DownloadQualityOption
 import com.nivak.player.domain.model.FolderItem
 import com.nivak.player.domain.model.HomeSectionItem
+import com.nivak.player.domain.model.LockScreenBackgroundStyle
+import com.nivak.player.domain.model.LockScreenCanvasPriority
+import com.nivak.player.domain.model.LockScreenCanvasStyle
+import com.nivak.player.domain.model.LockScreenCardStyle
+import com.nivak.player.domain.model.LockScreenClockColor
+import com.nivak.player.domain.model.LockScreenClockFont
 import com.nivak.player.domain.model.OutputPrecisionMode
 import com.nivak.player.domain.model.TransitionMode
 import com.nivak.player.ui.theme.NivakThemeTokens
@@ -135,6 +143,7 @@ data class SettingsPreferenceActions(
     val onFadeOutBeforePausingChange: (Boolean) -> Unit = {},
     val onAutoPlayOnBluetoothChange: (Boolean) -> Unit = {},
     val onAllowPlaybackDuringCallChange: (Boolean) -> Unit = {},
+    val onPersistentPlaybackChange: (Boolean) -> Unit = {},
     val onSpatialAudioEnabledChange: (Boolean) -> Unit = {},
     val onDownloadQualityChange: (DownloadQualityOption) -> Unit = {},
     val onDownloadOverWifiOnlyChange: (Boolean) -> Unit = {},
@@ -153,7 +162,24 @@ data class SettingsPreferenceActions(
     val onHideFindYourMoodChange: (Boolean) -> Unit = {},
     val onHideCategoryChipsChange: (Boolean) -> Unit = {},
     val onSquareVideoThumbnailsChange: (Boolean) -> Unit = {},
-    val onPodcastsEnabledChange: (Boolean) -> Unit = {}
+    val onPodcastsEnabledChange: (Boolean) -> Unit = {},
+    val onLockScreenPlayerChange: (Boolean) -> Unit = {},
+    val onLockScreenWhenPausedChange: (Boolean) -> Unit = {},
+    val onLockScreenLargeClockChange: (Boolean) -> Unit = {},
+    val onLockScreenClockColorChange: (LockScreenClockColor) -> Unit = {},
+    val onLockScreenClockFontChange: (LockScreenClockFont) -> Unit = {},
+    val onLockScreenClockThinChange: (Boolean) -> Unit = {},
+    val onLockScreenClockScaleXChange: (Float) -> Unit = {},
+    val onLockScreenClockScaleYChange: (Float) -> Unit = {},
+    val onLockScreenClockGlassOpacityChange: (Float) -> Unit = {},
+    val onLockScreenAnimatedArtworkChange: (Boolean) -> Unit = {},
+    val onLockScreenCanvasPriorityChange: (LockScreenCanvasPriority) -> Unit = {},
+    val onLockScreenCanvasStyleChange: (LockScreenCanvasStyle) -> Unit = {},
+    val onLockScreenBackgroundStyleChange: (LockScreenBackgroundStyle) -> Unit = {},
+    val onLockScreenCardStyleChange: (LockScreenCardStyle) -> Unit = {},
+    val onLockScreenTallArtworkChange: (Boolean) -> Unit = {},
+    val onLockScreenQuickActionsChange: (Boolean) -> Unit = {},
+    val onLockScreenKeepAwakeChange: (Boolean) -> Unit = {}
 )
 
 @Composable
@@ -293,6 +319,13 @@ internal fun PlaybackBitChordPage(
                     title = "Allow playback on call",
                     checked = settings.allowPlaybackDuringCall,
                     onCheckedChange = actions.onAllowPlaybackDuringCallChange
+                )
+                PreferenceToggleRow(
+                    icon = Icons.Rounded.MusicNote,
+                    title = "Persistent playback",
+                    subtitle = "Keep playing even when another media app starts audio (calls still pause unless enabled above). When off, playback pauses for other audio and resumes once it stops",
+                    checked = settings.persistentPlayback,
+                    onCheckedChange = actions.onPersistentPlaybackChange
                 )
                 PreferenceToggleRow(
                     icon = Icons.Rounded.AllInclusive,
@@ -710,7 +743,7 @@ private fun CustomizeHomeDialog(
 }
 
 @Composable
-private fun PreferenceSubShell(
+internal fun PreferenceSubShell(
     title: String,
     onBack: () -> Unit,
     content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit
@@ -753,8 +786,10 @@ private fun PreferenceSubShell(
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
+                    .clipToBounds()
                     .scrollCurveViewport(viewport),
-                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
+                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
                 content = content
             )
         }
@@ -789,7 +824,7 @@ fun PreferenceGroupHeading(
 }
 
 @Composable
-private fun PreferenceCardGroup(content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
+internal fun PreferenceCardGroup(content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
     val tokens = NivakThemeTokens.colors
     val shape = RoundedCornerShape(22.dp)
     Column(
@@ -805,19 +840,21 @@ private fun PreferenceCardGroup(content: @Composable androidx.compose.foundation
 }
 
 @Composable
-private fun PreferenceToggleRow(
+internal fun PreferenceToggleRow(
     icon: ImageVector,
     title: String,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
     subtitle: String? = null,
-    badgeText: String? = null
+    badgeText: String? = null,
+    enabled: Boolean = true
 ) {
     val tokens = NivakThemeTokens.colors
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { onCheckedChange(!checked) }
+            .alpha(if (enabled) 1f else 0.45f)
+            .clickable(enabled = enabled) { onCheckedChange(!checked) }
             .padding(horizontal = 2.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -846,6 +883,7 @@ private fun PreferenceToggleRow(
         Spacer(modifier = Modifier.width(10.dp))
         NivakSwitch(
             checked = checked,
+            enabled = enabled,
             onCheckedChange = onCheckedChange
         )
     }

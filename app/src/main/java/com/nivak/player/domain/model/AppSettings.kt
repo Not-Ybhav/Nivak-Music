@@ -17,6 +17,45 @@ enum class SettingsLayoutMode(val displayName: String) {
     BENTO("Boxy Grid")
 }
 
+enum class LockScreenCanvasPriority(val displayName: String) {
+    APPLE_MUSIC("Apple Music"),
+    SPOTIFY("Spotify")
+}
+
+enum class LockScreenClockColor(val displayName: String) {
+    WHITE("White"),
+    FROSTED_GLASS("Frosted Glass"),
+    DYNAMIC("Dynamic")
+}
+
+enum class LockScreenClockFont(val displayName: String) {
+    CLASSIC("Classic"),
+    SERIF("Serif"),
+    TALL("Tall"),
+    MONO("Mono"),
+    PIXEL("Pixel"),
+    FUNKY("Funky")
+}
+
+enum class LockScreenCanvasStyle(val displayName: String) {
+    IMMERSIVE("Immersive"),
+    CIRCULAR("Circular"),
+    PILL("Pill"),
+    BOX("Box")
+}
+
+enum class LockScreenBackgroundStyle(val displayName: String) {
+    AUTO_BLUR("Blurred Art"),
+    ANIMATED_GRADIENT("Animated Gradient"),
+    PURE_BLACK("Pure Dark")
+}
+
+enum class LockScreenCardStyle(val displayName: String) {
+    FROSTED("Frosted Glass"),
+    TINTED("Song Tint"),
+    DARK("Dark Glass")
+}
+
 enum class QuickPicksDisplayMode(val displayName: String, val subtitle: String) {
     CAROUSEL("Carousel", "Swipeable rich hero artwork cards"),
     CARD("Card", "Compact horizontal deck cards"),
@@ -435,6 +474,7 @@ data class AppSettings(
     val fadeOutBeforePausing: Boolean = true,
     val autoPlayOnBluetoothConnection: Boolean = false,
     val allowPlaybackDuringCall: Boolean = false,
+    val persistentPlayback: Boolean = false,
     val spatialAudioEnabled: Boolean = false,
     // Downloads settings
     val downloadQuality: DownloadQualityOption = DownloadQualityOption.LOSSLESS,
@@ -496,6 +536,24 @@ data class AppSettings(
     // App Logs (opt-in, auto-off after 24h)
     val appLogsEnabled: Boolean = false,
     val appLogsEnabledAtMs: Long = 0L,
+    // Lock Screen Player
+    val lockScreenPlayer: Boolean = false,
+    val lockScreenWhenPaused: Boolean = false,
+    val lockScreenLargeClock: Boolean = true,
+    val lockScreenClockColor: LockScreenClockColor = LockScreenClockColor.FROSTED_GLASS,
+    val lockScreenClockFont: LockScreenClockFont = LockScreenClockFont.CLASSIC,
+    val lockScreenClockThin: Boolean = false,
+    val lockScreenClockScaleX: Float = 1.0f,
+    val lockScreenClockScaleY: Float = 1.0f,
+    val lockScreenClockGlassOpacity: Float = 0.38f,
+    val lockScreenAnimatedArtwork: Boolean = true,
+    val lockScreenCanvasPriority: LockScreenCanvasPriority = LockScreenCanvasPriority.APPLE_MUSIC,
+    val lockScreenCanvasStyle: LockScreenCanvasStyle = LockScreenCanvasStyle.IMMERSIVE,
+    val lockScreenBackgroundStyle: LockScreenBackgroundStyle = LockScreenBackgroundStyle.AUTO_BLUR,
+    val lockScreenCardStyle: LockScreenCardStyle = LockScreenCardStyle.FROSTED,
+    val lockScreenTallArtwork: Boolean = true,
+    val lockScreenQuickActions: Boolean = true,
+    val lockScreenKeepAwake: Boolean = false,
     // Automatic YouTube Music Library Sync (ON by default)
     val syncWithYtMusic: Boolean = true
 )

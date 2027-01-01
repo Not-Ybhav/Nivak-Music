@@ -23,6 +23,12 @@ import com.nivak.player.domain.model.DownloadQualityOption
 import com.nivak.player.domain.model.HomeBackgroundStyle
 import com.nivak.player.domain.model.HomeSectionItem
 import com.nivak.player.domain.model.LibraryFilter
+import com.nivak.player.domain.model.LockScreenBackgroundStyle
+import com.nivak.player.domain.model.LockScreenCanvasPriority
+import com.nivak.player.domain.model.LockScreenCanvasStyle
+import com.nivak.player.domain.model.LockScreenCardStyle
+import com.nivak.player.domain.model.LockScreenClockColor
+import com.nivak.player.domain.model.LockScreenClockFont
 import com.nivak.player.domain.model.LyricsBackgroundMode
 import com.nivak.player.domain.model.LyricsProvider
 import com.nivak.player.domain.model.LyricsStyleMode
@@ -204,6 +210,24 @@ class SettingsDataStore @Inject constructor(
         val MEMBER_SINCE_MS = stringPreferencesKey("member_since_ms")
         val APP_LOGS_ENABLED = booleanPreferencesKey("app_logs_enabled")
         val APP_LOGS_ENABLED_AT_MS = stringPreferencesKey("app_logs_enabled_at_ms")
+        val LOCK_SCREEN_PLAYER = booleanPreferencesKey("lock_screen_player")
+        val LOCK_SCREEN_WHEN_PAUSED = booleanPreferencesKey("lock_screen_when_paused")
+        val LOCK_SCREEN_LARGE_CLOCK = booleanPreferencesKey("lock_screen_large_clock")
+        val LOCK_SCREEN_CLOCK_COLOR = stringPreferencesKey("lock_screen_clock_color")
+        val LOCK_SCREEN_CLOCK_FONT = stringPreferencesKey("lock_screen_clock_font")
+        val LOCK_SCREEN_CLOCK_THIN = booleanPreferencesKey("lock_screen_clock_thin")
+        val LOCK_SCREEN_CLOCK_SCALE_X = floatPreferencesKey("lock_screen_clock_scale_x")
+        val LOCK_SCREEN_CLOCK_SCALE_Y = floatPreferencesKey("lock_screen_clock_scale_y")
+        val LOCK_SCREEN_CLOCK_GLASS_OPACITY = floatPreferencesKey("lock_screen_clock_glass_opacity")
+        val LOCK_SCREEN_ANIMATED_ARTWORK = booleanPreferencesKey("lock_screen_animated_artwork")
+        val LOCK_SCREEN_CANVAS_PRIORITY = stringPreferencesKey("lock_screen_canvas_priority")
+        val LOCK_SCREEN_CANVAS_STYLE = stringPreferencesKey("lock_screen_canvas_style")
+        val LOCK_SCREEN_BACKGROUND_STYLE = stringPreferencesKey("lock_screen_background_style")
+        val LOCK_SCREEN_CARD_STYLE = stringPreferencesKey("lock_screen_card_style")
+        val LOCK_SCREEN_TALL_ARTWORK = booleanPreferencesKey("lock_screen_tall_artwork")
+        val LOCK_SCREEN_QUICK_ACTIONS = booleanPreferencesKey("lock_screen_quick_actions")
+        val LOCK_SCREEN_KEEP_AWAKE = booleanPreferencesKey("lock_screen_keep_awake")
+        val PERSISTENT_PLAYBACK = booleanPreferencesKey("persistent_playback")
         val SYNC_WITH_YT_MUSIC = booleanPreferencesKey("sync_with_yt_music")
     }
 
@@ -469,6 +493,36 @@ class SettingsDataStore @Inject constructor(
                 val enabledAt = prefs[Keys.APP_LOGS_ENABLED_AT_MS]?.toLongOrNull() ?: 0L
                 if (rawEnabled && enabledAt > 0L && (System.currentTimeMillis() - enabledAt) < com.nivak.player.util.AppLogger.AUTO_OFF_DURATION_MS) enabledAt else 0L
             },
+            lockScreenPlayer = prefs[Keys.LOCK_SCREEN_PLAYER] ?: false,
+            lockScreenWhenPaused = prefs[Keys.LOCK_SCREEN_WHEN_PAUSED] ?: false,
+            lockScreenLargeClock = prefs[Keys.LOCK_SCREEN_LARGE_CLOCK] ?: true,
+            lockScreenClockColor = prefs[Keys.LOCK_SCREEN_CLOCK_COLOR]?.let {
+                runCatching { LockScreenClockColor.valueOf(it) }.getOrDefault(LockScreenClockColor.FROSTED_GLASS)
+            } ?: LockScreenClockColor.FROSTED_GLASS,
+            lockScreenClockFont = prefs[Keys.LOCK_SCREEN_CLOCK_FONT]?.let {
+                runCatching { LockScreenClockFont.valueOf(it) }.getOrDefault(LockScreenClockFont.CLASSIC)
+            } ?: LockScreenClockFont.CLASSIC,
+            lockScreenClockThin = prefs[Keys.LOCK_SCREEN_CLOCK_THIN] ?: false,
+            lockScreenClockScaleX = (prefs[Keys.LOCK_SCREEN_CLOCK_SCALE_X] ?: 1.0f).coerceIn(0.75f, 1.65f),
+            lockScreenClockScaleY = (prefs[Keys.LOCK_SCREEN_CLOCK_SCALE_Y] ?: 1.0f).coerceIn(0.90f, 2.65f),
+            lockScreenClockGlassOpacity = (prefs[Keys.LOCK_SCREEN_CLOCK_GLASS_OPACITY] ?: 0.38f).coerceIn(0.15f, 0.85f),
+            lockScreenAnimatedArtwork = prefs[Keys.LOCK_SCREEN_ANIMATED_ARTWORK] ?: true,
+            lockScreenCanvasPriority = prefs[Keys.LOCK_SCREEN_CANVAS_PRIORITY]?.let {
+                runCatching { LockScreenCanvasPriority.valueOf(it) }.getOrDefault(LockScreenCanvasPriority.APPLE_MUSIC)
+            } ?: LockScreenCanvasPriority.APPLE_MUSIC,
+            lockScreenCanvasStyle = prefs[Keys.LOCK_SCREEN_CANVAS_STYLE]?.let {
+                runCatching { LockScreenCanvasStyle.valueOf(it) }.getOrDefault(LockScreenCanvasStyle.IMMERSIVE)
+            } ?: LockScreenCanvasStyle.IMMERSIVE,
+            lockScreenBackgroundStyle = prefs[Keys.LOCK_SCREEN_BACKGROUND_STYLE]?.let {
+                runCatching { LockScreenBackgroundStyle.valueOf(it) }.getOrDefault(LockScreenBackgroundStyle.AUTO_BLUR)
+            } ?: LockScreenBackgroundStyle.AUTO_BLUR,
+            lockScreenCardStyle = prefs[Keys.LOCK_SCREEN_CARD_STYLE]?.let {
+                runCatching { LockScreenCardStyle.valueOf(it) }.getOrDefault(LockScreenCardStyle.FROSTED)
+            } ?: LockScreenCardStyle.FROSTED,
+            lockScreenTallArtwork = prefs[Keys.LOCK_SCREEN_TALL_ARTWORK] ?: true,
+            lockScreenQuickActions = prefs[Keys.LOCK_SCREEN_QUICK_ACTIONS] ?: true,
+            lockScreenKeepAwake = prefs[Keys.LOCK_SCREEN_KEEP_AWAKE] ?: false,
+            persistentPlayback = prefs[Keys.PERSISTENT_PLAYBACK] ?: false,
             syncWithYtMusic = prefs[Keys.SYNC_WITH_YT_MUSIC] ?: true
         )
     }
@@ -1269,6 +1323,78 @@ class SettingsDataStore @Inject constructor(
         context.settingsDataStore.edit { prefs ->
             prefs[Keys.SYNC_WITH_YT_MUSIC] = enabled
         }
+    }
+
+    suspend fun setLockScreenPlayer(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.LOCK_SCREEN_PLAYER] = enabled }
+    }
+
+    suspend fun setLockScreenWhenPaused(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.LOCK_SCREEN_WHEN_PAUSED] = enabled }
+    }
+
+    suspend fun setLockScreenLargeClock(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.LOCK_SCREEN_LARGE_CLOCK] = enabled }
+    }
+
+    suspend fun setLockScreenClockColor(color: LockScreenClockColor) {
+        context.settingsDataStore.edit { it[Keys.LOCK_SCREEN_CLOCK_COLOR] = color.name }
+    }
+
+    suspend fun setLockScreenClockFont(font: LockScreenClockFont) {
+        context.settingsDataStore.edit { it[Keys.LOCK_SCREEN_CLOCK_FONT] = font.name }
+    }
+
+    suspend fun setLockScreenClockThin(thin: Boolean) {
+        context.settingsDataStore.edit { it[Keys.LOCK_SCREEN_CLOCK_THIN] = thin }
+    }
+
+    suspend fun setLockScreenClockScaleX(scaleX: Float) {
+        context.settingsDataStore.edit { it[Keys.LOCK_SCREEN_CLOCK_SCALE_X] = scaleX.coerceIn(0.75f, 1.65f) }
+    }
+
+    suspend fun setLockScreenClockScaleY(scaleY: Float) {
+        context.settingsDataStore.edit { it[Keys.LOCK_SCREEN_CLOCK_SCALE_Y] = scaleY.coerceIn(0.90f, 2.65f) }
+    }
+
+    suspend fun setLockScreenClockGlassOpacity(opacity: Float) {
+        context.settingsDataStore.edit { it[Keys.LOCK_SCREEN_CLOCK_GLASS_OPACITY] = opacity.coerceIn(0.15f, 0.85f) }
+    }
+
+    suspend fun setLockScreenAnimatedArtwork(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.LOCK_SCREEN_ANIMATED_ARTWORK] = enabled }
+    }
+
+    suspend fun setLockScreenCanvasPriority(priority: LockScreenCanvasPriority) {
+        context.settingsDataStore.edit { it[Keys.LOCK_SCREEN_CANVAS_PRIORITY] = priority.name }
+    }
+
+    suspend fun setLockScreenCanvasStyle(style: LockScreenCanvasStyle) {
+        context.settingsDataStore.edit { it[Keys.LOCK_SCREEN_CANVAS_STYLE] = style.name }
+    }
+
+    suspend fun setLockScreenBackgroundStyle(style: LockScreenBackgroundStyle) {
+        context.settingsDataStore.edit { it[Keys.LOCK_SCREEN_BACKGROUND_STYLE] = style.name }
+    }
+
+    suspend fun setLockScreenCardStyle(style: LockScreenCardStyle) {
+        context.settingsDataStore.edit { it[Keys.LOCK_SCREEN_CARD_STYLE] = style.name }
+    }
+
+    suspend fun setLockScreenTallArtwork(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.LOCK_SCREEN_TALL_ARTWORK] = enabled }
+    }
+
+    suspend fun setLockScreenQuickActions(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.LOCK_SCREEN_QUICK_ACTIONS] = enabled }
+    }
+
+    suspend fun setPersistentPlayback(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.PERSISTENT_PLAYBACK] = enabled }
+    }
+
+    suspend fun setLockScreenKeepAwake(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.LOCK_SCREEN_KEEP_AWAKE] = enabled }
     }
 
     data class ExportedPrefEntry(

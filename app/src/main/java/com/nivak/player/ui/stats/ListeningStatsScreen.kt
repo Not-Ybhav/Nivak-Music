@@ -14,9 +14,11 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -104,6 +106,8 @@ import androidx.compose.ui.window.DialogProperties
 import com.nivak.player.data.stats.ListeningStatsAggregator
 import com.nivak.player.data.stats.ListeningStatsSummary
 import com.nivak.player.data.stats.StatsTimeRange
+import com.nivak.player.data.stats.TopStatAlbum
+import com.nivak.player.data.stats.TopStatArtist
 import com.nivak.player.data.stats.TopStatSong
 import com.nivak.player.ui.components.AlbumArt
 import com.nivak.player.ui.theme.NivakThemeTokens
@@ -568,6 +572,10 @@ fun ListeningStatsScreen(
     onReplayStoryClosed: () -> Unit = {},
     onSaveReplayImage: suspend (ListeningStatsSummary, Int) -> Result<android.net.Uri>,
     onShareReplayImage: suspend (ListeningStatsSummary, Int) -> Result<android.net.Uri>,
+    onSongClick: (TopStatSong) -> Unit = {},
+    onSongLongClick: (TopStatSong) -> Unit = {},
+    onArtistClick: (TopStatArtist) -> Unit = {},
+    onAlbumClick: (TopStatAlbum) -> Unit = {},
     onShowMessage: (String) -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier
@@ -751,6 +759,10 @@ fun ListeningStatsScreen(
                 savedReplaySheet = false
                 showShareSheet = true
             },
+            onSongClick = onSongClick,
+            onSongLongClick = onSongLongClick,
+            onArtistClick = onArtistClick,
+            onAlbumClick = onAlbumClick,
             modifier = Modifier.weight(1f)
         )
     }
@@ -906,6 +918,10 @@ private fun ScrollableStatsContent(
     onJumpToSection: (StatsJumpSection) -> Unit,
     onPlayReplay: () -> Unit,
     onOpenShareSheet: () -> Unit,
+    onSongClick: (TopStatSong) -> Unit,
+    onSongLongClick: (TopStatSong) -> Unit,
+    onArtistClick: (TopStatArtist) -> Unit,
+    onAlbumClick: (TopStatAlbum) -> Unit,
     modifier: Modifier = Modifier
 ) {
     LazyColumn(
@@ -1002,7 +1018,9 @@ private fun ScrollableStatsContent(
                     trailingCount = song.plays,
                     artworkUrl = song.artworkUrl,
                     circularArt = false,
-                    showDivider = index < data.topSongs.take(10).lastIndex
+                    showDivider = index < data.topSongs.take(10).lastIndex,
+                    onClick = { onSongClick(song) },
+                    onLongClick = { onSongLongClick(song) },
                 )
             }
         }
@@ -1026,7 +1044,8 @@ private fun ScrollableStatsContent(
                     trailingCount = artist.plays,
                     artworkUrl = artist.artworkUrl,
                     circularArt = true,
-                    showDivider = index < data.topArtists.take(10).lastIndex
+                    showDivider = index < data.topArtists.take(10).lastIndex,
+                    onClick = { onArtistClick(artist) },
                 )
             }
         }
@@ -1050,7 +1069,8 @@ private fun ScrollableStatsContent(
                     trailingCount = alb.plays,
                     artworkUrl = alb.artworkUrl,
                     circularArt = false,
-                    showDivider = index < data.topAlbums.take(10).lastIndex
+                    showDivider = index < data.topAlbums.take(10).lastIndex,
+                    onClick = { onAlbumClick(alb) },
                 )
             }
         }
@@ -1207,6 +1227,7 @@ private fun ScrollableStatsContent(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun CleanRankedRow(
     rank: Int,
@@ -1215,12 +1236,25 @@ private fun CleanRankedRow(
     trailingCount: Int,
     artworkUrl: String?,
     circularArt: Boolean,
-    showDivider: Boolean
+    showDivider: Boolean,
+    onClick: (() -> Unit)? = null,
+    onLongClick: (() -> Unit)? = null,
 ) {
     val rankColor = if (rank == 1) CHERRY_RED else RANK_GREY
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .then(
+                if (onClick != null || onLongClick != null) {
+                    Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .pressableScale(0.98f)
+                        .combinedClickable(
+                            onClick = { onClick?.invoke() },
+                            onLongClick = onLongClick,
+                        )
+                } else Modifier
+            )
             .padding(horizontal = 20.dp)
     ) {
         Row(

@@ -33,6 +33,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Favorite
@@ -41,6 +42,7 @@ import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.NorthWest
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.WifiOff
@@ -186,7 +188,10 @@ fun SearchScreen(
     isInListenTogetherRoom: Boolean = false,
     onSuggestYtItemToRoom: (YtMusicItem) -> Unit = {},
     onSuggestAddonTrackToRoom: (AddonSearchTrack) -> Unit = {},
-    onSuggestLocalSongToRoom: (Song) -> Unit = {}
+    onSuggestLocalSongToRoom: (Song) -> Unit = {},
+    onViewArtistByName: (String) -> Unit = {},
+    onViewAlbumByName: (String, String) -> Unit = { _, _ -> },
+    onViewLocalAlbumOfSong: (Song) -> Unit = {},
 ) {
     val tokens = NivakThemeTokens.colors
     var localTab by remember { mutableStateOf(SearchTab.ALL) }
@@ -1191,7 +1196,13 @@ fun SearchScreen(
                         add(ContextMenuAction("Suggest to room", Icons.Rounded.Group) { onSuggestYtItemToRoom(target.item) })
                     }
                     add(ContextMenuAction("Add to playlist", Icons.AutoMirrored.Rounded.PlaylistAdd, dividerBefore = true) { onAddToPlaylistYtItem(target.item) })
-                    add(ContextMenuAction("Download", Icons.Rounded.Download) { onDownloadYtItem(target.item) })
+                    if (target.item.artist.isNotBlank()) {
+                        add(ContextMenuAction("View artist", Icons.Rounded.Person) { onViewArtistByName(target.item.artist) })
+                    }
+                    if (target.item.album.isNotBlank()) {
+                        add(ContextMenuAction("View album", Icons.Rounded.Album) { onViewAlbumByName(target.item.album, target.item.artist) })
+                    }
+                    add(ContextMenuAction("Download", Icons.Rounded.Download, dividerBefore = true) { onDownloadYtItem(target.item) })
                 }
             )
             is SearchMenuTarget.Addon -> Triple(
@@ -1204,7 +1215,13 @@ fun SearchScreen(
                         add(ContextMenuAction("Suggest to room", Icons.Rounded.Group) { onSuggestAddonTrackToRoom(target.track) })
                     }
                     add(ContextMenuAction("Add to playlist", Icons.AutoMirrored.Rounded.PlaylistAdd, dividerBefore = true) { onAddToPlaylistAddonTrack(target.track) })
-                    add(ContextMenuAction("Download", Icons.Rounded.Download) { onDownloadOnlineTrack(target.track) })
+                    if (target.track.artist.isNotBlank()) {
+                        add(ContextMenuAction("View artist", Icons.Rounded.Person) { onViewArtistByName(target.track.artist) })
+                    }
+                    if (target.track.album.isNotBlank()) {
+                        add(ContextMenuAction("View album", Icons.Rounded.Album) { onViewAlbumByName(target.track.album, target.track.artist) })
+                    }
+                    add(ContextMenuAction("Download", Icons.Rounded.Download, dividerBefore = true) { onDownloadOnlineTrack(target.track) })
                 }
             )
             is SearchMenuTarget.Local -> Triple(
@@ -1217,7 +1234,13 @@ fun SearchScreen(
                         add(ContextMenuAction("Suggest to room", Icons.Rounded.Group) { onSuggestLocalSongToRoom(target.song) })
                     }
                     add(ContextMenuAction("Add to playlist", Icons.AutoMirrored.Rounded.PlaylistAdd, dividerBefore = true) { onAddToPlaylistLocalSong(target.song) })
-                    add(ContextMenuAction("More info", Icons.Rounded.MoreVert) { onSongMore(target.song) })
+                    if (target.song.artist.isNotBlank()) {
+                        add(ContextMenuAction("View artist", Icons.Rounded.Person) { onViewArtistByName(target.song.artist) })
+                    }
+                    if (target.song.album.isNotBlank()) {
+                        add(ContextMenuAction("View album", Icons.Rounded.Album) { onViewLocalAlbumOfSong(target.song) })
+                    }
+                    add(ContextMenuAction("More info", Icons.Rounded.MoreVert, dividerBefore = true) { onSongMore(target.song) })
                 }
             )
         }

@@ -84,6 +84,7 @@ import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.LinearScale
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Opacity
@@ -212,6 +213,7 @@ import com.nivak.player.domain.model.ProgressBarStyle
 import com.nivak.player.domain.model.QuickPicksDisplayMode
 import com.nivak.player.domain.model.ScanProgress
 import com.nivak.player.domain.model.SettingsLayoutMode
+import com.nivak.player.domain.model.Song
 import com.nivak.player.domain.model.TransitionMode
 import com.nivak.player.ui.audiolab.AudioFxScreen
 import com.nivak.player.ui.audiolab.AudioLabEqualizerScreen
@@ -244,6 +246,7 @@ fun SettingsScreen(
     folders: List<FolderItem>,
     scanProgress: ScanProgress,
     eqInfo: EqualizerInfo,
+    currentSong: Song? = null,
     onBack: () -> Unit,
     onRefreshEq: () -> Unit,
     onUpdateName: (String) -> Unit,
@@ -764,6 +767,14 @@ fun SettingsScreen(
                                         }
                                     ),
                                     SettingsMenuItemModel(
+                                        key = "lock_screen",
+                                        title = "Lock Screen",
+                                        subtitle = if (settings.lockScreenPlayer) "Active over lock screen" else "Controls, canvas & lyrics over keyguard",
+                                        icon = Icons.Rounded.Lock,
+                                        tint = Color(0xFF0EA5E9),
+                                        onClick = { page = SettingsDestination.LOCK_SCREEN }
+                                    ),
+                                    SettingsMenuItemModel(
                                         key = "playback",
                                         title = "Playback",
                                         subtitle = "Skip silence, buffering, Bluetooth & gapless",
@@ -985,6 +996,17 @@ fun SettingsScreen(
                         actions = preferenceActions,
                         onGaplessChange = onGaplessChange,
                         onHapticsChange = onHapticsChange,
+                        onBack = { page = SettingsDestination.MAIN }
+                    )
+                }
+
+                SettingsDestination.LOCK_SCREEN -> {
+                    LockScreenSettingsPage(
+                        settings = settings,
+                        currentSong = currentSong,
+                        isPlaying = isPlaying,
+                        spotifyCanvasAuth = spotifyCanvasAuth,
+                        actions = preferenceActions,
                         onBack = { page = SettingsDestination.MAIN }
                     )
                 }

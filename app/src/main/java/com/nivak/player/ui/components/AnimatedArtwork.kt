@@ -904,6 +904,59 @@ object AnimatedArtworkRepository {
         return if (b.contains(a) || a.contains(b)) maxOf(jaccard, 0.84f) else jaccard
     }
 
+    /**
+     * Resolves an official studio album track cover (explicitly excluding music videos)
+     * via iTunes Song Search API, upgrading artwork to 800x800 and caching in memory.
+     */
+    suspend fun resolveTrackArtworkUrl(
+        artist: String,
+        title: String,
+        album: String? = null
+    ): String? {
+        val cleanArtist = extractPrimaryArtist(artist)
+        val cleanTitle = stripTitleNoise(title)
+        if (cleanArtist.isBlank() || cleanTitle.isBlank()) return null
+        val key = "art_song::${normalizeToken(cleanArtist)}||${normalizeToken(cleanTitle)}"
+        urlCache[key]?.let { return it }
+
+        return withContext(Dispatchers.IO) {
+            val query = URLEncoder.encode("$cleanTitle $cleanArtist", "UTF-8")
+            val json = httpGet("https://itunes.apple.com/search?term=$query&media=music&entity=song&limit=12")
+                ?: return@withContext null
+            val arr = JSONObject(json).optJSONArray("results") ?: JSONArray()
+            val targetAlbum = normalizeToken(album.orEmpty())
+            var bestScore = -1f
+            var bestArt: String? = null
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val kind = obj.optString("kind").lowercase()
+                val wrapper = obj.optString("wrapperType").lowercase()
+                if (kind.contains("video") || wrapper.contains("video")) continue
+                val candTrack = obj.optString("trackName")
+                val candArtist = obj.optString("artistName")
+                val candAlbum = obj.optString("collectionName")
+                val art100 = obj.optString("artworkUrl100").takeIf { it.isNotBlank() } ?: continue
+                val tScore = matchNameScore(cleanTitle, stripTitleNoise(candTrack))
+                val aScore = matchNameScore(cleanArtist, extractPrimaryArtist(candArtist))
+                if (tScore < 0.70f || aScore < 0.70f) continue
+                var total = tScore * 2f + aScore * 2f
+                if (targetAlbum.isNotBlank() && matchNameScore(targetAlbum, stripTitleNoise(candAlbum)) >= 0.75f) {
+                    total += 1.5f
+                }
+                if (total > bestScore) {
+                    bestScore = total
+                    bestArt = art100
+                        .replace("100x100bb", "800x800bb")
+                        .replace("100x100", "800x800")
+                }
+            }
+            if (!bestArt.isNullOrBlank()) {
+                urlCache[key] = bestArt
+            }
+            bestArt
+        }
+    }
+
     private fun httpGet(urlString: String): String? {
         var conn: HttpURLConnection? = null
         return try {
@@ -1124,6 +1177,8 @@ fun AnimatedArtworkOverlay(
     useAppleMusic: Boolean = true,
     durationMs: Long = 0L,
     onVideoActiveChange: (Boolean) -> Unit = {},
+    onVideoSourceKindChange: (isSpotifyCanvas: Boolean) -> Unit = {},
+    onVideoAspectRatioChange: (Float) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     if (!enabled) return
@@ -1270,13 +1325,16 @@ fun AnimatedArtworkOverlay(
     }
 
     val isActiveVideo = isVideoReady && !failed && env.shouldPlayVideo && !videoUrl.isNullOrBlank() && !forceOriginalThumbnail
-    LaunchedEffect(isActiveVideo, policy.onActiveVideoChanged) {
+    val activeIsSpotify = isActiveVideo && activeUrlIsSpotifyCanvas(videoUrl)
+    LaunchedEffect(isActiveVideo, activeIsSpotify, policy.onActiveVideoChanged) {
         onVideoActiveChange(isActiveVideo)
+        onVideoSourceKindChange(activeIsSpotify)
         policy.onActiveVideoChanged?.invoke(isActiveVideo)
     }
     DisposableEffect(policy.onActiveVideoChanged) {
         onDispose {
             onVideoActiveChange(false)
+            onVideoSourceKindChange(false)
             policy.onActiveVideoChanged?.invoke(false)
         }
     }
@@ -1297,6 +1355,9 @@ fun AnimatedArtworkOverlay(
             }
 
             override fun onVideoSizeChanged(videoSize: VideoSize) {
+                if (videoSize.width > 0 && videoSize.height > 0) {
+                    onVideoAspectRatioChange(videoSize.width.toFloat() / videoSize.height.toFloat())
+                }
                 textureViewRef?.let { tv ->
                     applyCenterCropMatrix(tv, videoSize.width, videoSize.height)
                 }
@@ -1383,6 +1444,14 @@ fun AnimatedArtworkOverlay(
             modifier = Modifier.fillMaxSize()
         )
     }
+}
+
+private fun activeUrlIsSpotifyCanvas(url: String?): Boolean {
+    if (url.isNullOrBlank()) return false
+    val lower = url.lowercase()
+    return lower.contains("canvaz.scdn.co") ||
+        lower.contains("scdn.co/") ||
+        (lower.endsWith(".mp4") && !lower.contains("itunes.apple.com") && !lower.contains("apple.com"))
 }
 
 private fun buildMotionMediaItem(url: String): MediaItem {

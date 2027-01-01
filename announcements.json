@@ -1,12 +1,5 @@
 [
   {
-    "id": "release-2.6.0-2026-12-31",
-    "title": "Nivak 2.6.0 Update Available",
-    "message": "Look & Feel / Material You redesign with Custom Image Backgrounds (blur slider & color extraction from your wallpaper), Sound Lab (10-band EQ, 3D Stage, Audio FX, Pitch & Speed presets, Crossmix), Audio Pass (32-bit / USB DAC), Liquid Glass menus & queue animations, browser Last.fm & Libre.fm auth, unified Home recents, better landscape layout, dynamic Stardust & heart animations, queue preloading, and stream upgrade fixes.",
-    "date": "2026-12-31",
-    "link": "https://github.com/Not-Ybhav/Nivak-Music/releases/latest"
-  },
-  {
     "id": "hotfix-2026-12-30-android11-streaming",
     "title": "Nivak Hotfix Update Available",
     "message": "Fixes playback failing on Android 8–12 devices (including TECNO POVA 5G / Android 11) caused by Android 13-only API calls in stream extraction. Also adds client-matched streaming headers, VisionOS/Android Music/TVHTML5 fallbacks, dual-stack IPv4 recovery, improved stream probing, and error codes for easier troubleshooting.",
@@ -17,13 +10,6 @@
     "id": "release-2.5.0-2026-12-29",
     "title": "Nivak 2.5.0 Update Available",
     "message": "Major update featuring redesigned Replay & Listening Stats with interactive Best-Part story mode, Friends & Listen Together invite/chat improvements, 24-hour room/chat cleanup, opt-in local music folder scanning, adaptive font/screen scaling, and smoother playback across all devices.",
-    "date": "2026-12-29",
-    "link": "https://github.com/Not-Ybhav/Nivak-Music/releases/latest"
-  },
-  {
-    "id": "release-1.0.2-2026-12-29",
-    "title": "Nivak 1.0.2 Update Available",
-    "message": "Your short announcement message here.",
     "date": "2026-12-29",
     "link": "https://github.com/Not-Ybhav/Nivak-Music/releases/latest"
   },

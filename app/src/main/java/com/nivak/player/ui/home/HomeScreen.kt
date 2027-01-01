@@ -798,7 +798,7 @@ fun HomeScreen(
                                         onClick = { onPlaySong(song, speedDial) },
                                         onLongClick = {
                                             haptics.longPress()
-                                            onTogglePin(song.id)
+                                            onSongMore?.invoke(song)
                                         }
                                     )
                                 }
@@ -820,7 +820,7 @@ fun HomeScreen(
                                     onClick = { onPlaySong(row1Left, speedDial) },
                                     onLongClick = {
                                         haptics.longPress()
-                                        onTogglePin(row1Left.id)
+                                        onSongMore?.invoke(row1Left)
                                     }
                                 )
                             } else {
@@ -844,7 +844,7 @@ fun HomeScreen(
                                     onClick = { onPlaySong(row1Right, speedDial) },
                                     onLongClick = {
                                         haptics.longPress()
-                                        onTogglePin(row1Right.id)
+                                        onSongMore?.invoke(row1Right)
                                     }
                                 )
                             } else {
@@ -865,7 +865,7 @@ fun HomeScreen(
                                         onClick = { onPlaySong(song, speedDial) },
                                         onLongClick = {
                                             haptics.longPress()
-                                            onTogglePin(song.id)
+                                            onSongMore?.invoke(song)
                                         }
                                     )
                                 }

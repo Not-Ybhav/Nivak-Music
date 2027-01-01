@@ -30,6 +30,9 @@
     <!-- Keep CPU awake while decoding audio with screen off -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
+    <!-- Needed to show the lock screen player over the system keyguard when screen turns off -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+
     <!-- Optional Bluetooth metadata / headset control visibility (Android 12+) -->
     <uses-permission
         android:name="android.permission.BLUETOOTH_CONNECT"
@@ -79,6 +82,18 @@
                 <data android:mimeType="audio/*" />
             </intent-filter>
         </activity>
+
+        <!-- Lock screen player drawn over the keyguard in its own singleInstance task -->
+        <activity
+            android:name=".ui.lockscreen.LockScreenActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleInstance"
+            android:taskAffinity=""
+            android:showWhenLocked="true"
+            android:screenOrientation="portrait"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
+            android:theme="@style/Theme.Nivak" />
 
         <!-- Background Media3 Playback Service -->
         <service

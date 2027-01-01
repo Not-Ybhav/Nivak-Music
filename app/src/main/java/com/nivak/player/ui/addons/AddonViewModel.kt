@@ -797,6 +797,81 @@ class AddonViewModel @Inject constructor(
         }
     }
 
+    fun openYtAlbumByName(albumTitle: String, artistName: String = "") {
+        val cleanAlbum = albumTitle.trim()
+        if (cleanAlbum.isBlank()) return
+        val primaryArtist = artistName.split(",", "&", "feat.", "ft.").firstOrNull()?.trim().orEmpty()
+        val query = "$cleanAlbum $primaryArtist".trim()
+        val placeholderId = "search_album_${cleanAlbum.lowercase()}_${primaryArtist.lowercase()}"
+        val placeholder = YtMusicCollectionPage(
+            browseId = placeholderId,
+            title = cleanAlbum,
+            artist = primaryArtist,
+            subtitle = if (primaryArtist.isNotBlank()) "Album • $primaryArtist" else "Album",
+            isAlbum = true
+        )
+        pushOnlinePage(OnlineOverlayPage.Playlist(placeholder))
+        _isLoadingOnlinePage.value = true
+        viewModelScope.launch {
+            val hit = ytMusicClient.search(query, OnlineSearchFilter.ALBUMS).albums.firstOrNull()
+                ?: ytMusicClient.search(cleanAlbum, OnlineSearchFilter.ALBUMS).albums.firstOrNull()
+            val bid = hit?.browseId ?: hit?.id
+            if (!bid.isNullOrBlank()) {
+                val loaded = ytMusicClient.fetchCollectionPage(
+                    browseId = bid,
+                    fallbackTitle = hit?.title ?: cleanAlbum,
+                    fallbackArtwork = hit?.artworkUrl
+                ).copy(isAlbum = true)
+                _onlinePageStack.update { stack ->
+                    stack.map { entry ->
+                        if (entry is OnlineOverlayPage.Playlist && entry.page.browseId == placeholderId) {
+                            OnlineOverlayPage.Playlist(loaded)
+                        } else entry
+                    }
+                }
+            } else {
+                playbackController.showStatusMessage("Album \"$cleanAlbum\" not found online")
+            }
+            _isLoadingOnlinePage.value = false
+        }
+    }
+
+    fun playOnlineTrackByQuery(title: String, artist: String, fallbackArtworkUrl: String? = null) {
+        val q = "$title $artist".trim()
+        if (q.isBlank()) return
+        viewModelScope.launch {
+            val hit = ytMusicClient.search(q, OnlineSearchFilter.SONGS).songs.firstOrNull()
+                ?: ytMusicClient.search(title, OnlineSearchFilter.SONGS).songs.firstOrNull()
+            if (hit != null) {
+                playYtMusicItem(
+                    if (hit.artworkUrl.isNullOrBlank() && !fallbackArtworkUrl.isNullOrBlank()) {
+                        hit.copy(artworkUrl = fallbackArtworkUrl)
+                    } else hit
+                )
+            } else {
+                playbackController.showStatusMessage("Couldn't find \"$title\" to play")
+            }
+        }
+    }
+
+    fun openYtSongMenuByQuery(title: String, artist: String, fallbackArtworkUrl: String? = null) {
+        val q = "$title $artist".trim()
+        if (q.isBlank()) return
+        viewModelScope.launch {
+            val hit = ytMusicClient.search(q, OnlineSearchFilter.SONGS).songs.firstOrNull()
+                ?: ytMusicClient.search(title, OnlineSearchFilter.SONGS).songs.firstOrNull()
+            if (hit != null) {
+                openYtSongMenu(
+                    if (hit.artworkUrl.isNullOrBlank() && !fallbackArtworkUrl.isNullOrBlank()) {
+                        hit.copy(artworkUrl = fallbackArtworkUrl)
+                    } else hit
+                )
+            } else {
+                playbackController.showStatusMessage("Couldn't load options for \"$title\"")
+            }
+        }
+    }
+
     fun toggleArtistSubscription(page: YtMusicArtistPage) {
         val nextSub = !(page.isSubscribed || onlineLibraryStore.isArtistSubscribed(page.browseId, page.name))
         val artistItem = YtMusicItem(

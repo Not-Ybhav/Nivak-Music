@@ -32,7 +32,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
+import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
@@ -42,6 +46,7 @@ import androidx.compose.material.icons.rounded.FindReplace
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
@@ -125,6 +130,11 @@ fun SongCollectionScreen(
     onPlaySong: (Song, List<Song>) -> Unit,
     onToggleLike: (Long) -> Unit,
     onSongMore: (Song) -> Unit,
+    onPlayNextSong: (Song) -> Unit = {},
+    onAddToQueueSong: (Song) -> Unit = {},
+    onAddToPlaylistSong: (Song) -> Unit = {},
+    onViewArtist: (String) -> Unit = {},
+    onViewAlbum: (Song) -> Unit = {},
     modifier: Modifier = Modifier,
     onChangeCover: ((Uri) -> Unit)? = null,
     onRenameCollection: ((String) -> Unit)? = null,
@@ -751,9 +761,28 @@ fun SongCollectionScreen(
                 anchorInRoot = playlistRowAnchor,
                 title = rowSong.title,
                 actions = buildList {
+                    add(ContextMenuAction("Play next", Icons.AutoMirrored.Rounded.PlaylistPlay) {
+                        onPlayNextSong(rowSong)
+                    })
+                    add(ContextMenuAction("Add to queue", Icons.AutoMirrored.Rounded.QueueMusic) {
+                        onAddToQueueSong(rowSong)
+                    })
+                    add(ContextMenuAction("Add to playlist", Icons.AutoMirrored.Rounded.PlaylistAdd, dividerBefore = true) {
+                        onAddToPlaylistSong(rowSong)
+                    })
+                    if (rowSong.artist.isNotBlank()) {
+                        add(ContextMenuAction("View artist", Icons.Rounded.Person) {
+                            onViewArtist(rowSong.artist)
+                        })
+                    }
+                    if (rowSong.album.isNotBlank()) {
+                        add(ContextMenuAction("View album", Icons.Rounded.Album) {
+                            onViewAlbum(rowSong)
+                        })
+                    }
                     if (onMoveSong != null) {
                         if (rowIdx > 0) {
-                            add(ContextMenuAction("Move up", Icons.Rounded.KeyboardArrowUp) {
+                            add(ContextMenuAction("Move up", Icons.Rounded.KeyboardArrowUp, dividerBefore = true) {
                                 onMoveSong(rowIdx, rowIdx - 1)
                             })
                         }
@@ -764,7 +793,7 @@ fun SongCollectionScreen(
                         }
                     }
                     if (onRemoveSong != null) {
-                        add(ContextMenuAction("Remove from playlist", Icons.Rounded.DeleteOutline, isDestructive = true, dividerBefore = onMoveSong != null) {
+                        add(ContextMenuAction("Remove from playlist", Icons.Rounded.DeleteOutline, isDestructive = true, dividerBefore = onMoveSong == null) {
                             onRemoveSong(rowSong)
                         })
                     }
@@ -773,7 +802,7 @@ fun SongCollectionScreen(
                             onFixMatchSong(rowSong)
                         })
                     }
-                    add(ContextMenuAction("More options", Icons.Rounded.MoreVert, dividerBefore = true) {
+                    add(ContextMenuAction("Song info", Icons.Rounded.MoreVert, dividerBefore = true) {
                         onSongMore(rowSong)
                     })
                 }

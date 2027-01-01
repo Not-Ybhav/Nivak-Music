@@ -532,6 +532,7 @@ fun FullPlayerScreen(
                     onSetRepeatMode = actions.onSetRepeatMode,
                     onToggleShuffle = actions.onToggleShuffle,
                     onToggleAutoMix = actions.onToggleAutoMix,
+                    onLongPressSong = actions.onLongPressQueueSong,
                     anchorInRoot = state.queueAnchorInRoot
                 )
             }
@@ -623,7 +624,7 @@ private fun resolvePlayerInkPalette(
 }
 
 @Composable
-private fun rememberSmoothPositionMs(
+internal fun rememberSmoothPositionMs(
     songId: Long,
     positionMs: Long,
     durationMs: Long,

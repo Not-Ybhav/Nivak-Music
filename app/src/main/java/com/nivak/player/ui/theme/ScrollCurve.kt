@@ -162,7 +162,10 @@ private class ScrollCurveItemNode :
                 if (coords.findRootCoordinates() !== viewportCoords.findRootCoordinates()) return@placeWithLayer
 
                 val viewportHeight = viewportCoords.size.height.toFloat()
-                if (viewportHeight <= 0f || spec.edgeFraction <= 0f) return@placeWithLayer
+                val itemHeight = coords.size.height.toFloat()
+                if (viewportHeight <= 0f || spec.edgeFraction <= 0f || itemHeight > viewportHeight * 0.42f) {
+                    return@placeWithLayer
+                }
 
                 val edgePx = viewportHeight * spec.edgeFraction
                 val localTop = viewportCoords.localPositionOf(coords, Offset.Zero).y

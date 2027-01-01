@@ -37,6 +37,7 @@ import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.LabelOff
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.LinearScale
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.NotificationsActive
@@ -75,6 +76,7 @@ enum class SettingsDestination(val displayName: String) {
     CONTENT_PREFERENCES("Content Preferences"),
     APPEARANCE("Appearance"),
     GRAPHICS("Look and Feel"),
+    LOCK_SCREEN("Lock Screen"),
     LOCAL_MUSIC("Local music"),
     SPOTIFY_CANVAS("Spotify Canvas"),
     STREAMING("Streaming"),
@@ -255,6 +257,10 @@ object SettingsSearchCatalog {
         Candidate(
             SettingsSearchHit.MenuHit("menu_appearance", "Appearance", "Theme mode, color profile, player styles, artwork & lyrics", "Menu", SettingsDestination.APPEARANCE, Icons.Rounded.Palette),
             "theme dark light color profile player style lyrics font wallpaper"
+        ),
+        Candidate(
+            SettingsSearchHit.MenuHit("menu_lock_screen", "Lock Screen", "Full-screen lock screen player, clock, canvas, lyrics & flashlight", "Menu", SettingsDestination.LOCK_SCREEN, Icons.Rounded.Lock),
+            "lock screen lockscreen keyguard clock animated artwork tall artwork flashlight keep awake paused"
         ),
         Candidate(
             SettingsSearchHit.MenuHit("menu_playback", "Playback", "Skip silence, buffering, Bluetooth, gapless & haptics", "Menu", SettingsDestination.PLAYBACK, Icons.Rounded.GraphicEq),

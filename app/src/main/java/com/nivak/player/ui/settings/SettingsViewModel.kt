@@ -44,6 +44,12 @@ import com.nivak.player.domain.model.DownloadQualityOption
 import com.nivak.player.domain.model.EqualizerInfo
 import com.nivak.player.domain.model.FolderItem
 import com.nivak.player.domain.model.HomeBackgroundStyle
+import com.nivak.player.domain.model.LockScreenBackgroundStyle
+import com.nivak.player.domain.model.LockScreenCanvasPriority
+import com.nivak.player.domain.model.LockScreenCanvasStyle
+import com.nivak.player.domain.model.LockScreenCardStyle
+import com.nivak.player.domain.model.LockScreenClockColor
+import com.nivak.player.domain.model.LockScreenClockFont
 import com.nivak.player.domain.model.LyricsStyleMode
 import com.nivak.player.domain.model.MusicChangeTransition
 import com.nivak.player.domain.model.OutputPrecisionMode
@@ -1015,6 +1021,10 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch { settingsDataStore.setAllowPlaybackDuringCall(enabled) }
     }
 
+    fun setPersistentPlayback(enabled: Boolean) {
+        viewModelScope.launch { settingsDataStore.setPersistentPlayback(enabled) }
+    }
+
     fun setSpatialAudioEnabled(enabled: Boolean) {
         viewModelScope.launch { settingsDataStore.setSpatialAudioEnabled(enabled) }
     }
@@ -1521,6 +1531,74 @@ class SettingsViewModel @Inject constructor(
                 else "Auto-sync with YouTube Music paused"
             )
         }
+    }
+
+    fun setLockScreenPlayer(enabled: Boolean) {
+        viewModelScope.launch { settingsDataStore.setLockScreenPlayer(enabled) }
+    }
+
+    fun setLockScreenWhenPaused(enabled: Boolean) {
+        viewModelScope.launch { settingsDataStore.setLockScreenWhenPaused(enabled) }
+    }
+
+    fun setLockScreenLargeClock(large: Boolean) {
+        viewModelScope.launch { settingsDataStore.setLockScreenLargeClock(large) }
+    }
+
+    fun setLockScreenClockColor(color: LockScreenClockColor) {
+        viewModelScope.launch { settingsDataStore.setLockScreenClockColor(color) }
+    }
+
+    fun setLockScreenClockFont(font: LockScreenClockFont) {
+        viewModelScope.launch { settingsDataStore.setLockScreenClockFont(font) }
+    }
+
+    fun setLockScreenClockThin(thin: Boolean) {
+        viewModelScope.launch { settingsDataStore.setLockScreenClockThin(thin) }
+    }
+
+    fun setLockScreenClockScaleX(scaleX: Float) {
+        viewModelScope.launch { settingsDataStore.setLockScreenClockScaleX(scaleX) }
+    }
+
+    fun setLockScreenClockScaleY(scaleY: Float) {
+        viewModelScope.launch { settingsDataStore.setLockScreenClockScaleY(scaleY) }
+    }
+
+    fun setLockScreenClockGlassOpacity(opacity: Float) {
+        viewModelScope.launch { settingsDataStore.setLockScreenClockGlassOpacity(opacity) }
+    }
+
+    fun setLockScreenAnimatedArtwork(enabled: Boolean) {
+        viewModelScope.launch { settingsDataStore.setLockScreenAnimatedArtwork(enabled) }
+    }
+
+    fun setLockScreenCanvasPriority(priority: LockScreenCanvasPriority) {
+        viewModelScope.launch { settingsDataStore.setLockScreenCanvasPriority(priority) }
+    }
+
+    fun setLockScreenCanvasStyle(style: LockScreenCanvasStyle) {
+        viewModelScope.launch { settingsDataStore.setLockScreenCanvasStyle(style) }
+    }
+
+    fun setLockScreenBackgroundStyle(style: LockScreenBackgroundStyle) {
+        viewModelScope.launch { settingsDataStore.setLockScreenBackgroundStyle(style) }
+    }
+
+    fun setLockScreenCardStyle(style: LockScreenCardStyle) {
+        viewModelScope.launch { settingsDataStore.setLockScreenCardStyle(style) }
+    }
+
+    fun setLockScreenTallArtwork(enabled: Boolean) {
+        viewModelScope.launch { settingsDataStore.setLockScreenTallArtwork(enabled) }
+    }
+
+    fun setLockScreenQuickActions(enabled: Boolean) {
+        viewModelScope.launch { settingsDataStore.setLockScreenQuickActions(enabled) }
+    }
+
+    fun setLockScreenKeepAwake(enabled: Boolean) {
+        viewModelScope.launch { settingsDataStore.setLockScreenKeepAwake(enabled) }
     }
 
     fun disconnectLastfm() {

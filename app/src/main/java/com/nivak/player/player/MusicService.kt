@@ -15,6 +15,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -160,6 +161,10 @@ class MusicService : MediaSessionService() {
     private var serviceAudioFocusRequest: AudioFocusRequest? = null
     private var hasServiceAudioFocus = false
     private var resumeOnAudioFocusGain = false
+    private var pausedForExternalAudio = false
+    private var pausedForExternalAudioAtMs = 0L
+    private var externalAudioResumeJob: kotlinx.coroutines.Job? = null
+    private var audioPlaybackCallback: AudioManager.AudioPlaybackCallback? = null
     private var noisyReceiverRegistered = false
     @Volatile private var focusDuckMultiplier: Float = 1f
 
@@ -181,28 +186,55 @@ class MusicService : MediaSessionService() {
                 if (!isCrossfading && ::activePlayer.isInitialized) {
                     runCatching { activePlayer.volume = 1f }
                 }
-                if (resumeOnAudioFocusGain && !manuallyPaused && !isCallActiveOrRinging() && ::activePlayer.isInitialized) {
+                if ((resumeOnAudioFocusGain || pausedForExternalAudio) &&
+                    !manuallyPaused &&
+                    !isCallActiveOrRinging() &&
+                    ::activePlayer.isInitialized
+                ) {
                     resumeOnAudioFocusGain = false
+                    pausedForExternalAudio = false
+                    externalAudioResumeJob?.cancel()
                     activePlayer.playWhenReady = true
                     activePlayer.play()
                 }
             }
             AudioManager.AUDIOFOCUS_LOSS -> {
                 hasServiceAudioFocus = false
-                resumeOnAudioFocusGain = false
+                val callActive = isCallActiveOrRinging()
+                if (currentSettings.persistentPlayback && !callActive) {
+                    return@OnAudioFocusChangeListener
+                }
                 if (!currentSettings.allowPlaybackDuringCall) {
+                    val wasPlaying = !manuallyPaused && ::activePlayer.isInitialized &&
+                        (activePlayer.playWhenReady || activePlayer.isPlaying || isCrossfading)
+                    resumeOnAudioFocusGain = wasPlaying && !callActive && !currentSettings.persistentPlayback
+                    pausedForExternalAudio = wasPlaying && !callActive && !currentSettings.persistentPlayback
+                    pausedForExternalAudioAtMs = System.currentTimeMillis()
                     pauseActiveAndStandbyForFocus()
+                } else {
+                    resumeOnAudioFocusGain = false
+                    pausedForExternalAudio = false
                 }
             }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
                 hasServiceAudioFocus = false
+                val callActive = isCallActiveOrRinging()
+                if (currentSettings.persistentPlayback && !callActive) {
+                    return@OnAudioFocusChangeListener
+                }
                 if (!currentSettings.allowPlaybackDuringCall) {
-                    resumeOnAudioFocusGain = !manuallyPaused && ::activePlayer.isInitialized &&
+                    val wasPlaying = !manuallyPaused && ::activePlayer.isInitialized &&
                         (activePlayer.playWhenReady || activePlayer.isPlaying || isCrossfading)
+                    resumeOnAudioFocusGain = wasPlaying
+                    pausedForExternalAudio = wasPlaying && !callActive
+                    pausedForExternalAudioAtMs = System.currentTimeMillis()
                     pauseActiveAndStandbyForFocus()
                 }
             }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                if (currentSettings.persistentPlayback && !isCallActiveOrRinging()) {
+                    return@OnAudioFocusChangeListener
+                }
                 focusDuckMultiplier = 0.25f
                 if (!isCrossfading && ::activePlayer.isInitialized) {
                     runCatching { activePlayer.volume = 0.25f }
@@ -223,7 +255,10 @@ class MusicService : MediaSessionService() {
                 return
             }
             if (playWhenReady) {
-                if (!currentSettings.allowPlaybackDuringCall && !ensureServiceAudioFocus()) {
+                pausedForExternalAudio = false
+                externalAudioResumeJob?.cancel()
+                val focusOk = ensureServiceAudioFocus()
+                if (!focusOk && !currentSettings.allowPlaybackDuringCall && !currentSettings.persistentPlayback) {
                     pauseActiveAndStandbyForFocus()
                     return
                 }
@@ -235,6 +270,8 @@ class MusicService : MediaSessionService() {
             }
             if (!playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST) {
                 resumeOnAudioFocusGain = false
+                pausedForExternalAudio = false
+                externalAudioResumeJob?.cancel()
                 if (isCrossfading) {
                     abortCrossfade(restoreVolume = true)
                 }
@@ -363,11 +400,14 @@ class MusicService : MediaSessionService() {
         audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         audioPassController.start()
         registerBecomingNoisyReceiver()
+        registerScreenStateReceiver()
         registerCallStateMonitor()
+        registerExternalAudioMonitor()
         refreshAudioRouteFlagsOnly()
 
         val initialSettings = runCatching { kotlinx.coroutines.runBlocking { settingsDataStore.settings.first() } }.getOrDefault(AppSettings())
         currentSettings = initialSettings
+        com.nivak.player.ui.lockscreen.LockScreenController.lastKnownSettings = initialSettings
         configuredFloatOutput = shouldEnableFloatForSettings(initialSettings)
         audioPipelineStateHolder.updateFloatOutputConfigured(configuredFloatOutput)
 
@@ -408,6 +448,7 @@ class MusicService : MediaSessionService() {
         serviceScope.launch {
             settingsDataStore.settings.collect { settings ->
                 currentSettings = settings
+                com.nivak.player.ui.lockscreen.LockScreenController.lastKnownSettings = settings
                 val shouldPauseAtEnd = !settings.gaplessPlayback && effectiveFadeSeconds(settings) == 0
                 activePlayer.pauseAtEndOfMediaItems = shouldPauseAtEnd
                 standbyPlayer.pauseAtEndOfMediaItems = shouldPauseAtEnd
@@ -2048,6 +2089,8 @@ class MusicService : MediaSessionService() {
 
     override fun onDestroy() {
         unregisterBecomingNoisyReceiver()
+        unregisterScreenStateReceiver()
+        unregisterExternalAudioMonitor()
         abandonServiceAudioFocus()
         unregisterCallStateMonitor()
         unregisterAudioDeviceMonitor()
@@ -2144,6 +2187,55 @@ class MusicService : MediaSessionService() {
         if (!noisyReceiverRegistered) return
         runCatching { unregisterReceiver(audioBecomingNoisyReceiver) }
         noisyReceiverRegistered = false
+    }
+
+    private var screenReceiverRegistered = false
+    private val screenStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val active = if (::activePlayer.isInitialized) {
+                activePlayer.mediaItemCount > 0 && (activePlayer.playWhenReady || currentSettings.lockScreenWhenPaused)
+            } else false
+            when (intent.action) {
+                Intent.ACTION_SCREEN_OFF ->
+                    com.nivak.player.ui.lockscreen.LockScreenController.onScreenOff(
+                        context = context,
+                        enabled = currentSettings.lockScreenPlayer,
+                        playing = active
+                    )
+                Intent.ACTION_SCREEN_ON ->
+                    com.nivak.player.ui.lockscreen.LockScreenController.onScreenOn(
+                        context = context,
+                        enabled = currentSettings.lockScreenPlayer,
+                        playing = active
+                    )
+                Intent.ACTION_USER_PRESENT ->
+                    com.nivak.player.ui.lockscreen.LockScreenController.onUserPresent()
+            }
+        }
+    }
+
+    private fun registerScreenStateReceiver() {
+        if (screenReceiverRegistered) return
+        runCatching {
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_USER_PRESENT)
+            }
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(screenStateReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                @Suppress("UnspecifiedRegisterReceiverFlag")
+                registerReceiver(screenStateReceiver, filter)
+            }
+            screenReceiverRegistered = true
+        }
+    }
+
+    private fun unregisterScreenStateReceiver() {
+        if (!screenReceiverRegistered) return
+        runCatching { unregisterReceiver(screenStateReceiver) }
+        screenReceiverRegistered = false
     }
 
     private fun registerCallStateMonitor() {
@@ -2251,6 +2343,89 @@ class MusicService : MediaSessionService() {
         }
     }
 
+    private fun countActiveExternalMediaConfigs(configs: List<android.media.AudioPlaybackConfiguration>): Int {
+        val mediaConfigs = configs.count { cfg ->
+            val u = cfg.audioAttributes.usage
+            u == android.media.AudioAttributes.USAGE_MEDIA || u == android.media.AudioAttributes.USAGE_GAME
+        }
+        val ourPlaying = if (::activePlayer.isInitialized && (activePlayer.isPlaying || isCrossfading)) {
+            if (isCrossfading) 2 else 1
+        } else {
+            0
+        }
+        return (mediaConfigs - ourPlaying).coerceAtLeast(0)
+    }
+
+    private fun registerExternalAudioMonitor() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val am = audioManager ?: return
+        val cb = object : AudioManager.AudioPlaybackCallback() {
+            override fun onPlaybackConfigChanged(configs: MutableList<android.media.AudioPlaybackConfiguration>) {
+                val otherMediaCount = countActiveExternalMediaConfigs(configs)
+                val now = System.currentTimeMillis()
+                if (!currentSettings.persistentPlayback && !currentSettings.allowPlaybackDuringCall) {
+                    if (otherMediaCount > 0 &&
+                        !manuallyPaused &&
+                        !pausedForExternalAudio &&
+                        ::activePlayer.isInitialized &&
+                        (activePlayer.playWhenReady || activePlayer.isPlaying || isCrossfading) &&
+                        !isCallActiveOrRinging()
+                    ) {
+                        resumeOnAudioFocusGain = true
+                        pausedForExternalAudio = true
+                        pausedForExternalAudioAtMs = now
+                        pauseActiveAndStandbyForFocus()
+                        return
+                    }
+                }
+                if (otherMediaCount == 0 &&
+                    pausedForExternalAudio &&
+                    !currentSettings.persistentPlayback &&
+                    !manuallyPaused &&
+                    !isCallActiveOrRinging()
+                ) {
+                    val sincePaused = (now - pausedForExternalAudioAtMs).coerceAtLeast(0L)
+                    externalAudioResumeJob?.cancel()
+                    externalAudioResumeJob = serviceScope.launch {
+                        val waitMs = maxOf(550L, 950L - sincePaused)
+                        kotlinx.coroutines.delay(waitMs)
+                        val stillOther = runCatching {
+                            countActiveExternalMediaConfigs(audioManager?.activePlaybackConfigurations.orEmpty()) > 0
+                        }.getOrDefault(false)
+                        if (!stillOther &&
+                            pausedForExternalAudio &&
+                            !currentSettings.persistentPlayback &&
+                            !manuallyPaused &&
+                            !isCallActiveOrRinging() &&
+                            ::activePlayer.isInitialized
+                        ) {
+                            pausedForExternalAudio = false
+                            resumeOnAudioFocusGain = false
+                            ensureServiceAudioFocus()
+                            activePlayer.playWhenReady = true
+                            activePlayer.play()
+                        }
+                    }
+                } else if (otherMediaCount > 0) {
+                    externalAudioResumeJob?.cancel()
+                }
+            }
+        }
+        runCatching {
+            am.registerAudioPlaybackCallback(cb, Handler(Looper.getMainLooper()))
+            audioPlaybackCallback = cb
+        }
+    }
+
+    private fun unregisterExternalAudioMonitor() {
+        externalAudioResumeJob?.cancel()
+        externalAudioResumeJob = null
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val cb = audioPlaybackCallback ?: return
+        runCatching { audioManager?.unregisterAudioPlaybackCallback(cb) }
+        audioPlaybackCallback = null
+    }
+
     private inner class NivakSessionCallback : MediaSession.Callback {
 
         override fun onConnect(
@@ -2276,6 +2451,8 @@ class MusicService : MediaSessionService() {
                 manuallyPaused = args.getBoolean(EXTRA_MANUALLY_PAUSED, false)
                 if (manuallyPaused) {
                     resumeOnAudioFocusGain = false
+                    pausedForExternalAudio = false
+                    externalAudioResumeJob?.cancel()
                     abandonServiceAudioFocus()
                 }
                 return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))

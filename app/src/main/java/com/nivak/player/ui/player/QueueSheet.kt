@@ -1,8 +1,10 @@
 package com.nivak.player.ui.player
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
@@ -97,6 +99,7 @@ fun QueueBottomSheet(
     onSetRepeatMode: ((RepeatModeState) -> Unit)? = null,
     onToggleShuffle: () -> Unit = {},
     onToggleAutoMix: () -> Unit = {},
+    onLongPressSong: (Song) -> Unit = {},
     anchorInRoot: Offset? = null
 ) {
     val tokens = NivakThemeTokens.colors
@@ -316,16 +319,24 @@ fun QueueBottomSheet(
                             }
                         }
                 ) {
+                    @OptIn(ExperimentalFoundationApi::class)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(60.dp)
                             .clip(RoundedCornerShape(14.dp))
                             .background(bgColor)
-                            .clickable(enabled = draggingKey == null) {
-                                haptics.click()
-                                onTapSong(index)
-                            }
+                            .combinedClickable(
+                                enabled = draggingKey == null,
+                                onClick = {
+                                    haptics.click()
+                                    onTapSong(index)
+                                },
+                                onLongClick = {
+                                    haptics.longPress()
+                                    onLongPressSong(song)
+                                },
+                            )
                             .padding(horizontal = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
