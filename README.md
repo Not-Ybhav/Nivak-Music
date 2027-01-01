@@ -9,11 +9,8 @@
 
   <p>
     <img src="https://img.shields.io/badge/Platform-Android_8.0+_(API_26–35)-3DDC84?style=for-the-badge&logo=android&logoColor=white" alt="Platform" />
-    <img src="https://img.shields.io/badge/Version-1.0.1-111216?style=for-the-badge" alt="Version" />
-    <img src="https://img.shields.io/badge/APK-Nivak--arm64--v8a.apk-2563EB?style=for-the-badge" alt="APK arm64" />
-    <img src="https://img.shields.io/badge/APK-Nivak--armeabi--v7a.apk-4F46E5?style=for-the-badge" alt="APK armeabi-v7a" />
-    <img src="https://img.shields.io/badge/APK-Nivak--universal.apk-6B7280?style=for-the-badge" alt="APK universal" />
-  </p>
+    <img src="https://img.shields.io/badge/Version-2.6.0-111216?style=for-the-badge" alt="Version" />
+    </p>
 
   <p>
     <img src="https://img.shields.io/badge/Kotlin-2.0.21-7F52FF?style=flat-square&logo=kotlin&logoColor=white" alt="Kotlin" />
